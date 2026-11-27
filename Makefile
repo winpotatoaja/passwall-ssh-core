@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=passwall-ssh-core
 PKG_VERSION:=1.0.1
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)
 PKG_BUILD_PARALLEL:=1
@@ -58,6 +58,7 @@ define Build/Compile
 		$(PKG_BUILD_DIR)/io_worker_completion_tracker.c \
 		-L$(STAGING_DIR)/usr/lib $(TARGET_LDFLAGS) \
 		-Wl,-rpath-link,$(STAGING_DIR)/usr/lib \
+		-Wl,-rpath,/usr/lib/passwall-ssh \
 		-pthread -Wl,--as-needed -lssh2 -lssl -lcrypto $(CORE_ARCH_LDLIBS)
 	test -x $(PKG_BUILD_DIR)/passwall-ssh-core
 endef

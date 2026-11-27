@@ -234,7 +234,7 @@ jobs:
           make package/passwall-ssh-core/compile -j"$(nproc)" V=s
 
           CORE_IPK="$(find bin/packages -type f \
-            -name "passwall-ssh-core_1.0.1-r1_${PACKAGE_ARCH}.ipk" -print -quit)"
+            -name "passwall-ssh-core_1.0.1-r2_${PACKAGE_ARCH}.ipk" -print -quit)"
           LIBSSH2_IPK="$(find bin/packages -type f \
             -name "libssh2-1_1.11.1-r1_${PACKAGE_ARCH}.ipk" -print -quit)"
           test -n "$CORE_IPK"
@@ -251,7 +251,7 @@ jobs:
             "$GITHUB_WORKSPACE/sdk" \
             "$GITHUB_WORKSPACE/package/passwall-ssh" \
             "$PACKAGE_ARCH" "$APP_BASE"
-          APP_IPK="$APP_BASE/passwall-ssh_6.2.1-r3_${PACKAGE_ARCH}.ipk"
+          APP_IPK="$APP_BASE/passwall-ssh_6.2.1-r4_${PACKAGE_ARCH}.ipk"
           test -s "$APP_IPK"
 
           # Check the application base payload before adding the engine.
@@ -270,7 +270,7 @@ jobs:
           fi
           rm -rf "$APP_CHECK"
 
-          FINAL_NAME="passwall-ssh_6.2.1-r3_${PACKAGE_ARCH}.ipk"
+          FINAL_NAME="passwall-ssh_6.2.1-r4_${PACKAGE_ARCH}.ipk"
           FINAL_IPK="$OUT/$FINAL_NAME"
           "$GITHUB_WORKSPACE/tools/merge-ipk.sh" \
             "$APP_IPK" "$CORE_IPK" "$LIBSSH2_IPK" "$BADVPN_IPK" "$PACKAGE_ARCH" "$FINAL_IPK"
@@ -280,7 +280,7 @@ jobs:
           tar -xzf "$FINAL_IPK" -C "$FINAL_CHECK"
           FINAL_CONTROL="$(tar -xOf "$FINAL_CHECK/control.tar.gz" ./control)"
           printf '%s\n' "$FINAL_CONTROL" | grep -Fq 'Package: passwall-ssh'
-          printf '%s\n' "$FINAL_CONTROL" | grep -Fq 'Version: 6.2.1-r3'
+          printf '%s\n' "$FINAL_CONTROL" | grep -Fq 'Version: 6.2.1-r4'
           printf '%s\n' "$FINAL_CONTROL" | grep -Fq "Architecture: $PACKAGE_ARCH"
           if printf '%s\n' "$FINAL_CONTROL" | grep -Eiq '(^|[,[:space:]])(passwall-ssh-core|libssh2-1)([,[:space:]]|$)'; then
             echo "Final single IPK must not require separate core/libssh2 packages."
@@ -288,7 +288,9 @@ jobs:
           fi
           FINAL_FILES="$(tar -tzf "$FINAL_CHECK/data.tar.gz")"
           printf '%s\n' "$FINAL_FILES" | grep -Fq './usr/bin/passwall-ssh-core'
-          printf '%s\n' "$FINAL_FILES" | grep -Fq './usr/lib/libssh2.so.1'
+          printf '%s\n' "$FINAL_FILES" | grep -Fq './usr/lib/passwall-ssh/libssh2.so.1'
+          printf '%s\n' "$FINAL_FILES" | grep -Fq './usr/lib/passwall-ssh/libssh2.so.1.0.1'
+          if printf '%s\n' "$FINAL_FILES" | grep -Eq '^\./usr/lib/libssh2\.so\.1(\..*)?
           printf '%s\n' "$FINAL_FILES" | grep -Fq './usr/bin/badvpn-tun2socks'
           printf '%s\n' "$FINAL_FILES" | grep -Fq './usr/bin/dnstt-client'
           rm -rf "$FINAL_CHECK"
@@ -299,9 +301,46 @@ jobs:
             echo "architecture=$PACKAGE_ARCH"
             echo "go_target=linux/$GOARCH"
             echo "openwrt_sdk=24.10.7"
-            echo "passwall_ssh_app=6.2.1-r3"
-            echo "embedded_passwall_ssh_core=1.0.1-r1"
-            echo "embedded_libssh2=1.11.1-r1"
+            echo "passwall_ssh_app=6.2.1-r4"
+            echo "embedded_passwall_ssh_core=1.0.1-r2"
+            echo "embedded_libssh2=1.11.1-r1-private-/usr/lib/passwall-ssh"
+            echo "embedded_dnstt_client=linux-$GOARCH"
+            echo "embedded_badvpn_tun2socks=true"
+            echo "runtime_dependencies=libopenssl,zlib,ca-bundle,curl,resolveip,kmod-tun,dnsproxy,ip-full,luci-compat"
+          } > "$OUT/build-manifest.txt"
+          (
+            cd "$OUT"
+            sha256sum "$FINAL_NAME" > ipk.sha256
+          )
+          file "$FINAL_IPK"
+          echo "PASS: one installable Passwall-SSH IPK built for $PACKAGE_ARCH."
+
+      - name: Upload single IPK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: passwall-ssh-single-${{ matrix.arch }}
+          if-no-files-found: error
+          path: |
+            output/passwall-ssh_6.2.1-r3_${{ matrix.arch }}.ipk
+            output/ipk.sha256
+            output/build-manifest.txt
+; then
+            echo "Bundled libssh2 must not collide with the system libssh2 package."
+            exit 1
+          fi
+          printf '%s\n' "$FINAL_FILES" | grep -Fq './usr/bin/badvpn-tun2socks'
+          printf '%s\n' "$FINAL_FILES" | grep -Fq './usr/bin/dnstt-client'
+          rm -rf "$FINAL_CHECK"
+
+          {
+            echo "source_commit=$GITHUB_SHA"
+            echo "target=$TARGET/$SUBTARGET"
+            echo "architecture=$PACKAGE_ARCH"
+            echo "go_target=linux/$GOARCH"
+            echo "openwrt_sdk=24.10.7"
+            echo "passwall_ssh_app=6.2.1-r4"
+            echo "embedded_passwall_ssh_core=1.0.1-r2"
+            echo "embedded_libssh2=1.11.1-r1-private-/usr/lib/passwall-ssh"
             echo "embedded_dnstt_client=linux-$GOARCH"
             echo "embedded_badvpn_tun2socks=true"
             echo "runtime_dependencies=libopenssl,zlib,ca-bundle,curl,resolveip,kmod-tun,dnsproxy,ip-full,luci-compat"

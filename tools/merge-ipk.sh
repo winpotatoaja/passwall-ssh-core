@@ -81,8 +81,8 @@ APP_CONTROL="$TMP/app/control/control"
 CORE_CONTROL="$TMP/core/control/control"
 LIBSSH2_CONTROL="$TMP/libssh2/control/control"
 BADVPN_CONTROL="$TMP/badvpn/control/control"
-check_meta "$APP_CONTROL" passwall-ssh 6.2.1-r3
-check_meta "$CORE_CONTROL" passwall-ssh-core 1.0.1-r1
+check_meta "$APP_CONTROL" passwall-ssh 6.2.1-r4
+check_meta "$CORE_CONTROL" passwall-ssh-core 1.0.1-r2
 check_meta "$LIBSSH2_CONTROL" libssh2-1 1.11.1-r1
 check_meta "$BADVPN_CONTROL" badvpn-tun2socks 1.999.130-r5
 
@@ -96,9 +96,23 @@ CONTROL="$TMP/final-control"
 mkdir -p "$DATA" "$CONTROL"
 cp -a "$TMP/app/data/." "$DATA/"
 cp -a "$TMP/core/data/." "$DATA/"
-cp -a "$TMP/libssh2/data/." "$DATA/"
 cp -a "$TMP/badvpn/data/." "$DATA/"
 cp -a "$TMP/app/control/." "$CONTROL/"
+
+# Keep the patched libssh2 private to Passwall-SSH. A router may already
+# have /usr/lib/libssh2.so.1 owned by libssh2-1; never overwrite that path.
+PRIVATE_LIBDIR="$DATA/usr/lib/passwall-ssh"
+mkdir -p "$PRIVATE_LIBDIR"
+LIBSSH2_MATCHES=0
+for library in "$TMP"/libssh2/data/usr/lib/libssh2.so.1*; do
+    [ -e "$library" ] || [ -L "$library" ] || continue
+    cp -a "$library" "$PRIVATE_LIBDIR/"
+    LIBSSH2_MATCHES=$((LIBSSH2_MATCHES + 1))
+done
+[ "$LIBSSH2_MATCHES" -gt 0 ] || {
+    echo "libssh2 package has no /usr/lib/libssh2.so.1* runtime files." >&2
+    exit 1
+}
 
 # Carry forward all external runtime dependencies. Dependencies on packages
 # whose payloads are merged below are removed from the final control metadata.
@@ -120,8 +134,16 @@ fi
     echo "Merged package is missing /usr/bin/passwall-ssh-core." >&2
     exit 1
 }
-[ -e "$DATA/usr/lib/libssh2.so.1" ] || {
-    echo "Merged package is missing /usr/lib/libssh2.so.1." >&2
+[ -e "$DATA/usr/lib/passwall-ssh/libssh2.so.1" ] || {
+    echo "Merged package is missing its private libssh2.so.1." >&2
+    exit 1
+}
+[ -f "$DATA/usr/lib/passwall-ssh/libssh2.so.1.0.1" ] || {
+    echo "Merged package is missing its private versioned libssh2 library." >&2
+    exit 1
+}
+if [ -e "$DATA/usr/lib/libssh2.so.1" ] || [ -L "$DATA/usr/lib/libssh2.so.1" ]; then
+    echo "Private bundle must not install over the system libssh2 path." >&2
     exit 1
 }
 [ -x "$DATA/usr/bin/badvpn-tun2socks" ] || {
@@ -129,8 +151,13 @@ fi
     exit 1
 }
 if command -v readelf >/dev/null 2>&1; then
-    readelf -d "$DATA/usr/bin/passwall-ssh-core" | grep -Fq 'libssh2.so.1' || {
+    CORE_DYNAMIC="$(readelf -d "$DATA/usr/bin/passwall-ssh-core")"
+    printf '%s\n' "$CORE_DYNAMIC" | grep -Fq 'libssh2.so.1' || {
         echo "passwall-ssh-core is not dynamically linked against libssh2.so.1." >&2
+        exit 1
+    }
+    printf '%s\n' "$CORE_DYNAMIC" | grep -Fq '/usr/lib/passwall-ssh' || {
+        echo "passwall-ssh-core has no private libssh2 RUNPATH." >&2
         exit 1
     }
 fi
@@ -168,7 +195,7 @@ tar -xzf "$OUTPUT_IPK" -C "$FINAL_OUTER"
 test "$(cat "$FINAL_OUTER/debian-binary")" = "2.0"
 tar -xOf "$FINAL_OUTER/control.tar.gz" ./control > "$TMP/final-check.control"
 [ "$(control_field "$TMP/final-check.control" Package)" = "passwall-ssh" ]
-[ "$(control_field "$TMP/final-check.control" Version)" = "6.2.1-r3" ]
+[ "$(control_field "$TMP/final-check.control" Version)" = "6.2.1-r4" ]
 [ "$(control_field "$TMP/final-check.control" Architecture)" = "$EXPECTED_ARCH" ]
 FINAL_DEPENDS=$(control_field "$TMP/final-check.control" Depends || true)
 if printf '%s\n' "$FINAL_DEPENDS" | grep -Eiq '(^|[,[:space:]])(passwall-ssh-core|libssh2|libssh2-1|badvpn-tun2socks)([,[:space:]]|$)'; then
@@ -179,7 +206,8 @@ fi
 FINAL_FILES=$(tar -tzf "$FINAL_OUTER/data.tar.gz")
 for member in \
     ./usr/bin/passwall-ssh-core \
-    ./usr/lib/libssh2.so.1 \
+    ./usr/lib/passwall-ssh/libssh2.so.1 \
+    ./usr/lib/passwall-ssh/libssh2.so.1.0.1 \
     ./usr/bin/badvpn-tun2socks \
     ./usr/bin/dnstt-client; do
     printf '%s\n' "$FINAL_FILES" | grep -Fqx "$member" || {
@@ -190,7 +218,7 @@ done
 
 printf '%s\n' "PASS: created one OpenWrt IPK: $OUTPUT_IPK" \
     "Package: passwall-ssh" \
-    "Version: 6.2.1-r3" \
+    "Version: 6.2.1-r4" \
     "Architecture: $EXPECTED_ARCH" \
     "Installed-Size: ${INSTALLED_SIZE} KiB" \
     "Dependencies: ${FINAL_DEPENDS:-none}"
