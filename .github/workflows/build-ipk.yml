@@ -217,13 +217,9 @@ jobs:
           # Build the bundled tun2socks executable, but do not compile LuCI
           # feeds: the Passwall-SSH application package itself is file-only.
           make package/badvpn/compile -j"$(nproc)" V=s
-          BIN_PATH="$(find build_dir -type f -path '*/usr/bin/badvpn-tun2socks' -print -quit)"
-          if [ -z "$BIN_PATH" ]; then
-            BIN_PATH="$(find build_dir -type f -name badvpn-tun2socks ! -path '*/CMakeFiles/*' -print -quit)"
-          fi
-          test -n "$BIN_PATH"
-          install -D -m0755 "$BIN_PATH" \
-            "$GITHUB_WORKSPACE/package/passwall-ssh/files/usr/bin/badvpn-tun2socks"
+          BADVPN_IPK="$(find bin/packages -type f \
+            -name "badvpn-tun2socks_1.999.130-r5_${PACKAGE_ARCH}.ipk" -print -quit)"
+          test -n "$BADVPN_IPK"
 
           # Compile the C core against the already-patched libssh2.
           make package/passwall-ssh-core/compile -j"$(nproc)" V=s
@@ -254,7 +250,6 @@ jobs:
           tar -xzf "$APP_IPK" -C "$APP_CHECK"
           APP_FILES="$(tar -tzf "$APP_CHECK/data.tar.gz")"
           printf '%s\n' "$APP_FILES" | grep -Fq './usr/bin/dnstt-client'
-          printf '%s\n' "$APP_FILES" | grep -Fq './usr/bin/badvpn-tun2socks'
           printf '%s\n' "$APP_FILES" | grep -Fq './etc/config/passwall-ssh-slowdns'
           printf '%s\n' "$APP_FILES" | grep -Fq './usr/share/passwall-ssh/passwall-ssh-apply.sh'
           printf '%s\n' "$APP_FILES" | grep -Fq './usr/share/passwall-ssh/passwall-ssh-slowdns-apply.sh'
@@ -269,7 +264,7 @@ jobs:
           FINAL_NAME="passwall-ssh_6.2.1-r3_${PACKAGE_ARCH}.ipk"
           FINAL_IPK="$OUT/$FINAL_NAME"
           "$GITHUB_WORKSPACE/tools/merge-ipk.sh" \
-            "$APP_IPK" "$CORE_IPK" "$LIBSSH2_IPK" "$PACKAGE_ARCH" "$FINAL_IPK"
+            "$APP_IPK" "$CORE_IPK" "$LIBSSH2_IPK" "$BADVPN_IPK" "$PACKAGE_ARCH" "$FINAL_IPK"
 
           # Inspect the actual OpenWrt tar-format IPK, not Debian/ar metadata.
           FINAL_CHECK="$(mktemp -d)"

@@ -21,7 +21,7 @@ Workflow menghasilkan satu IPK untuk setiap arsitektur:
 - `passwall-ssh_6.2.1-r3_mipsel_24kc.ipk` — OpenWrt ramips/mt7621.
 - `passwall-ssh_6.2.1-r3_x86_64.ipk` — OpenWrt x86/64.
 
-Satu IPK berisi aplikasi Passwall-SSH/LuCI, konfigurasi SSH dan SlowDNS, init service, watchdog, skrip routing, `passwall-ssh-core`, runtime `libssh2.so.1`, DNSTT client, dan BadVPN tun2socks.
+Satu IPK berisi aplikasi Passwall-SSH/LuCI, konfigurasi SSH dan SlowDNS, init service, watchdog, skrip routing, `passwall-ssh-core`, runtime `libssh2.so.1`, DNSTT client, dan BadVPN tun2socks. Runtime dependency dari package core, libssh2, dan BadVPN ikut digabung ke field `Depends`, sedangkan dependency ke nama paket yang payload-nya sudah dibundel dihapus.
 
 Tidak perlu mengunduh atau memasang IPK core dan libssh2 secara terpisah. Dependensi sistem lain tetap dikelola OpenWrt, termasuk `libopenssl`, `zlib`, `ca-bundle`, `curl`, `resolveip`, `kmod-tun`, `dnsproxy`, `ip-full`, dan `luci-compat`. Feed yang sesuai harus tersedia di perangkat agar `opkg` dapat menyelesaikan dependensi runtime.
 
@@ -50,7 +50,7 @@ Setiap job matrix mengunduh dan memverifikasi SDK target, membangun OpenSSL/zlib
 
 Aplikasi Passwall-SSH adalah paket file-only: recipe OpenWrt-nya tidak memiliki tahap kompilasi. Karena itu base IPK aplikasi dibuat menggunakan helper resmi SDK `scripts/ipkg-build` dari file aplikasi dan metadata `DEPENDS`. Workflow tidak mengompilasi seluruh feed LuCI; paket LuCI, DNSProxy, dan library runtime lain dicatat sebagai dependensi final agar `opkg` di router menyelesaikannya dari feed yang dikonfigurasi.
 
-Setelah base IPK tersedia, `tools/merge-ipk.sh` mengekstrak base app, core, dan libssh2 IPK format OpenWrt, menggabungkan payload, mempertahankan control metadata aplikasi, memperbarui Installed-Size, lalu membentuk satu IPK tar-format OpenWrt. Build memeriksa nama paket, versi, arsitektur, dynamic link terhadap `libssh2.so.1`, isi payload, SHA-256, dan manifest.
+Setelah base IPK tersedia, `tools/merge-ipk.sh` mengekstrak base app, core, libssh2, dan BadVPN tun2socks IPK format OpenWrt, menggabungkan payload, menyatukan dependency runtime eksternal, mempertahankan control metadata aplikasi, memperbarui Installed-Size, lalu membentuk satu IPK tar-format OpenWrt. Build memeriksa nama paket, versi, arsitektur, dynamic link terhadap `libssh2.so.1`, isi payload, SHA-256, dan manifest.
 
 Paket core dan libssh2 tetap dibuat sebagai paket sementara dalam SDK untuk validasi, tetapi tidak diunggah sebagai paket instalasi terpisah.
 
@@ -64,7 +64,7 @@ Paket core dan libssh2 tetap dibuat sebagai paket sementara dalam SDK untuk vali
 - `tools/prepare-libssh2.sh` adalah entrypoint penerapan patch libssh2.
 - `tools/libssh2/patches/` menyimpan patch secara modular.
 - `tools/build-app-ipk.sh` membuat base IPK aplikasi menggunakan helper OpenWrt SDK.
-- `tools/merge-ipk.sh` menggabungkan runtime core dan libssh2 ke dalam IPK aplikasi.
+- `tools/merge-ipk.sh` menggabungkan runtime core, libssh2, dan BadVPN tun2socks ke dalam IPK aplikasi, sambil membawa dependency runtime dari keempat paket.
 - `.github/workflows/build-ipk.yml` adalah satu workflow build produksi.
 
 Workflow hanya melakukan build dan pemeriksaan metadata/isi IPK serta checksum. Kelulusan build SDK bukan klaim bahwa router MT7621 fisik sudah diuji.
