@@ -145,7 +145,7 @@ fi
 if [ -e "$DATA/usr/lib/libssh2.so.1" ] || [ -L "$DATA/usr/lib/libssh2.so.1" ]; then
     echo "Private bundle must not install over the system libssh2 path." >&2
     exit 1
-}
+fi
 [ -x "$DATA/usr/bin/badvpn-tun2socks" ] || {
     echo "Merged package is missing /usr/bin/badvpn-tun2socks." >&2
     exit 1
