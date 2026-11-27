@@ -71,6 +71,11 @@ jobs:
           set -euo pipefail
           sh -n tools/build-app-ipk.sh
           sh -n tools/merge-ipk.sh
+          sh -n package/passwall-ssh/files/etc/init.d/passwall-ssh
+          while IFS= read -r -d '' script; do
+            echo "Checking shell syntax: $script"
+            sh -n "$script"
+          done < <(find package/passwall-ssh/files -type f -name '*.sh' -print0)
 
       - name: Set up Go for DNSTT cross-compilation
         uses: actions/setup-go@v5
@@ -250,7 +255,7 @@ jobs:
             "$GITHUB_WORKSPACE/sdk" \
             "$GITHUB_WORKSPACE/package/passwall-ssh" \
             "$PACKAGE_ARCH" "$APP_BASE"
-          APP_IPK="$APP_BASE/passwall-ssh_6.2.1-r4_${PACKAGE_ARCH}.ipk"
+          APP_IPK="$APP_BASE/passwall-ssh_6.2.1-r5_${PACKAGE_ARCH}.ipk"
           test -s "$APP_IPK"
 
           # Check the application base payload before adding the engine.
@@ -269,7 +274,7 @@ jobs:
           fi
           rm -rf "$APP_CHECK"
 
-          FINAL_NAME="passwall-ssh_6.2.1-r4_${PACKAGE_ARCH}.ipk"
+          FINAL_NAME="passwall-ssh_6.2.1-r5_${PACKAGE_ARCH}.ipk"
           FINAL_IPK="$OUT/$FINAL_NAME"
           "$GITHUB_WORKSPACE/tools/merge-ipk.sh" \
             "$APP_IPK" "$CORE_IPK" "$LIBSSH2_IPK" "$BADVPN_IPK" "$PACKAGE_ARCH" "$FINAL_IPK"
@@ -279,7 +284,7 @@ jobs:
           tar -xzf "$FINAL_IPK" -C "$FINAL_CHECK"
           FINAL_CONTROL="$(tar -xOf "$FINAL_CHECK/control.tar.gz" ./control)"
           printf '%s\n' "$FINAL_CONTROL" | grep -Fq 'Package: passwall-ssh'
-          printf '%s\n' "$FINAL_CONTROL" | grep -Fq 'Version: 6.2.1-r4'
+          printf '%s\n' "$FINAL_CONTROL" | grep -Fq 'Version: 6.2.1-r5'
           printf '%s\n' "$FINAL_CONTROL" | grep -Fq "Architecture: $PACKAGE_ARCH"
           if printf '%s\n' "$FINAL_CONTROL" | grep -Eiq '(^|[,[:space:]])(passwall-ssh-core|libssh2-1)([,[:space:]]|$)'; then
             echo "Final single IPK must not require separate core/libssh2 packages."
@@ -303,7 +308,7 @@ jobs:
             echo "architecture=$PACKAGE_ARCH"
             echo "go_target=linux/$GOARCH"
             echo "openwrt_sdk=24.10.7"
-            echo "passwall_ssh_app=6.2.1-r4"
+            echo "passwall_ssh_app=6.2.1-r5"
             echo "embedded_passwall_ssh_core=1.0.1-r2"
             echo "embedded_libssh2=1.11.1-r1-private-/usr/lib/passwall-ssh"
             echo "embedded_dnstt_client=linux-$GOARCH"
@@ -323,6 +328,6 @@ jobs:
           name: passwall-ssh-single-${{ matrix.arch }}
           if-no-files-found: error
           path: |
-            output/passwall-ssh_6.2.1-r4_${{ matrix.arch }}.ipk
+            output/passwall-ssh_6.2.1-r5_${{ matrix.arch }}.ipk
             output/ipk.sha256
             output/build-manifest.txt

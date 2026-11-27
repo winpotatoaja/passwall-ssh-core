@@ -18,8 +18,8 @@ SlowDNS masih membutuhkan `dnstt-client` karena komponen itu adalah transport DN
 
 Workflow menghasilkan satu IPK untuk setiap arsitektur:
 
-- `passwall-ssh_6.2.1-r4_mipsel_24kc.ipk` — OpenWrt ramips/mt7621.
-- `passwall-ssh_6.2.1-r4_x86_64.ipk` — OpenWrt x86/64.
+- `passwall-ssh_6.2.1-r5_mipsel_24kc.ipk` — OpenWrt ramips/mt7621.
+- `passwall-ssh_6.2.1-r5_x86_64.ipk` — OpenWrt x86/64.
 
 Satu IPK berisi aplikasi Passwall-SSH/LuCI, konfigurasi SSH dan SlowDNS, init service, watchdog, skrip routing, `passwall-ssh-core`, runtime `libssh2.so.1` privat di `/usr/lib/passwall-ssh/`, DNSTT client, dan BadVPN tun2socks. Salinan libssh2 privat ini tidak menimpa `/usr/lib/libssh2.so.1` milik paket `libssh2-1` yang mungkin sudah terpasang. Core menggunakan RUNPATH ke direktori privat; OpenSSL dan zlib tetap memakai library sistem.
 
@@ -28,7 +28,7 @@ Tidak perlu mengunduh atau memasang IPK core dan libssh2 secara terpisah. Depend
 Contoh pemasangan MT7621:
 
 ```sh
-opkg install passwall-ssh_6.2.1-r4_mipsel_24kc.ipk
+opkg install passwall-ssh_6.2.1-r5_mipsel_24kc.ipk
 ```
 
 Untuk x86/64 gunakan file berakhiran `_x86_64.ipk`. Jangan memasang IPK dengan arsitektur yang berbeda dari perangkat.
