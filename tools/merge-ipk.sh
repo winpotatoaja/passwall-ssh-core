@@ -83,10 +83,8 @@ check_meta "$CORE_CONTROL" passwall-ssh-core 1.0.1-r1
 check_meta "$LIBSSH2_CONTROL" libssh2-1 1.11.1-r1
 
 APP_DEPENDS=$(control_field "$APP_CONTROL" Depends || true)
-if printf '%s\n' "$APP_DEPENDS" | grep -Eiq '(^|[,[:space:]])(passwall-ssh-core|libssh2-1)([,[:space:]]|$)'; then
-    echo "Application IPK still declares a separate core/libssh2 dependency." >&2
-    exit 1
-fi
+CORE_DEPENDS=$(control_field "$CORE_CONTROL" Depends || true)
+LIBSSH2_DEPENDS=$(control_field "$LIBSSH2_CONTROL" Depends || true)
 
 DATA="$TMP/final-data"
 CONTROL="$TMP/final-control"
@@ -95,6 +93,22 @@ cp -a "$TMP/app/data/." "$DATA/"
 cp -a "$TMP/core/data/." "$DATA/"
 cp -a "$TMP/libssh2/data/." "$DATA/"
 cp -a "$TMP/app/control/." "$CONTROL/"
+
+# Preserve dependencies from every merged package, omitting only the two
+# package names whose payload has been absorbed into this application IPK.
+FINAL_DEPENDS=$(printf '%s\n' "$APP_DEPENDS" "$CORE_DEPENDS" "$LIBSSH2_DEPENDS" \
+    | tr ',' '\n' \
+    | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' \
+    | awk 'NF && $0 !~ /^(passwall-ssh-core|libssh2-1)([[:space:]]|\(|$)/ && !seen[$0]++ { if (out) out=out ", " $0; else out=$0 } END { print out }')
+if grep -q '^Depends:' "$CONTROL/control"; then
+    if [ -n "$FINAL_DEPENDS" ]; then
+        sed -i "s/^Depends:.*/Depends: $FINAL_DEPENDS/" "$CONTROL/control"
+    else
+        sed -i '/^Depends:/d' "$CONTROL/control"
+    fi
+elif [ -n "$FINAL_DEPENDS" ]; then
+    printf 'Depends: %s\n' "$FINAL_DEPENDS" >> "$CONTROL/control"
+fi
 
 [ -x "$DATA/usr/bin/passwall-ssh-core" ] || {
     echo "Merged package is missing /usr/bin/passwall-ssh-core." >&2
@@ -111,7 +125,6 @@ if command -v readelf >/dev/null 2>&1; then
     }
 fi
 
-# Match OpenWrt scripts/ipkg-build: Installed-Size is uncompressed data size.
 INSTALLED_SIZE=$(tar --format=gnu --numeric-owner -cf - -C "$DATA" . | wc -c | tr -d ' ')
 if grep -q '^Installed-Size:' "$CONTROL/control"; then
     sed -i "s/^Installed-Size:.*/Installed-Size: $INSTALLED_SIZE/" "$CONTROL/control"
