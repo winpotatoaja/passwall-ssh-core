@@ -56,7 +56,9 @@ define Build/Compile
 		$(PKG_BUILD_DIR)/ssh-core.c $(PKG_BUILD_DIR)/tls_engine.c \
 		$(PKG_BUILD_DIR)/io_worker_pool.c $(PKG_BUILD_DIR)/client_lifetime.c \
 		$(PKG_BUILD_DIR)/io_worker_completion_tracker.c \
-		$(TARGET_LDFLAGS) -pthread -Wl,--as-needed -lssh2 -lssl -lcrypto $(CORE_ARCH_LDLIBS)
+		-L$(STAGING_DIR)/usr/lib $(TARGET_LDFLAGS) \
+		-Wl,-rpath-link,$(STAGING_DIR)/usr/lib \
+		-pthread -Wl,--as-needed -lssh2 -lssl -lcrypto $(CORE_ARCH_LDLIBS)
 	test -x $(PKG_BUILD_DIR)/passwall-ssh-core
 endef
 
