@@ -107,6 +107,14 @@ jobs:
           print("Pinned libssh2 1.11.1 source and checksum.")
           PY
 
+          # Register the core package before final SDK configuration. Do not
+          # run defconfig again after the patched libssh2 build.
+          PKG_DIR="$GITHUB_WORKSPACE/sdk/package/passwall-ssh-core"
+          mkdir -p "$PKG_DIR"
+          cp "$GITHUB_WORKSPACE/Makefile" "$PKG_DIR/Makefile"
+          cp "$GITHUB_WORKSPACE"/*.c "$GITHUB_WORKSPACE"/*.h "$PKG_DIR/"
+          echo "CONFIG_PACKAGE_passwall-ssh-core=y" >> .config
+
           make defconfig
           make package/feeds/packages/libssh2/prepare V=s
           LIBSSH2_SRC="$(find build_dir -maxdepth 3 -type d -name 'libssh2-1.11.1' -print -quit)"
@@ -138,14 +146,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          PKG_DIR="$GITHUB_WORKSPACE/sdk/package/passwall-ssh-core"
-          mkdir -p "$PKG_DIR"
-          cp "$GITHUB_WORKSPACE/Makefile" "$PKG_DIR/Makefile"
-          cp "$GITHUB_WORKSPACE"/*.c "$GITHUB_WORKSPACE"/*.h "$PKG_DIR/"
-
           cd "$GITHUB_WORKSPACE/sdk"
-          echo "CONFIG_PACKAGE_passwall-ssh-core=y" >> .config
-          make defconfig
+          # The SDK configuration already includes passwall-ssh-core and
+          # libssh2. Re-running defconfig here would invalidate the patched
+          # libssh2 build and allow OpenWrt to rebuild it from pristine sources.
           make package/passwall-ssh-core/compile -j"$(nproc)" V=s
 
           IPK="$(find bin/packages -type f \
