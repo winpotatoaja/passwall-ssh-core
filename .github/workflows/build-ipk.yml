@@ -112,6 +112,10 @@ jobs:
           LIBSSH2_SRC="$(find build_dir -maxdepth 3 -type d -name 'libssh2-1.11.1' -print -quit)"
           test -n "$LIBSSH2_SRC"
           "$GITHUB_WORKSPACE/tools/prepare-libssh2.sh" "$LIBSSH2_SRC"
+
+          # Configure only after the final source patches are applied. OpenWrt's
+          # generated build metadata must include the extended libssh2 API.
+          make package/feeds/packages/libssh2/configure V=s
           make package/feeds/packages/libssh2/compile -j"$(nproc)" V=s
 
           STAGING="$(find staging_dir -maxdepth 1 -type d -name 'target-*' -print -quit)"
@@ -121,6 +125,14 @@ jobs:
           test -e "$STAGING/usr/lib/libssh2.so"
           test -e "$STAGING/usr/lib/libssl.so"
           test -e "$STAGING/usr/lib/libcrypto.so"
+
+          # Fail here with a targeted message if the patched API is not exported.
+          nm -D "$STAGING/usr/lib/libssh2.so" | grep -F 'libssh2_session_diag_timing_enable'
+          nm -D "$STAGING/usr/lib/libssh2.so" | grep -F 'libssh2_session_diag_timing_snapshot'
+          nm -D "$STAGING/usr/lib/libssh2.so" | grep -F 'libssh2_session_set_chacha_workers'
+          nm -D "$STAGING/usr/lib/libssh2.so" | grep -F 'libssh2_session_set_chacha_threshold'
+          grep -aFq 'chacha20-poly1305@openssh.com' "$STAGING/usr/lib/libssh2.so"
+          echo "PASS: patched libssh2 API and ChaCha20-Poly1305 support are available to the core link."
 
       - name: Build passwall-ssh-core IPK
         shell: bash
