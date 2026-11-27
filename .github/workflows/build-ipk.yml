@@ -66,6 +66,13 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
+      - name: Validate packaging scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          sh -n tools/build-app-ipk.sh
+          sh -n tools/merge-ipk.sh
+
       - name: Set up Go for DNSTT cross-compilation
         uses: actions/setup-go@v5
         with:
@@ -205,8 +212,10 @@ jobs:
             CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" \
             -o "$GITHUB_WORKSPACE/package/passwall-ssh/files/usr/bin/dnstt-client" \
             ./dnstt-client
-          chmod 0755 "$GITHUB_WORKSPACE/sdk/package/passwall-ssh/files/usr/bin/dnstt-client"
-          file "$GITHUB_WORKSPACE/sdk/package/passwall-ssh/files/usr/bin/dnstt-client"
+          DNSTT_BIN="$GITHUB_WORKSPACE/package/passwall-ssh/files/usr/bin/dnstt-client"
+          test -s "$DNSTT_BIN"
+          chmod 0755 "$DNSTT_BIN"
+          file "$DNSTT_BIN"
 
       - name: Build BadVPN, SSH core, and assemble one application IPK
         shell: bash

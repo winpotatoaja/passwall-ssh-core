@@ -100,12 +100,12 @@ cp -a "$TMP/libssh2/data/." "$DATA/"
 cp -a "$TMP/badvpn/data/." "$DATA/"
 cp -a "$TMP/app/control/." "$CONTROL/"
 
-# Preserve dependencies from every merged package, omitting only the two
-# package names whose payload has been absorbed into this application IPK.
+# Carry forward all external runtime dependencies. Dependencies on packages
+# whose payloads are merged below are removed from the final control metadata.
 FINAL_DEPENDS=$(printf '%s\n' "$APP_DEPENDS" "$CORE_DEPENDS" "$LIBSSH2_DEPENDS" "$BADVPN_DEPENDS" \
     | tr ',' '\n' \
     | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' \
-    | awk 'NF && $0 !~ /^(passwall-ssh-core|libssh2-1|badvpn-tun2socks)([[:space:]]|\(|$)/ && !seen[$0]++ { if (out) out=out ", " $0; else out=$0 } END { print out }')
+    | awk 'NF && $0 !~ /^(passwall-ssh-core|libssh2|libssh2-1|badvpn-tun2socks)([[:space:]]|\(|$)/ && !seen[$0]++ { if (out) out=out ", " $0; else out=$0 } END { print out }')
 if grep -q '^Depends:' "$CONTROL/control"; then
     if [ -n "$FINAL_DEPENDS" ]; then
         sed -i "s/^Depends:.*/Depends: $FINAL_DEPENDS/" "$CONTROL/control"
@@ -135,7 +135,8 @@ if command -v readelf >/dev/null 2>&1; then
     }
 fi
 
-INSTALLED_SIZE=$(tar --format=gnu --numeric-owner -cf - -C "$DATA" . | wc -c | tr -d ' ')
+# Debian/IPK Installed-Size is expressed in KiB, not bytes.
+INSTALLED_SIZE=$(du -sk "$DATA" | awk '{ print $1 }')
 if grep -q '^Installed-Size:' "$CONTROL/control"; then
     sed -i "s/^Installed-Size:.*/Installed-Size: $INSTALLED_SIZE/" "$CONTROL/control"
 else
@@ -170,26 +171,26 @@ tar -xOf "$FINAL_OUTER/control.tar.gz" ./control > "$TMP/final-check.control"
 [ "$(control_field "$TMP/final-check.control" Version)" = "6.2.1-r3" ]
 [ "$(control_field "$TMP/final-check.control" Architecture)" = "$EXPECTED_ARCH" ]
 FINAL_DEPENDS=$(control_field "$TMP/final-check.control" Depends || true)
-if printf '%s\n' "$FINAL_DEPENDS" | grep -Eiq '(^|[,[:space:]])(passwall-ssh-core|libssh2-1|badvpn-tun2socks)([,[:space:]]|$)'; then
-    echo "Final IPK unexpectedly depends on separate core/libssh2 packages." >&2
+if printf '%s\n' "$FINAL_DEPENDS" | grep -Eiq '(^|[,[:space:]])(passwall-ssh-core|libssh2|libssh2-1|badvpn-tun2socks)([,[:space:]]|$)'; then
+    echo "Final IPK unexpectedly depends on a package whose payload was merged." >&2
     exit 1
 fi
 
-tar -tzf "$FINAL_OUTER/data.tar.gz" | grep -Eq '^\./usr/bin/passwall-ssh-core$'
-tar -tzf "$FINAL_OUTER/data.tar.gz" | grep -Eq '^\./usr/lib/libssh2\.so\.1
-echo "Package: passwall-ssh"
-echo "Version: 6.2.1-r3"
-echo "Architecture: $EXPECTED_ARCH"
-echo "Dependencies: ${FINAL_DEPENDS:-none}"
+FINAL_FILES=$(tar -tzf "$FINAL_OUTER/data.tar.gz")
+for member in \
+    ./usr/bin/passwall-ssh-core \
+    ./usr/lib/libssh2.so.1 \
+    ./usr/bin/badvpn-tun2socks \
+    ./usr/bin/dnstt-client; do
+    printf '%s\n' "$FINAL_FILES" | grep -Fqx "$member" || {
+        echo "Final IPK is missing required payload member: $member" >&2
+        exit 1
+    }
+done
 
-tar -tzf "$FINAL_OUTER/data.tar.gz" | grep -Eq '^\./usr/bin/badvpn-tun2socks
-echo "Package: passwall-ssh"
-echo "Version: 6.2.1-r3"
-echo "Architecture: $EXPECTED_ARCH"
-echo "Dependencies: ${FINAL_DEPENDS:-none}"
-
-echo "PASS: created one OpenWrt IPK: $OUTPUT_IPK"
-echo "Package: passwall-ssh"
-echo "Version: 6.2.1-r3"
-echo "Architecture: $EXPECTED_ARCH"
-echo "Dependencies: ${FINAL_DEPENDS:-none}"
+printf '%s\n' "PASS: created one OpenWrt IPK: $OUTPUT_IPK" \
+    "Package: passwall-ssh" \
+    "Version: 6.2.1-r3" \
+    "Architecture: $EXPECTED_ARCH" \
+    "Installed-Size: ${INSTALLED_SIZE} KiB" \
+    "Dependencies: ${FINAL_DEPENDS:-none}"
