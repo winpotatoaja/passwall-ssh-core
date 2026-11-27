@@ -18,7 +18,7 @@ IPKG_BUILD="$SDK_DIR/scripts/ipkg-build"
 
 get_make_var() {
     key=$1
-    value=$(awk -F\x27:=\x27 -v key="$key" \x27$1 == key { print $2; exit }\x27 "$MAKEFILE")
+    value=$(awk -F':=' -v key="$key" '$1 == key { print $2; exit }' "$MAKEFILE")
     [ -n "$value" ] || { echo "Missing $key in $MAKEFILE" >&2; exit 1; }
     printf '%s' "$value"
 }
