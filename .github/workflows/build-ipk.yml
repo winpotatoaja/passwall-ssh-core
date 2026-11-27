@@ -100,10 +100,18 @@ jobs:
           git clone --depth 1 --filter=blob:none --sparse --branch v24.10.7 \
             https://github.com/openwrt/openwrt.git /tmp/openwrt-24.10.7-source
           git -C /tmp/openwrt-24.10.7-source sparse-checkout set \
-            package/libs/openssl package/libs/zlib
-          mkdir -p sdk/package/libs
+            package/libs/openssl package/libs/zlib \
+            package/utils/lua package/utils/ucode
+          mkdir -p sdk/package/libs sdk/package/utils
           cp -a /tmp/openwrt-24.10.7-source/package/libs/openssl sdk/package/libs/openssl
           cp -a /tmp/openwrt-24.10.7-source/package/libs/zlib sdk/package/libs/zlib
+
+          # These base recipes are not shipped in the reduced SDK archive,
+          # but LuCI's compatibility runtime needs liblua and libucode.
+          cp -a /tmp/openwrt-24.10.7-source/package/utils/lua sdk/package/utils/lua
+          cp -a /tmp/openwrt-24.10.7-source/package/utils/ucode sdk/package/utils/ucode
+          test -s sdk/package/utils/lua/Makefile
+          test -s sdk/package/utils/ucode/Makefile
 
       - name: Configure packages and build patched libssh2
         shell: bash
