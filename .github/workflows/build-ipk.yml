@@ -151,8 +151,27 @@ jobs:
             echo "CONFIG_PACKAGE_badvpn-tun2socks=y"
             echo "CONFIG_PACKAGE_passwall-ssh-core=y"
             echo "CONFIG_PACKAGE_passwall-ssh=y"
+            # LuCI 24.10 compatibility components compile their Lua and
+            # ucode bindings; select runtime packages and stage dev headers.
+            echo "CONFIG_PACKAGE_liblua=y"
+            echo "CONFIG_PACKAGE_lua=y"
+            echo "CONFIG_PACKAGE_libucode=y"
+            echo "CONFIG_PACKAGE_ucode=y"
           } >> .config
           make defconfig
+
+          # lucihttp's optional language bindings include lua.h and ucode
+          # headers during compilation. Its runtime DEPENDS alone does not
+          # guarantee those Build/InstallDev headers are staged early enough
+          # for a package-only SDK build, so stage both providers explicitly.
+          make package/utils/lua/compile -j"$(nproc)" V=s
+          make package/utils/ucode/compile -j"$(nproc)" V=s
+
+          STAGING_LANG="$(find staging_dir -maxdepth 1 -type d -name 'target-*' -print -quit)"
+          test -n "$STAGING_LANG"
+          test -s "$STAGING_LANG/usr/include/lua.h"
+          test -d "$STAGING_LANG/usr/include/ucode"
+          echo "PASS: Lua and ucode development headers are staged."
 
           LIBSSH2_RECIPE="feeds/packages/libs/libssh2/Makefile"
           python3 - "$LIBSSH2_RECIPE" <<'PY'
