@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - main
+      - "feature/unified-ipk-multiarch"
     paths:
       - '.github/workflows/build-ipk.yml'
       - 'Makefile'
