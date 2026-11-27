@@ -25,14 +25,15 @@ concurrency:
 
 jobs:
   build:
-    name: OpenWrt 24.10.7 / ${{ matrix.target }}/${{ matrix.subtarget }} / ${{ matrix.arch }}
+    name: OpenWrt ${{ matrix.openwrt_version }} / ${{ matrix.target }}/${{ matrix.subtarget }} / ${{ matrix.arch }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
-          - target: ramips
+          - openwrt_version: "24.10.7"
+            target: ramips
             subtarget: mt7621
             arch: mipsel_24kc
             goarch: mipsle
@@ -41,7 +42,8 @@ jobs:
             go386: ""
             sdk_file: openwrt-sdk-24.10.7-ramips-mt7621_gcc-13.3.0_musl.Linux-x86_64.tar.zst
             sdk_sha256: 014cd0f69b2b28088fd89e5b00e4f4d5087e2fe6da52cbaa48cd521087ebf10d
-          - target: x86
+          - openwrt_version: "24.10.7"
+            target: x86
             subtarget: 64
             arch: x86_64
             goarch: amd64
@@ -50,7 +52,28 @@ jobs:
             go386: ""
             sdk_file: openwrt-sdk-24.10.7-x86-64_gcc-13.3.0_musl.Linux-x86_64.tar.zst
             sdk_sha256: 996d71f9eab7df2e8acb0bb2c9726426f05c10d419e5f9600d59b14d871f2acb
+          - openwrt_version: "25.12.6"
+            target: ramips
+            subtarget: mt7621
+            arch: mipsel_24kc
+            goarch: mipsle
+            gomips: softfloat
+            goarm: ""
+            go386: ""
+            sdk_file: openwrt-sdk-25.12.6-ramips-mt7621_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+            sdk_sha256: e4e3f25962ddf3ed55207fed456ecd1d6e55f3482c976b3183a640df6ef0adf0
+          - openwrt_version: "25.12.6"
+            target: x86
+            subtarget: 64
+            arch: x86_64
+            goarch: amd64
+            gomips: ""
+            goarm: ""
+            go386: ""
+            sdk_file: openwrt-sdk-25.12.6-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+            sdk_sha256: 1864152619092e781fa36a401960c8e9ae42d6a364c44ee5f0b197ca5f3c0fcc
     env:
+      OPENWRT_VERSION: ${{ matrix.openwrt_version }}
       TARGET: ${{ matrix.target }}
       SUBTARGET: ${{ matrix.subtarget }}
       PACKAGE_ARCH: ${{ matrix.arch }}
@@ -99,7 +122,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          BASE="https://downloads.openwrt.org/releases/24.10.7/targets/$TARGET/$SUBTARGET"
+          BASE="https://downloads.openwrt.org/releases/$OPENWRT_VERSION/targets/$TARGET/$SUBTARGET"
           curl -fL --retry 3 --connect-timeout 20 --max-time 1200 \
             "$BASE/$SDK_FILE" -o /tmp/openwrt-sdk.tar.zst
           echo "$SDK_SHA256  /tmp/openwrt-sdk.tar.zst" | sha256sum -c -
@@ -108,13 +131,14 @@ jobs:
           test -n "$SDK_DIR"
           mv "$SDK_DIR" sdk
 
-          git clone --depth 1 --filter=blob:none --sparse --branch v24.10.7 \
-            https://github.com/openwrt/openwrt.git /tmp/openwrt-24.10.7-source
-          git -C /tmp/openwrt-24.10.7-source sparse-checkout set \
+          OPENWRT_SOURCE="/tmp/openwrt-$OPENWRT_VERSION-source"
+          git clone --depth 1 --filter=blob:none --sparse --branch "v$OPENWRT_VERSION" \
+            https://github.com/openwrt/openwrt.git "$OPENWRT_SOURCE"
+          git -C "$OPENWRT_SOURCE" sparse-checkout set \
             package/libs/openssl package/libs/zlib
           mkdir -p sdk/package/libs
-          cp -a /tmp/openwrt-24.10.7-source/package/libs/openssl sdk/package/libs/openssl
-          cp -a /tmp/openwrt-24.10.7-source/package/libs/zlib sdk/package/libs/zlib
+          cp -a "$OPENWRT_SOURCE/package/libs/openssl" sdk/package/libs/openssl
+          cp -a "$OPENWRT_SOURCE/package/libs/zlib" sdk/package/libs/zlib
 
       - name: Configure packages and build patched libssh2
         shell: bash
@@ -158,25 +182,42 @@ jobs:
           make defconfig
 
           LIBSSH2_RECIPE="feeds/packages/libs/libssh2/Makefile"
-          python3 - "$LIBSSH2_RECIPE" <<'PY'
+          python3 - "$LIBSSH2_RECIPE" "$OPENWRT_VERSION" <<'PY'
           from pathlib import Path
           import sys
 
           path = Path(sys.argv[1])
+          openwrt_version = sys.argv[2]
           source = path.read_text()
-          updates = (
-              ("PKG_VERSION:=1.11.0", "PKG_VERSION:=1.11.1"),
-              ("PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz",
-               "PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.xz"),
-              ("PKG_HASH:=3736161e41e2693324deb38c26cfdc3efe6209d634ba4258db1cecff6a5ad461",
-               "PKG_HASH:=9954cb54c4f548198a7cbebad248bdc87dd64bd26185708a294b2b50771e3769"),
-          )
-          for old, new in updates:
-              if source.count(old) != 1:
-                  raise RuntimeError(f"Unexpected libssh2 recipe anchor: {old}")
-              source = source.replace(old, new, 1)
-          path.write_text(source)
-          print("Pinned libssh2 1.11.1 source and checksum.")
+
+          if openwrt_version.startswith("24.10."):
+              # The 24.10 feed pins libssh2 1.11.0; normalize it to 1.11.1.
+              updates = (
+                  ("PKG_VERSION:=1.11.0", "PKG_VERSION:=1.11.1"),
+                  ("PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz",
+                   "PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.xz"),
+                  ("PKG_HASH:=3736161e41e2693324deb38c26cfdc3efe6209d634ba4258db1cecff6a5ad461",
+                   "PKG_HASH:=9954cb54c4f548198a7cbebad248bdc87dd64bd26185708a294b2b50771e3769"),
+              )
+              for old, new in updates:
+                  if source.count(old) != 1:
+                      raise RuntimeError(f"Unexpected OpenWrt 24.10 libssh2 recipe anchor: {old}")
+                  source = source.replace(old, new, 1)
+              path.write_text(source)
+              print("Pinned OpenWrt 24.10 libssh2 to 1.11.1 tar.xz.")
+          elif openwrt_version.startswith("25.12."):
+              # The 25.12 feed already pins libssh2 1.11.1 as tar.gz.
+              expected = (
+                  "PKG_VERSION:=1.11.1",
+                  "PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz",
+                  "PKG_HASH:=d9ec76cbe34db98eec3539fe2c899d26b0c837cb3eb466a56b0f109cabf658f7",
+              )
+              for anchor in expected:
+                  if source.count(anchor) != 1:
+                      raise RuntimeError(f"Unexpected OpenWrt 25.12 libssh2 recipe anchor: {anchor}")
+              print("Validated OpenWrt 25.12 feed libssh2 1.11.1 tar.gz.")
+          else:
+              raise RuntimeError(f"Unsupported OpenWrt release: {openwrt_version}")
           PY
 
           make package/feeds/packages/libssh2/prepare V=s
@@ -238,7 +279,7 @@ jobs:
           make package/passwall-ssh-core/compile -j"$(nproc)" V=s
 
           CORE_IPK="$(find bin/packages -type f \
-            -name "passwall-ssh-core_1.0.1-r2_${PACKAGE_ARCH}.ipk" -print -quit)"
+            -name "passwall-ssh-core_1.0.1-r3_${PACKAGE_ARCH}.ipk" -print -quit)"
           LIBSSH2_IPK="$(find bin/packages -type f \
             -name "libssh2-1_1.11.1-r1_${PACKAGE_ARCH}.ipk" -print -quit)"
           test -n "$CORE_IPK"
@@ -255,7 +296,7 @@ jobs:
             "$GITHUB_WORKSPACE/sdk" \
             "$GITHUB_WORKSPACE/package/passwall-ssh" \
             "$PACKAGE_ARCH" "$APP_BASE"
-          APP_IPK="$APP_BASE/passwall-ssh_6.2.1-r5_${PACKAGE_ARCH}.ipk"
+          APP_IPK="$APP_BASE/passwall-ssh_6.2.1-r6_${PACKAGE_ARCH}.ipk"
           test -s "$APP_IPK"
 
           # Check the application base payload before adding the engine.
@@ -274,7 +315,7 @@ jobs:
           fi
           rm -rf "$APP_CHECK"
 
-          FINAL_NAME="passwall-ssh_6.2.1-r5_${PACKAGE_ARCH}.ipk"
+          FINAL_NAME="passwall-ssh_6.2.1-r6_openwrt-${OPENWRT_VERSION}_${PACKAGE_ARCH}.ipk"
           FINAL_IPK="$OUT/$FINAL_NAME"
           "$GITHUB_WORKSPACE/tools/merge-ipk.sh" \
             "$APP_IPK" "$CORE_IPK" "$LIBSSH2_IPK" "$BADVPN_IPK" "$PACKAGE_ARCH" "$FINAL_IPK"
@@ -284,7 +325,7 @@ jobs:
           tar -xzf "$FINAL_IPK" -C "$FINAL_CHECK"
           FINAL_CONTROL="$(tar -xOf "$FINAL_CHECK/control.tar.gz" ./control)"
           printf '%s\n' "$FINAL_CONTROL" | grep -Fq 'Package: passwall-ssh'
-          printf '%s\n' "$FINAL_CONTROL" | grep -Fq 'Version: 6.2.1-r5'
+          printf '%s\n' "$FINAL_CONTROL" | grep -Fq 'Version: 6.2.1-r6'
           printf '%s\n' "$FINAL_CONTROL" | grep -Fq "Architecture: $PACKAGE_ARCH"
           if printf '%s\n' "$FINAL_CONTROL" | grep -Eiq '(^|[,[:space:]])(passwall-ssh-core|libssh2-1)([,[:space:]]|$)'; then
             echo "Final single IPK must not require separate core/libssh2 packages."
@@ -307,9 +348,9 @@ jobs:
             echo "target=$TARGET/$SUBTARGET"
             echo "architecture=$PACKAGE_ARCH"
             echo "go_target=linux/$GOARCH"
-            echo "openwrt_sdk=24.10.7"
-            echo "passwall_ssh_app=6.2.1-r5"
-            echo "embedded_passwall_ssh_core=1.0.1-r2"
+            echo "openwrt_sdk=$OPENWRT_VERSION"
+            echo "passwall_ssh_app=6.2.1-r6"
+            echo "embedded_passwall_ssh_core=1.0.1-r3"
             echo "embedded_libssh2=1.11.1-r1-private-/usr/lib/passwall-ssh"
             echo "embedded_dnstt_client=linux-$GOARCH"
             echo "embedded_badvpn_tun2socks=true"
@@ -320,14 +361,14 @@ jobs:
             sha256sum "$FINAL_NAME" > ipk.sha256
           )
           file "$FINAL_IPK"
-          echo "PASS: one installable Passwall-SSH IPK built for $PACKAGE_ARCH."
+          echo "PASS: one installable Passwall-SSH IPK built for OpenWrt $OPENWRT_VERSION / $PACKAGE_ARCH."
 
       - name: Upload single IPK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: passwall-ssh-single-${{ matrix.arch }}
+          name: passwall-ssh-single-openwrt-${{ matrix.openwrt_version }}-${{ matrix.arch }}
           if-no-files-found: error
           path: |
-            output/passwall-ssh_6.2.1-r5_${{ matrix.arch }}.ipk
+            output/passwall-ssh_6.2.1-r6_openwrt-${{ matrix.openwrt_version }}_${{ matrix.arch }}.ipk
             output/ipk.sha256
             output/build-manifest.txt

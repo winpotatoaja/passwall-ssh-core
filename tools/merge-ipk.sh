@@ -81,7 +81,7 @@ APP_CONTROL="$TMP/app/control/control"
 CORE_CONTROL="$TMP/core/control/control"
 LIBSSH2_CONTROL="$TMP/libssh2/control/control"
 BADVPN_CONTROL="$TMP/badvpn/control/control"
-check_meta "$APP_CONTROL" passwall-ssh 6.2.1-r5
+check_meta "$APP_CONTROL" passwall-ssh 6.2.1-r6
 check_meta "$CORE_CONTROL" passwall-ssh-core 1.0.1-r2
 check_meta "$LIBSSH2_CONTROL" libssh2-1 1.11.1-r1
 check_meta "$BADVPN_CONTROL" badvpn-tun2socks 1.999.130-r5
@@ -195,7 +195,7 @@ tar -xzf "$OUTPUT_IPK" -C "$FINAL_OUTER"
 test "$(cat "$FINAL_OUTER/debian-binary")" = "2.0"
 tar -xOf "$FINAL_OUTER/control.tar.gz" ./control > "$TMP/final-check.control"
 [ "$(control_field "$TMP/final-check.control" Package)" = "passwall-ssh" ]
-[ "$(control_field "$TMP/final-check.control" Version)" = "6.2.1-r5" ]
+[ "$(control_field "$TMP/final-check.control" Version)" = "6.2.1-r6" ]
 [ "$(control_field "$TMP/final-check.control" Architecture)" = "$EXPECTED_ARCH" ]
 FINAL_DEPENDS=$(control_field "$TMP/final-check.control" Depends || true)
 if printf '%s\n' "$FINAL_DEPENDS" | grep -Eiq '(^|[,[:space:]])(passwall-ssh-core|libssh2|libssh2-1|badvpn-tun2socks)([,[:space:]]|$)'; then
@@ -218,7 +218,7 @@ done
 
 printf '%s\n' "PASS: created one OpenWrt IPK: $OUTPUT_IPK" \
     "Package: passwall-ssh" \
-    "Version: 6.2.1-r5" \
+    "Version: 6.2.1-r6" \
     "Architecture: $EXPECTED_ARCH" \
     "Installed-Size: ${INSTALLED_SIZE} KiB" \
     "Dependencies: ${FINAL_DEPENDS:-none}"

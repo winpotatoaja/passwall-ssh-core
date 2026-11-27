@@ -56,7 +56,6 @@ fatal() {
 }
 
 resolve_server() {
-    log "Resolving passwall-ssh-core TCP/TLS upstream endpoint..."
 
     if [ -z "$DIAL_HOST" ]; then
         fatal "SSH Host / HTTP Proxy tidak tersedia."

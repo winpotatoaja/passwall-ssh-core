@@ -177,7 +177,6 @@ rm -f /tmp/etc/passwall-ssh.auth_failed
 rm -f /tmp/etc/passwall-ssh.kex_failed
 rm -f /tmp/etc/passwall-ssh.need_restart
 
-log "Launching passwall-ssh-core after upstream pre-flight."
 "$CORE_BIN" -env "$ENV_FILE" -payload-file "$PAYLOAD_FILE" -log "$LOG" >/dev/null 2>&1 &
 CORE_PID=$!
 echo "$CORE_PID" > "$CORE_PID_FILE"

@@ -2668,10 +2668,6 @@ static int tcp_connect_addrinfo_list(const struct addrinfo *res, int family,
         return -1;
     }
 
-    if (g_tcp_dial_debug)
-        log_blue("[TCP-DIAL] racing %zu %s address(es), timeout=%d ms",
-                 count, tcp_family_name(family), TCP_CONNECT_FAMILY_TIMEOUT_MS);
-
     for (size_t index = 0; index < count; index++) {
         const struct addrinfo *rp = candidates[index].ai;
         const char *target = candidates[index].address;
@@ -2817,14 +2813,6 @@ static int tcp_connect_host_excluding(const char *host, const char *port,
             continue;
         }
 
-        size_t addresses = 0;
-        for (struct addrinfo *rp = res; rp; rp = rp->ai_next)
-            if (rp->ai_family == family) addresses++;
-
-        if (g_tcp_dial_debug)
-            log_blue("[TCP-DIAL] DNS %s returned %zu address(es) for %s:%s in %lld ms",
-                     family_names[family_index], addresses, host, port, dns_elapsed);
-
         char family_connected_address[INET6_ADDRSTRLEN + 24] = {0};
         int family_error = 0;
         long long connect_started = now_ms();
@@ -2836,19 +2824,9 @@ static int tcp_connect_host_excluding(const char *host, const char *port,
         freeaddrinfo(res);
 
         if (fd >= 0) {
-            char local_address[INET6_ADDRSTRLEN + 24] = "unknown";
-            struct sockaddr_storage local_sa;
-            socklen_t local_len = sizeof(local_sa);
-            if (getsockname(fd, (struct sockaddr *)&local_sa, &local_len) == 0)
-                tcp_format_address((struct sockaddr *)&local_sa, local_address, sizeof(local_address));
             if (connected_address_out && connected_address_out_size)
                 snprintf(connected_address_out, connected_address_out_size, "%s",
                          family_connected_address);
-            if (g_tcp_dial_debug)
-                log_blue("[TCP-DIAL] connected family=%s remote=%s local=%s connect=%lld ms total=%lld ms",
-                         family_names[family_index],
-                         family_connected_address[0] ? family_connected_address : host,
-                         local_address, connect_elapsed, now_ms() - total_started);
             errno = 0;
             return fd;
         }
@@ -5236,15 +5214,6 @@ static int core_worker_run(int argc, char **argv) {
 
     g_log_backpressure = cfg.log_backpressure;
     g_log_perf = cfg.log_perf;
-    if (g_worker_id == 0) {
-        log_blue("CPU topology: detected=%ld selected=%d mode=%s max=%d",
-                 g_detected_cpu_count, g_worker_count,
-                 g_worker_count_auto ? "auto" : "manual", MAX_WORKERS);
-    }
-    log_blue("[AUTH-DIAG] configured credential sizes: username=%zu password=%zu bytes (values redacted)",
-             strlen(cfg.username), strlen(cfg.password));
-    log_blue("Worker %d/%d starting (process-wide MAX_CLIENTS=%d)",
-             g_worker_id + 1, g_worker_count, cfg.max_clients);
     if (g_log_perf)
         log_blue("Diagnostik performa per interval aktif (LOG_PERF=1)");
     if (g_log_backpressure)
@@ -5358,9 +5327,7 @@ static int core_worker_run(int argc, char **argv) {
             "TLS_AES_256_GCM_SHA384:"
             "TLS_AES_128_GCM_SHA256";
         ERR_clear_error();
-        if (SSL_CTX_set_ciphersuites(ssl_ctx, mips_tls13_ciphersuites) == 1) {
-            log_blue("[TLS] mipsel_24kc TLS 1.3 cipher preference configured: ChaCha20-Poly1305, AES-256-GCM, AES-128-GCM");
-        } else {
+        if (SSL_CTX_set_ciphersuites(ssl_ctx, mips_tls13_ciphersuites) != 1) {
             unsigned long tls_cipher_error = ERR_get_error();
             log_yellow("[TLS] mipsel_24kc ChaCha preference unavailable; using OpenSSL defaults (%s)",
                        tls_cipher_error ? ERR_reason_error_string(tls_cipher_error) : "no OpenSSL detail");
@@ -5401,10 +5368,6 @@ static int core_worker_run(int argc, char **argv) {
             }
             tls_engine_diag_enable(engine, g_log_perf);
             int tls_socket_fd = upstream_fd;
-            log_blue("[TLS-DIAG] OpenSSL=%s fd=%d verify=%d SNI=%s ALPN=http/1.1 address=%s attempt=%zu/%d",
-                     OpenSSL_version(OPENSSL_VERSION), tls_socket_fd,
-                     cfg.verify_tls, sni, upstream_address,
-                     tls_attempt + 1, TLS_CONNECT_MAX_ADDR_ATTEMPTS);
             if (tls_engine_start(engine, ssl_ctx, tls_socket_fd, sni,
                                  cfg.verify_tls, HANDSHAKE_TIMEOUT_MS) != 0) {
                 int err = errno ? errno : EIO;
@@ -5463,7 +5426,6 @@ static int core_worker_run(int argc, char **argv) {
         }
         log_blue("TLS Connected: %s (%s) remote=%s attempts=%zu",
                  tls_version, tls_cipher, upstream_address, tls_attempt + 1);
-        log_blue("TLS Engine owner-thread ready; SSH Owner has no SSL* access");
     }
 
     int has_embedded_banner = 0;
@@ -5554,10 +5516,6 @@ static int core_worker_run(int argc, char **argv) {
         log_red("CHACHA_THRESHOLD_KIB tidak valid after byte conversion");
         goto fail_cleanup;
     }
-    log_blue("[CHACHA-CONFIG] mode=%s requested_workers=%u threshold_kib=%u threshold_bytes=%u detected_cores=%ld",
-             cfg.chacha_workers == PASSWALL_CHACHA_WORKERS_AUTO ? "auto" : "manual",
-             chacha_workers, cfg.chacha_threshold_kib, chacha_threshold_bytes,
-             g_detected_physical_core_count);
 #if LIBSSH2_VERSION_NUM >= 0x010b01
     /* libssh2 1.11.1+ has the typed callback API. */
     libssh2_session_callback_set2(session, LIBSSH2_CALLBACK_RECV, (libssh2_cb_generic *)ssh_recv_cb);
@@ -5609,23 +5567,6 @@ static int core_worker_run(int argc, char **argv) {
         }
     }
 
-    {
-        LIBSSH2_DIAG_TIMING chacha_runtime_diag;
-        memset(&chacha_runtime_diag, 0, sizeof(chacha_runtime_diag));
-        if(libssh2_session_diag_timing_snapshot(session,
-                                                &chacha_runtime_diag, 0) == 0) {
-            log_blue("[CHACHA-CONFIG-ACTIVE] requested_workers=%u active_workers=%u threshold_bytes=%u",
-                     chacha_runtime_diag.chacha_workers_requested,
-                     chacha_runtime_diag.chacha_workers_active,
-                     chacha_runtime_diag.chacha_threshold_bytes);
-            if(chacha_runtime_diag.chacha_workers_requested !=
-               chacha_runtime_diag.chacha_workers_active)
-                log_yellow("[CHACHA-CONFIG] worker pool fallback: requested=%u active=%u",
-                           chacha_runtime_diag.chacha_workers_requested,
-                           chacha_runtime_diag.chacha_workers_active);
-        }
-    }
-
     const char *srv_banner = libssh2_session_banner_get(session);
     if (srv_banner) {
         const char *sv = strncmp(srv_banner, "SSH-2.0-", 8) == 0 ? srv_banner + 8 : srv_banner;
@@ -5656,9 +5597,6 @@ static int core_worker_run(int argc, char **argv) {
     }
 
     int auth_ok = 0;
-    const char *auth_method_used = "none";
-    log_blue("[AUTH-DIAG] server methods: %s",
-             authlist ? authlist : "(unavailable; password fallback will be attempted)");
     if (!authlist) {
         log_yellow("[AUTH-DIAG] userauth_list returned no method list; session_errno=%d",
                    libssh2_session_last_errno(session));
@@ -5676,7 +5614,6 @@ static int core_worker_run(int argc, char **argv) {
         }
         if (auth_rc == 0) {
             auth_ok = 1;
-            auth_method_used = "password";
         } else {
             log_yellow("[AUTH-DIAG] password method rejected: rc=%d session_errno=%d",
                        auth_rc, libssh2_session_last_errno(session));
@@ -5698,7 +5635,6 @@ static int core_worker_run(int argc, char **argv) {
         }
         if (auth_rc == 0) {
             auth_ok = 1;
-            auth_method_used = "keyboard-interactive";
         } else {
             log_yellow("[AUTH-DIAG] keyboard-interactive method rejected: rc=%d session_errno=%d",
                        auth_rc, libssh2_session_last_errno(session));
@@ -5718,8 +5654,6 @@ static int core_worker_run(int argc, char **argv) {
         write_marker(AUTH_FAILED_FILE, emsg ? emsg : "Permission denied");
         goto fail_cleanup;
     }
-
-    log_blue("[AUTH-DIAG] authentication accepted via %s", auth_method_used);
 
     log_blue("Session Keys Established");
     {
@@ -5804,10 +5738,6 @@ static int core_worker_run(int argc, char **argv) {
             goto fail_cleanup;
         }
     }
-    log_blue("[IO worker] pool started: %u workers (CPU detected=%ld, cap=%u), one SSH session",
-             g_io_worker_count, g_detected_cpu_count,
-             (unsigned int)IO_WORKER_POOL_MAX_WORKERS);
-
     uint32_t upstream_ev = uctx.tls ? EPOLLIN : (EPOLLIN | EPOLLRDHUP);
     struct epoll_event ev = { .events = EPOLLIN, .data.ptr = &g_listen_tag };
     if (epoll_ctl(epfd, EPOLL_CTL_ADD, listen_fd, &ev) < 0) {
@@ -6208,9 +6138,6 @@ static int core_worker_run(int argc, char **argv) {
         perf_log_interval(now_ms(), session, &uctx);
     }
 
-    log_blue("Worker %d/%d stopping; accepted_total=%llu",
-             g_worker_id + 1, g_worker_count,
-             (unsigned long long)g_accepted_total);
     if (!g_skip_libssh2_cleanup && shutdown_io_pending(&uctx)) {
         log_yellow("A libssh2/OpenSSL operation is still pending at process shutdown; skipping further transport I/O");
         g_skip_libssh2_cleanup = 1;
@@ -6277,9 +6204,7 @@ static int core_worker_run(int argc, char **argv) {
     }
     if (uctx.tls) {
         int graceful = exit_code == 0 && !g_skip_libssh2_cleanup && session == NULL;
-        if (graceful)
-            log_blue("TLS Engine: flushing queued SSH bytes and sending close_notify");
-        else if (g_skip_libssh2_cleanup)
+        if (g_skip_libssh2_cleanup)
             log_yellow("TLS Engine: aborting because SSH cleanup was incomplete");
         tls_engine_stop(uctx.tls, graceful, SHUTDOWN_IO_TIMEOUT_MS);
         if (tls_engine_join(uctx.tls) != 0)
