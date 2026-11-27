@@ -13,104 +13,149 @@ EXPECTED_ARCH=$4
 OUTPUT_IPK=$5
 
 for package in "$APP_IPK" "$CORE_IPK" "$LIBSSH2_IPK"; do
-    [ -s "$package" ] || {
-        echo "Missing or empty package: $package" >&2
+    [ -s "$package" ] || { echo "Missing or empty package: $package" >&2; exit 1; }
+done
+command -v tar >/dev/null 2>&1 || { echo "tar is required." >&2; exit 1; }
+command -v gzip >/dev/null 2>&1 || { echo "gzip is required." >&2; exit 1; }
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/passwall-ssh-merge.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT HUP INT TERM
+
+extract_ipk() {
+    input=$1
+    prefix=$2
+    mkdir -p "$TMP/$prefix/outer" "$TMP/$prefix/control" "$TMP/$prefix/data"
+    tar -xzf "$input" -C "$TMP/$prefix/outer"
+    for member in debian-binary control.tar.gz data.tar.gz; do
+        [ -s "$TMP/$prefix/outer/$member" ] || {
+            echo "$input is not a valid OpenWrt tar-format IPK (missing $member)." >&2
+            exit 1
+        }
+    done
+    [ "$(cat "$TMP/$prefix/outer/debian-binary")" = "2.0" ] || {
+        echo "Unsupported IPK format version in $input." >&2
         exit 1
     }
-done
-
-command -v dpkg-deb >/dev/null 2>&1 || {
-    echo "dpkg-deb is required to merge OpenWrt IPK files." >&2
-    exit 1
-}
-command -v ar >/dev/null 2>&1 || {
-    echo "ar is required to merge OpenWrt IPK files." >&2
-    exit 1
+    tar -xzf "$TMP/$prefix/outer/control.tar.gz" -C "$TMP/$prefix/control"
+    tar -xzf "$TMP/$prefix/outer/data.tar.gz" -C "$TMP/$prefix/data"
+    [ -f "$TMP/$prefix/control/control" ] || {
+        echo "$input has no control metadata." >&2
+        exit 1
+    }
 }
 
-check_package() {
-    package=$1
+control_field() {
+    control=$1
+    field=$2
+    awk -F: -v key="$field" '$1 == key { sub(/^[^:]*:[[:space:]]*/, ""); print; exit }' "$control"
+}
+
+check_meta() {
+    control=$1
     expected_name=$2
-    name=$(dpkg-deb -f "$package" Package 2>/dev/null)
-    arch=$(dpkg-deb -f "$package" Architecture 2>/dev/null)
-    if [ "$name" != "$expected_name" ]; then
-        echo "Unexpected package name in $package: $name (expected $expected_name)" >&2
+    expected_version=$3
+    package=$(control_field "$control" Package)
+    version=$(control_field "$control" Version)
+    arch=$(control_field "$control" Architecture)
+    [ "$package" = "$expected_name" ] || {
+        echo "Unexpected package name: $package (expected $expected_name)." >&2
         exit 1
-    fi
-    if [ "$arch" != "$EXPECTED_ARCH" ]; then
-        echo "Architecture mismatch in $package: $arch (expected $EXPECTED_ARCH)" >&2
+    }
+    [ "$version" = "$expected_version" ] || {
+        echo "Unexpected version for $package: $version (expected $expected_version)." >&2
         exit 1
-    fi
+    }
+    [ "$arch" = "$EXPECTED_ARCH" ] || {
+        echo "Architecture mismatch for $package: $arch (expected $EXPECTED_ARCH)." >&2
+        exit 1
+    }
 }
 
-check_package "$APP_IPK" "passwall-ssh"
-check_package "$CORE_IPK" "passwall-ssh-core"
-check_package "$LIBSSH2_IPK" "libssh2-1"
+extract_ipk "$APP_IPK" app
+extract_ipk "$CORE_IPK" core
+extract_ipk "$LIBSSH2_IPK" libssh2
 
-APP_DEPENDS=$(dpkg-deb -f "$APP_IPK" Depends 2>/dev/null || true)
-if printf '%s\n' "$APP_DEPENDS" | grep -Eiq 'passwall-ssh-core|libssh2'; then
-    echo "The application IPK still declares a separate core/libssh2 dependency." >&2
+APP_CONTROL="$TMP/app/control/control"
+CORE_CONTROL="$TMP/core/control/control"
+LIBSSH2_CONTROL="$TMP/libssh2/control/control"
+check_meta "$APP_CONTROL" passwall-ssh 6.2.1-r3
+check_meta "$CORE_CONTROL" passwall-ssh-core 1.0.1-r1
+check_meta "$LIBSSH2_CONTROL" libssh2-1 1.11.1-r1
+
+APP_DEPENDS=$(control_field "$APP_CONTROL" Depends || true)
+if printf '%s\n' "$APP_DEPENDS" | grep -Eiq '(^|[,[:space:]])(passwall-ssh-core|libssh2-1)([,[:space:]]|$)'; then
+    echo "Application IPK still declares a separate core/libssh2 dependency." >&2
     exit 1
 fi
 
-TMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/passwall-ssh-merge.XXXXXX")
-trap 'rm -rf "$TMP_ROOT"' EXIT HUP INT TERM
-DATA_ROOT="$TMP_ROOT/data"
-CONTROL_ROOT="$TMP_ROOT/control"
-mkdir -p "$DATA_ROOT" "$CONTROL_ROOT"
+DATA="$TMP/final-data"
+CONTROL="$TMP/final-control"
+mkdir -p "$DATA" "$CONTROL"
+cp -a "$TMP/app/data/." "$DATA/"
+cp -a "$TMP/core/data/." "$DATA/"
+cp -a "$TMP/libssh2/data/." "$DATA/"
+cp -a "$TMP/app/control/." "$CONTROL/"
 
-dpkg-deb -x "$APP_IPK" "$DATA_ROOT" 2>/dev/null
-dpkg-deb -x "$CORE_IPK" "$DATA_ROOT" 2>/dev/null
-dpkg-deb -x "$LIBSSH2_IPK" "$DATA_ROOT" 2>/dev/null
-dpkg-deb -e "$APP_IPK" "$CONTROL_ROOT" 2>/dev/null
-
-[ -x "$DATA_ROOT/usr/bin/passwall-ssh-core" ] || {
+[ -x "$DATA/usr/bin/passwall-ssh-core" ] || {
     echo "Merged package is missing /usr/bin/passwall-ssh-core." >&2
     exit 1
 }
-[ -e "$DATA_ROOT/usr/lib/libssh2.so.1" ] || {
-    echo "Merged package is missing the libssh2.so.1 runtime library." >&2
+[ -e "$DATA/usr/lib/libssh2.so.1" ] || {
+    echo "Merged package is missing /usr/lib/libssh2.so.1." >&2
     exit 1
 }
-
 if command -v readelf >/dev/null 2>&1; then
-    readelf -d "$DATA_ROOT/usr/bin/passwall-ssh-core" 2>/dev/null | grep -Fq 'libssh2.so.1' || {
-        echo "passwall-ssh-core is not dynamically linked against libssh2.so.1 as expected." >&2
+    readelf -d "$DATA/usr/bin/passwall-ssh-core" | grep -Fq 'libssh2.so.1' || {
+        echo "passwall-ssh-core is not dynamically linked against libssh2.so.1." >&2
         exit 1
     }
 fi
 
-if [ -f "$CONTROL_ROOT/control" ] && grep -q '^Installed-Size:' "$CONTROL_ROOT/control"; then
-    INSTALLED_SIZE=$(du -sk "$DATA_ROOT" | awk '{print $1}')
-    sed -i "s/^Installed-Size:.*/Installed-Size: $INSTALLED_SIZE/" "$CONTROL_ROOT/control"
+# Match OpenWrt scripts/ipkg-build: Installed-Size is uncompressed data size.
+INSTALLED_SIZE=$(tar --format=gnu --numeric-owner -cf - -C "$DATA" . | wc -c | tr -d ' ')
+if grep -q '^Installed-Size:' "$CONTROL/control"; then
+    sed -i "s/^Installed-Size:.*/Installed-Size: $INSTALLED_SIZE/" "$CONTROL/control"
+else
+    printf '\nInstalled-Size: %s\n' "$INSTALLED_SIZE" >> "$CONTROL/control"
 fi
 
-mkdir -p "$(dirname "$OUTPUT_IPK")"
+mkdir -p "$(dirname "$OUTPUT_IPK")" "$TMP/final-outer"
+printf '2.0\n' > "$TMP/final-outer/debian-binary"
 (
-    cd "$CONTROL_ROOT"
-    tar --sort=name --mtime="@${SOURCE_DATE_EPOCH:-0}" \
-        --owner=0 --group=0 --numeric-owner -czf "$TMP_ROOT/control.tar.gz" .
+    cd "$DATA"
+    tar --format=gnu --numeric-owner --owner=0 --group=0 --sort=name \
+        --mtime="@${SOURCE_DATE_EPOCH:-0}" -cf - . | gzip -n -c > "$TMP/final-outer/data.tar.gz"
 )
 (
-    cd "$DATA_ROOT"
-    tar --sort=name --mtime="@${SOURCE_DATE_EPOCH:-0}" \
-        --owner=0 --group=0 --numeric-owner -czf "$TMP_ROOT/data.tar.gz" .
+    cd "$CONTROL"
+    tar --format=gnu --numeric-owner --owner=0 --group=0 --sort=name \
+        --mtime="@${SOURCE_DATE_EPOCH:-0}" -cf - . | gzip -n -c > "$TMP/final-outer/control.tar.gz"
 )
-printf '2.0\n' > "$TMP_ROOT/debian-binary"
-rm -f "$OUTPUT_IPK"
-ar crD "$OUTPUT_IPK" \
-    "$TMP_ROOT/debian-binary" \
-    "$TMP_ROOT/control.tar.gz" \
-    "$TMP_ROOT/data.tar.gz"
+(
+    cd "$TMP/final-outer"
+    tar --format=gnu --numeric-owner --owner=0 --group=0 \
+        --mtime="@${SOURCE_DATE_EPOCH:-0}" -cf - \
+        ./debian-binary ./data.tar.gz ./control.tar.gz | gzip -n -c > "$OUTPUT_IPK"
+)
 
-[ "$(dpkg-deb -f "$OUTPUT_IPK" Package 2>/dev/null)" = "passwall-ssh" ]
-[ "$(dpkg-deb -f "$OUTPUT_IPK" Architecture 2>/dev/null)" = "$EXPECTED_ARCH" ]
-FINAL_DEPENDS=$(dpkg-deb -f "$OUTPUT_IPK" Depends 2>/dev/null || true)
-if printf '%s\n' "$FINAL_DEPENDS" | grep -Eiq 'passwall-ssh-core|libssh2'; then
-    echo "Merged package unexpectedly depends on a separate core/libssh2 package." >&2
+FINAL_OUTER="$TMP/final-check"
+mkdir -p "$FINAL_OUTER"
+tar -xzf "$OUTPUT_IPK" -C "$FINAL_OUTER"
+test "$(cat "$FINAL_OUTER/debian-binary")" = "2.0"
+tar -xOf "$FINAL_OUTER/control.tar.gz" ./control > "$TMP/final-check.control"
+[ "$(control_field "$TMP/final-check.control" Package)" = "passwall-ssh" ]
+[ "$(control_field "$TMP/final-check.control" Version)" = "6.2.1-r3" ]
+[ "$(control_field "$TMP/final-check.control" Architecture)" = "$EXPECTED_ARCH" ]
+FINAL_DEPENDS=$(control_field "$TMP/final-check.control" Depends || true)
+if printf '%s\n' "$FINAL_DEPENDS" | grep -Eiq '(^|[,[:space:]])(passwall-ssh-core|libssh2-1)([,[:space:]]|$)'; then
+    echo "Final IPK unexpectedly depends on separate core/libssh2 packages." >&2
     exit 1
 fi
 
-dpkg-deb -c "$OUTPUT_IPK" 2>/dev/null | grep -Fq './usr/bin/passwall-ssh-core'
-dpkg-deb -c "$OUTPUT_IPK" 2>/dev/null | grep -Fq './usr/lib/libssh2.so.1'
-echo "PASS: created single IPK: $OUTPUT_IPK"
+tar -tzf "$FINAL_OUTER/data.tar.gz" | grep -Eq '^\./usr/bin/passwall-ssh-core$'
+tar -tzf "$FINAL_OUTER/data.tar.gz" | grep -Eq '^\./usr/lib/libssh2\.so\.1$'
+echo "PASS: created one OpenWrt IPK: $OUTPUT_IPK"
+echo "Package: passwall-ssh"
+echo "Version: 6.2.1-r3"
+echo "Architecture: $EXPECTED_ARCH"
+echo "Dependencies: ${FINAL_DEPENDS:-none}"

@@ -100,18 +100,10 @@ jobs:
           git clone --depth 1 --filter=blob:none --sparse --branch v24.10.7 \
             https://github.com/openwrt/openwrt.git /tmp/openwrt-24.10.7-source
           git -C /tmp/openwrt-24.10.7-source sparse-checkout set \
-            package/libs/openssl package/libs/zlib \
-            package/utils/lua package/utils/ucode
-          mkdir -p sdk/package/libs sdk/package/utils
+            package/libs/openssl package/libs/zlib
+          mkdir -p sdk/package/libs
           cp -a /tmp/openwrt-24.10.7-source/package/libs/openssl sdk/package/libs/openssl
           cp -a /tmp/openwrt-24.10.7-source/package/libs/zlib sdk/package/libs/zlib
-
-          # These base recipes are not shipped in the reduced SDK archive,
-          # but LuCI's compatibility runtime needs liblua and libucode.
-          cp -a /tmp/openwrt-24.10.7-source/package/utils/lua sdk/package/utils/lua
-          cp -a /tmp/openwrt-24.10.7-source/package/utils/ucode sdk/package/utils/ucode
-          test -s sdk/package/utils/lua/Makefile
-          test -s sdk/package/utils/ucode/Makefile
 
       - name: Configure packages and build patched libssh2
         shell: bash
@@ -135,14 +127,15 @@ jobs:
           make package/libs/openssl/compile -j"$(nproc)" V=s
           make package/libs/zlib/compile -j"$(nproc)" V=s
 
-          ./scripts/feeds update packages luci
+          # Only libssh2 is a build-time feed dependency. LuCI, DNSProxy,
+          # curl, and other application requirements are runtime packages;
+          # they are recorded in the final IPK control metadata and resolved
+          # by opkg from the router's configured feeds.
+          ./scripts/feeds update packages
           ./scripts/feeds install libssh2
-          ./scripts/feeds install dnsproxy
-          ./scripts/feeds install luci-compat
 
-          rm -rf package/badvpn package/passwall-ssh package/passwall-ssh-core
+          rm -rf package/badvpn package/passwall-ssh-core
           cp -a "$GITHUB_WORKSPACE/package/badvpn" package/badvpn
-          cp -a "$GITHUB_WORKSPACE/package/passwall-ssh" package/passwall-ssh
           mkdir -p package/passwall-ssh-core
           cp "$GITHUB_WORKSPACE/Makefile" package/passwall-ssh-core/Makefile
           cp "$GITHUB_WORKSPACE"/*.c "$GITHUB_WORKSPACE"/*.h package/passwall-ssh-core/
@@ -150,28 +143,8 @@ jobs:
           {
             echo "CONFIG_PACKAGE_badvpn-tun2socks=y"
             echo "CONFIG_PACKAGE_passwall-ssh-core=y"
-            echo "CONFIG_PACKAGE_passwall-ssh=y"
-            # LuCI 24.10 compatibility components compile their Lua and
-            # ucode bindings; select runtime packages and stage dev headers.
-            echo "CONFIG_PACKAGE_liblua=y"
-            echo "CONFIG_PACKAGE_lua=y"
-            echo "CONFIG_PACKAGE_libucode=y"
-            echo "CONFIG_PACKAGE_ucode=y"
           } >> .config
           make defconfig
-
-          # lucihttp's optional language bindings include lua.h and ucode
-          # headers during compilation. Its runtime DEPENDS alone does not
-          # guarantee those Build/InstallDev headers are staged early enough
-          # for a package-only SDK build, so stage both providers explicitly.
-          make package/utils/lua/compile -j"$(nproc)" V=s
-          make package/utils/ucode/compile -j"$(nproc)" V=s
-
-          STAGING_LANG="$(find staging_dir -maxdepth 1 -type d -name 'target-*' -print -quit)"
-          test -n "$STAGING_LANG"
-          test -s "$STAGING_LANG/usr/include/lua.h"
-          test -d "$STAGING_LANG/usr/include/ucode"
-          echo "PASS: Lua and ucode development headers are staged."
 
           LIBSSH2_RECIPE="feeds/packages/libs/libssh2/Makefile"
           python3 - "$LIBSSH2_RECIPE" <<'PY'
@@ -224,23 +197,25 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$GITHUB_WORKSPACE/sdk/package/passwall-ssh/files/usr/bin"
+          mkdir -p "$GITHUB_WORKSPACE/package/passwall-ssh/files/usr/bin"
           cd "$GITHUB_WORKSPACE/go-dnstt"
           go version
           go mod download
           GOOS=linux GOARCH="$GOARCH" GOMIPS="$GOMIPS" GOARM="$GOARM" GO386="$GO386" \
             CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" \
-            -o "$GITHUB_WORKSPACE/sdk/package/passwall-ssh/files/usr/bin/dnstt-client" \
+            -o "$GITHUB_WORKSPACE/package/passwall-ssh/files/usr/bin/dnstt-client" \
             ./dnstt-client
           chmod 0755 "$GITHUB_WORKSPACE/sdk/package/passwall-ssh/files/usr/bin/dnstt-client"
           file "$GITHUB_WORKSPACE/sdk/package/passwall-ssh/files/usr/bin/dnstt-client"
 
-      - name: Build BadVPN and package components
+      - name: Build BadVPN, SSH core, and assemble one application IPK
         shell: bash
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/sdk"
 
+          # Build the bundled tun2socks executable, but do not compile LuCI
+          # feeds: the Passwall-SSH application package itself is file-only.
           make package/badvpn/compile -j"$(nproc)" V=s
           BIN_PATH="$(find build_dir -type f -path '*/usr/bin/badvpn-tun2socks' -print -quit)"
           if [ -z "$BIN_PATH" ]; then
@@ -248,37 +223,38 @@ jobs:
           fi
           test -n "$BIN_PATH"
           install -D -m0755 "$BIN_PATH" \
-            "$GITHUB_WORKSPACE/sdk/package/passwall-ssh/files/usr/bin/badvpn-tun2socks"
+            "$GITHUB_WORKSPACE/package/passwall-ssh/files/usr/bin/badvpn-tun2socks"
 
+          # Compile the C core against the already-patched libssh2.
           make package/passwall-ssh-core/compile -j"$(nproc)" V=s
-          make package/passwall-ssh/compile -j"$(nproc)" V=s
 
           CORE_IPK="$(find bin/packages -type f \
             -name "passwall-ssh-core_1.0.1-r1_${PACKAGE_ARCH}.ipk" -print -quit)"
-          APP_IPK="$(find bin/packages -type f \
-            -name "passwall-ssh_6.2.1-r3_${PACKAGE_ARCH}.ipk" -print -quit)"
           LIBSSH2_IPK="$(find bin/packages -type f \
             -name "libssh2-1_1.11.1-r1_${PACKAGE_ARCH}.ipk" -print -quit)"
           test -n "$CORE_IPK"
-          test -n "$APP_IPK"
           test -n "$LIBSSH2_IPK"
 
-          test "$(dpkg-deb -f "$CORE_IPK" Package 2>/dev/null)" = "passwall-ssh-core"
-          test "$(dpkg-deb -f "$CORE_IPK" Version 2>/dev/null)" = "1.0.1-r1"
-          test "$(dpkg-deb -f "$APP_IPK" Package 2>/dev/null)" = "passwall-ssh"
-          test "$(dpkg-deb -f "$APP_IPK" Version 2>/dev/null)" = "6.2.1-r3"
-          test "$(dpkg-deb -f "$LIBSSH2_IPK" Package 2>/dev/null)" = "libssh2-1"
-          test "$(dpkg-deb -f "$LIBSSH2_IPK" Version 2>/dev/null)" = "1.11.1-r1"
+          # The app Makefile has an empty Build/Compile and only installs
+          # static files. Use the official OpenWrt ipkg-build helper directly
+          # instead of invoking make package/passwall-ssh/compile, which
+          # recursively compiles unrelated LuCI feeds and their dev headers.
+          OUT="$GITHUB_WORKSPACE/output"
+          APP_BASE="$OUT/base"
+          mkdir -p "$OUT"
+          "$GITHUB_WORKSPACE/tools/build-app-ipk.sh" \
+            "$GITHUB_WORKSPACE/sdk" \
+            "$GITHUB_WORKSPACE/package/passwall-ssh" \
+            "$PACKAGE_ARCH" "$APP_BASE"
+          APP_IPK="$APP_BASE/passwall-ssh_6.2.1-r3_${PACKAGE_ARCH}.ipk"
+          test -s "$APP_IPK"
 
-          APP_DEPENDS="$(dpkg-deb -f "$APP_IPK" Depends 2>/dev/null || true)"
-          if printf '%s\n' "$APP_DEPENDS" | grep -Eiq 'passwall-ssh-core|libssh2'; then
-            echo "The application package must not depend on separately installed core/libssh2 packages."
-            exit 1
-          fi
-
-          APP_FILES="$(dpkg-deb -c "$APP_IPK" 2>/dev/null)"
-          printf '%s\n' "$APP_FILES" | grep -Fq './usr/bin/badvpn-tun2socks'
+          # Check the application base payload before adding the engine.
+          APP_CHECK="$(mktemp -d)"
+          tar -xzf "$APP_IPK" -C "$APP_CHECK"
+          APP_FILES="$(tar -tzf "$APP_CHECK/data.tar.gz")"
           printf '%s\n' "$APP_FILES" | grep -Fq './usr/bin/dnstt-client'
+          printf '%s\n' "$APP_FILES" | grep -Fq './usr/bin/badvpn-tun2socks'
           printf '%s\n' "$APP_FILES" | grep -Fq './etc/config/passwall-ssh-slowdns'
           printf '%s\n' "$APP_FILES" | grep -Fq './usr/share/passwall-ssh/passwall-ssh-apply.sh'
           printf '%s\n' "$APP_FILES" | grep -Fq './usr/share/passwall-ssh/passwall-ssh-slowdns-apply.sh'
@@ -288,27 +264,30 @@ jobs:
             echo "Legacy HTTP-Lua/stunnel/SSH client files must not be included."
             exit 1
           fi
+          rm -rf "$APP_CHECK"
 
-          OUT="$GITHUB_WORKSPACE/output"
-          mkdir -p "$OUT"
           FINAL_NAME="passwall-ssh_6.2.1-r3_${PACKAGE_ARCH}.ipk"
           FINAL_IPK="$OUT/$FINAL_NAME"
           "$GITHUB_WORKSPACE/tools/merge-ipk.sh" \
             "$APP_IPK" "$CORE_IPK" "$LIBSSH2_IPK" "$PACKAGE_ARCH" "$FINAL_IPK"
 
-          test "$(dpkg-deb -f "$FINAL_IPK" Package 2>/dev/null)" = "passwall-ssh"
-          test "$(dpkg-deb -f "$FINAL_IPK" Version 2>/dev/null)" = "6.2.1-r3"
-          test "$(dpkg-deb -f "$FINAL_IPK" Architecture 2>/dev/null)" = "$PACKAGE_ARCH"
-          FINAL_DEPENDS="$(dpkg-deb -f "$FINAL_IPK" Depends 2>/dev/null || true)"
-          if printf '%s\n' "$FINAL_DEPENDS" | grep -Eiq 'passwall-ssh-core|libssh2'; then
-            echo "The final single IPK must not require separate core/libssh2 packages."
+          # Inspect the actual OpenWrt tar-format IPK, not Debian/ar metadata.
+          FINAL_CHECK="$(mktemp -d)"
+          tar -xzf "$FINAL_IPK" -C "$FINAL_CHECK"
+          FINAL_CONTROL="$(tar -xOf "$FINAL_CHECK/control.tar.gz" ./control)"
+          printf '%s\n' "$FINAL_CONTROL" | grep -Fq 'Package: passwall-ssh'
+          printf '%s\n' "$FINAL_CONTROL" | grep -Fq 'Version: 6.2.1-r3'
+          printf '%s\n' "$FINAL_CONTROL" | grep -Fq "Architecture: $PACKAGE_ARCH"
+          if printf '%s\n' "$FINAL_CONTROL" | grep -Eiq '(^|[,[:space:]])(passwall-ssh-core|libssh2-1)([,[:space:]]|$)'; then
+            echo "Final single IPK must not require separate core/libssh2 packages."
             exit 1
           fi
-          FINAL_FILES="$(dpkg-deb -c "$FINAL_IPK" 2>/dev/null)"
+          FINAL_FILES="$(tar -tzf "$FINAL_CHECK/data.tar.gz")"
           printf '%s\n' "$FINAL_FILES" | grep -Fq './usr/bin/passwall-ssh-core'
           printf '%s\n' "$FINAL_FILES" | grep -Fq './usr/lib/libssh2.so.1'
           printf '%s\n' "$FINAL_FILES" | grep -Fq './usr/bin/badvpn-tun2socks'
           printf '%s\n' "$FINAL_FILES" | grep -Fq './usr/bin/dnstt-client'
+          rm -rf "$FINAL_CHECK"
 
           {
             echo "source_commit=$GITHUB_SHA"
