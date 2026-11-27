@@ -1,8 +1,8 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=passwall-ssh
-PKG_VERSION:=5.3.0
-PKG_RELEASE:=1
+PKG_VERSION:=6.2.1
+PKG_RELEASE:=2
 PKG_MAINTAINER:=avidemx
 PKG_LICENSE:=MIT
 
@@ -11,18 +11,19 @@ include $(INCLUDE_DIR)/package.mk
 define Package/passwall-ssh
   SECTION:=net
   CATEGORY:=Network
-  TITLE:=Passwall-SSH LuCI application powered by passwall-ssh-core
-  DEPENDS:=+passwall-ssh-core +curl +resolveip +kmod-tun +dnsproxy +ip-full +luci-compat
+  TITLE:=Passwall-SSH LuCI application with SlowDNS, powered by passwall-ssh-core
+  DEPENDS:=+passwall-ssh-core +ca-bundle +curl +resolveip +kmod-tun +dnsproxy +ip-full +luci-compat
 endef
 
 define Package/passwall-ssh/description
- LuCI managed SSH tunnel application. passwall-ssh-core owns TCP/TLS,
- HTTP payload, SSH authentication and the local SOCKS5 relay. BadVPN
- tun2socks and DNSProxy remain for full-device TUN routing.
+ LuCI application with regular SSH and SlowDNS transport modes. passwall-ssh-core
+ handles TCP/TLS, payload injection, SSH authentication and SOCKS5. SlowDNS uses
+ the bundled DNSTT client. BadVPN tun2socks and DNSProxy provide router routing.
 endef
 
 define Package/passwall-ssh/conffiles
 /etc/config/passwall-ssh
+/etc/config/passwall-ssh-slowdns
 endef
 
 define Build/Compile
@@ -36,9 +37,9 @@ define Package/passwall-ssh/install
 	$(INSTALL_DIR) $(1)/usr/lib/lua/luci/model/cbi/passwall-ssh
 	$(INSTALL_DIR) $(1)/usr/share/passwall-ssh
 	$(CP) ./files/* $(1)/
+	[ ! -d $(1)/usr/bin ] || chmod 0755 $(1)/usr/bin/*
 	chmod 0755 $(1)/etc/init.d/passwall-ssh
 	chmod 0755 $(1)/usr/share/passwall-ssh/*.sh
-	[ ! -f $(1)/usr/bin/badvpn-tun2socks ] || chmod 0755 $(1)/usr/bin/badvpn-tun2socks
 endef
 
 $(eval $(call BuildPackage,passwall-ssh))

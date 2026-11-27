@@ -6,13 +6,13 @@ LOG_FILE="/tmp/etc/passwall-ssh.log"
 ENV_FILE="$APP_DIR/passwall-ssh.env"
 PAYLOAD_FILE="$APP_DIR/passwall-ssh.payload"
 
+get_uci() {
+    uci -q get "$1" 2>/dev/null || true
+}
+
 log_error() {
     mkdir -p /tmp/etc
     printf '<font color="#FF0000">[%s] %s</font>\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG_FILE"
-}
-
-get_uci() {
-    uci -q get "$1" 2>/dev/null || true
 }
 
 SELECTED="$(get_uci passwall-ssh.main.selected_profile)"
@@ -32,17 +32,17 @@ PROXY_PORT="$(get_uci "$SECTION.proxy_port")"
 TLS_TYPE="$(get_uci "$SECTION.tls_type")"
 SNI="$(get_uci "$SECTION.sni")"
 PAYLOAD_RAW="$(get_uci "$SECTION.payload")"
+UDPGW_PORT="$(get_uci "$SECTION.udpgw_port")"
 
 [ -n "$HOST" ] || { log_error "FAILED: SSH Host wajib diisi."; exit 1; }
 [ -n "$USERNAME" ] || { log_error "FAILED: SSH Username wajib diisi."; exit 1; }
 [ -n "$HOST_PORT" ] || HOST_PORT="443"
 [ -n "$PROXY_PORT" ] || PROXY_PORT="80"
 [ -n "$SNI" ] || SNI="$HOST"
+[ -n "$UDPGW_PORT" ] || UDPGW_PORT="7300"
 
-# passwall-ssh-core now owns HTTP payload, TCP/TLS, SNI and SSH.
-# A non-443 HTTP proxy is plain TCP; TLS on port 443 is handled internally.
 PROXY=""
-if [ "$PROXY_TYPE" = "HTTP" ] && [ -n "$PROXY_RAW" ] && [ "$PROXY_RAW" != "none" ]; then
+if [ "$PROXY_TYPE" = "HTTP" ] && [ -n "$PROXY_RAW" ] && [ "$PROXY_RAW" != "none" ] && [ "$PROXY_RAW" != "None" ]; then
     case "$PROXY_RAW" in
         *:*)
             PROXY="${PROXY_RAW%%:*}"
@@ -61,8 +61,21 @@ if [ "$TLS_TYPE" = "TLS" ]; then
     fi
 fi
 
-# The core parser consumes plain KEY=value entries (not shell-sourced secrets).
-# Reject embedded line breaks so credentials cannot create additional settings.
+DNS_PROTO="$(get_uci passwall-ssh.main.dns_proto)"
+[ -n "$DNS_PROTO" ] || DNS_PROTO="UDP"
+case "$DNS_PROTO" in
+    DoH|DoH3)
+        DNS_SERVER="$(get_uci passwall-ssh.main.dns_url)"
+        ;;
+    *)
+        DNS_SERVER="$(get_uci passwall-ssh.main.dns_ip)"
+        ;;
+esac
+if [ "$DNS_SERVER" = "manual" ]; then
+    DNS_SERVER="$(get_uci passwall-ssh.main.dns_manual)"
+fi
+[ -n "$DNS_SERVER" ] || DNS_SERVER="1.1.1.1"
+
 NL='
 '
 CR="$(printf '\r')"
@@ -94,6 +107,9 @@ write_env PROXY "$PROXY"
 write_env PROXY_PORT "$PROXY_PORT"
 write_env SNI "$SNI"
 write_env SOCKS_ADDR "127.0.0.1:1080"
+write_env UDPGW_PORT "$UDPGW_PORT"
+write_env DNS_PROTO "$DNS_PROTO"
+write_env DNS_SERVER "$DNS_SERVER"
 write_env VERIFY_TLS "0"
 write_env TLS_DIAG "0"
 write_env KEEPALIVE "15"

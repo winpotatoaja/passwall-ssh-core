@@ -12,6 +12,7 @@ on:
       - '*.h'
       - 'tools/**'
       - 'package/**'
+      - 'go-dnstt/**'
       - 'VERSION'
       - 'README.md'
 
@@ -31,6 +32,13 @@ jobs:
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
+
+      - name: Set up Go for DNSTT cross-compilation
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.4"
+          cache: true
+          cache-dependency-path: go-dnstt/go.sum
 
       - name: Install build dependencies
         shell: bash
@@ -153,6 +161,25 @@ jobs:
           grep -aFq 'chacha20-poly1305@openssh.com' "$STAGING/usr/lib/libssh2.so"
           echo "PASS: patched libssh2 API and ChaCha20-Poly1305 support are staged."
 
+      - name: Build DNSTT client for MT7621
+        shell: bash
+        env:
+          GOOS: linux
+          GOARCH: mipsle
+          GOMIPS: softfloat
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/sdk/package/passwall-ssh/files/usr/bin"
+          cd "$GITHUB_WORKSPACE/go-dnstt"
+          go version
+          go mod download
+          go build -trimpath -buildvcs=false -ldflags="-s -w" \
+            -o "$GITHUB_WORKSPACE/sdk/package/passwall-ssh/files/usr/bin/dnstt-client" \
+            ./dnstt-client
+          chmod 0755 "$GITHUB_WORKSPACE/sdk/package/passwall-ssh/files/usr/bin/dnstt-client"
+          file "$GITHUB_WORKSPACE/sdk/package/passwall-ssh/files/usr/bin/dnstt-client"
+
       - name: Build BadVPN and packages
         shell: bash
         run: |
@@ -174,7 +201,7 @@ jobs:
           CORE_IPK="$(find bin/packages -type f \
             -name 'passwall-ssh-core_1.0.1-r1_mipsel_24kc.ipk' -print -quit)"
           APP_IPK="$(find bin/packages -type f \
-            -name 'passwall-ssh_5.3.0-r1_mipsel_24kc.ipk' -print -quit)"
+            -name 'passwall-ssh_6.2.1-r2_mipsel_24kc.ipk' -print -quit)"
           LIBSSH2_IPK="$(find bin/packages -type f \
             -name 'libssh2-1_1.11.1-r1_mipsel_24kc.ipk' -print -quit)"
           test -n "$CORE_IPK"
@@ -186,12 +213,20 @@ jobs:
           printf '%s\n' "$CORE_CONTROL" | grep -Fqx 'Package: passwall-ssh-core'
           printf '%s\n' "$CORE_CONTROL" | grep -Fqx 'Version: 1.0.1-r1'
           printf '%s\n' "$APP_CONTROL" | grep -Fqx 'Package: passwall-ssh'
-          printf '%s\n' "$APP_CONTROL" | grep -Fqx 'Version: 5.3.0-r1'
+          printf '%s\n' "$APP_CONTROL" | grep -Fqx 'Version: 6.2.1-r2'
           printf '%s\n' "$APP_CONTROL" | grep -q 'passwall-ssh-core'
+          if printf '%s\n' "$APP_CONTROL" | grep -Eiq 'sshpass|openssh-client|stunnel|netcat'; then
+            echo "Legacy SSH client dependencies must not be declared by the application."
+            exit 1
+          fi
 
           APP_FILES="$(tar -xOzf "$APP_IPK" ./data.tar.gz | tar -tzf -)"
           printf '%s\n' "$APP_FILES" | grep -Fq './usr/bin/badvpn-tun2socks'
+          printf '%s\n' "$APP_FILES" | grep -Fq './usr/bin/dnstt-client'
+          printf '%s\n' "$APP_FILES" | grep -Fq './etc/config/passwall-ssh-slowdns'
           printf '%s\n' "$APP_FILES" | grep -Fq './usr/share/passwall-ssh/passwall-ssh-apply.sh'
+          printf '%s\n' "$APP_FILES" | grep -Fq './usr/share/passwall-ssh/passwall-ssh-slowdns-apply.sh'
+          printf '%s\n' "$APP_FILES" | grep -Fq './usr/share/passwall-ssh/passwall-ssh-slowdns-supervisor.sh'
           printf '%s\n' "$APP_FILES" | grep -Fq './usr/share/passwall-ssh/watchdog.sh'
           if printf '%s\n' "$APP_FILES" | grep -Eq 'passwall-ssh-http\.lua|passwall-ssh-client\.sh|stunnel\.conf'; then
             echo "Legacy HTTP-Lua/stunnel/SSH client files must not be included."
@@ -206,15 +241,16 @@ jobs:
             echo "target=ramips/mt7621"
             echo "architecture=mipsel_24kc"
             echo "openwrt_sdk=24.10.7"
-            echo "passwall_ssh_app=5.3.0-r1"
+            echo "passwall_ssh_app=6.2.1-r2"
             echo "passwall_ssh_core=1.0.1-r1"
+            echo "dnstt_client=embedded-linux-mipsle-softfloat"
             echo "libssh2=1.11.1-r1"
             echo "badvpn_tun2socks=embedded-in-passwall-ssh"
           } > "$OUT/build-manifest.txt"
           (
             cd "$OUT"
             sha256sum \
-              passwall-ssh_5.3.0-r1_mipsel_24kc.ipk \
+              passwall-ssh_6.2.1-r2_mipsel_24kc.ipk \
               passwall-ssh-core_1.0.1-r1_mipsel_24kc.ipk \
               libssh2-1_1.11.1-r1_mipsel_24kc.ipk \
               > ipk.sha256
@@ -224,10 +260,10 @@ jobs:
       - name: Upload IPK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: passwall-ssh-complete-mipsel-ipks
+          name: passwall-ssh-slowdns-mipsel-ipks
           if-no-files-found: error
           path: |
-            output/passwall-ssh_5.3.0-r1_mipsel_24kc.ipk
+            output/passwall-ssh_6.2.1-r2_mipsel_24kc.ipk
             output/passwall-ssh-core_1.0.1-r1_mipsel_24kc.ipk
             output/libssh2-1_1.11.1-r1_mipsel_24kc.ipk
             output/ipk.sha256

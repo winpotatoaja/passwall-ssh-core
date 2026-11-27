@@ -1,9 +1,18 @@
 #!/bin/sh
 
 LOG="/tmp/etc/passwall-ssh.log"
+ENV_FILE="/usr/share/passwall-ssh/passwall-ssh.env"
+PAYLOAD_FILE="/usr/share/passwall-ssh/passwall-ssh.payload"
+CORE_BIN="/usr/bin/passwall-ssh-core"
 CORE_PID_FILE="/var/run/passwall-ssh-core.pid"
 TUN2SOCKS_PID="/var/run/passwall-ssh-tun2socks.pid"
 RETRY_FILE="/tmp/etc/passwall-ssh.retry"
+STATE_FILE="/tmp/etc/passwall-ssh.state"
+
+write_state() {
+    printf '%s\n' "$1" > "$STATE_FILE.tmp"
+    mv "$STATE_FILE.tmp" "$STATE_FILE"
+}
 
 # ==========================================
 # INTERNAL WATCHDOG FUNCTIONS
@@ -22,6 +31,7 @@ log() {
 
 trigger_stop() {
     log "Service stopped by Watchdog."
+    write_state "STOPPED"
     rm -f "$RETRY_FILE"
     /etc/init.d/passwall-ssh stop &
     exit 0
@@ -77,11 +87,13 @@ trigger_restart() {
         log "$REASON"
         log "Preparing Restart (Attempt $RETRY_COUNT/30)"
 
+        write_state "STARTING"
         touch /tmp/etc/passwall-ssh.is_retry
         /etc/init.d/passwall-ssh restart &
     else
         log "$REASON"
         log "Service Disabled | Stopping Service"
+        write_state "STOPPING"
         rm -f "$RETRY_FILE"
         /etc/init.d/passwall-ssh stop &
     fi
@@ -109,13 +121,9 @@ wait_port() {
     
     while ! netstat -tln 2>/dev/null | grep -q ":$PORT "; do
 
-        if [ -f "$CORE_PID_FILE" ]; then
-            CORE_PID="$(cat "$CORE_PID_FILE" 2>/dev/null)"
-            if [ -z "$CORE_PID" ] || ! kill -0 "$CORE_PID" 2>/dev/null; then
-                trigger_restart "passwall-ssh-core stopped before SOCKS5 became ready."
-            fi
-        else
-            trigger_restart "passwall-ssh-core PID file is missing."
+        CORE_PID="$(cat "$CORE_PID_FILE" 2>/dev/null)"
+        if [ -z "$CORE_PID" ] || ! kill -0 "$CORE_PID" 2>/dev/null; then
+            trigger_restart "passwall-ssh-core stopped before SOCKS5 became ready."
         fi
 
         if [ -f /tmp/etc/passwall-ssh.need_restart ]; then
@@ -152,10 +160,32 @@ wait_port() {
 # ==========================================
 
 log "Checking Upstream interface & Gateway..."
+write_state "STARTING"
 wait_for_upstream || trigger_restart "Upstream/Gateway not ready at startup!"
 INITIAL_UPSTREAM_IF=$(get_upstream_if)
 
 check_ipv6
+
+if [ ! -x "$CORE_BIN" ]; then
+    trigger_restart "Binary passwall-ssh-core tidak ditemukan."
+fi
+if [ ! -r "$ENV_FILE" ] || [ ! -r "$PAYLOAD_FILE" ]; then
+    trigger_restart "File konfigurasi runtime passwall-ssh-core tidak tersedia."
+fi
+
+rm -f /tmp/etc/passwall-ssh.auth_failed
+rm -f /tmp/etc/passwall-ssh.kex_failed
+rm -f /tmp/etc/passwall-ssh.need_restart
+
+log "Launching passwall-ssh-core after upstream pre-flight."
+"$CORE_BIN" -env "$ENV_FILE" -payload-file "$PAYLOAD_FILE" -log "$LOG" >/dev/null 2>&1 &
+CORE_PID=$!
+echo "$CORE_PID" > "$CORE_PID_FILE"
+sleep 1
+if ! kill -0 "$CORE_PID" 2>/dev/null; then
+    rm -f "$CORE_PID_FILE"
+    trigger_restart "passwall-ssh-core exited during startup."
+fi
 
 wait_port 1080 60
 
@@ -166,6 +196,30 @@ fi
 
 log "passwall-ssh-core SOCKS5 listener is ready; preparing TUN routing."
 /usr/share/passwall-ssh/passwall-ssh.sh start &
+
+_TUN_WAIT=0
+_TUN_READY=0
+while [ "$_TUN_WAIT" -lt 30 ]; do
+    if [ -f "$TUN2SOCKS_PID" ]; then
+        TUN_PID="$(cat "$TUN2SOCKS_PID" 2>/dev/null)"
+        if [ -n "$TUN_PID" ] && kill -0 "$TUN_PID" 2>/dev/null &&
+           ip link show tun0 >/dev/null 2>&1; then
+            _TUN_READY=1
+            break
+        fi
+    fi
+    if [ -f /tmp/etc/passwall-ssh.need_restart ]; then
+        rm -f /tmp/etc/passwall-ssh.need_restart
+        trigger_restart "TUN routing setup failed."
+    fi
+    sleep 1
+    _TUN_WAIT=$((_TUN_WAIT + 1))
+done
+if [ "$_TUN_READY" != "1" ]; then
+    trigger_restart "TUN interface or badvpn-tun2socks did not become ready."
+fi
+
+write_state "CONNECTED"
 
 # ==========================================
 # PHASE 3: MAIN MONITORING LOOP
@@ -181,7 +235,7 @@ while true; do
     fi
 
     if [ -f /tmp/etc/passwall-ssh.kex_failed ]; then
-        local SRV_LOG=$(head -n 1 /tmp/etc/passwall-ssh.kex_failed 2>/dev/null)
+        SRV_LOG=$(head -n 1 /tmp/etc/passwall-ssh.kex_failed 2>/dev/null)
         [ -n "$SRV_LOG" ] && log "[SERVER LOG] $SRV_LOG"
         rm -f /tmp/etc/passwall-ssh.kex_failed
         trigger_restart "Connection Lost (Signal caught from SSH Client)!"
@@ -213,9 +267,13 @@ while true; do
         trigger_restart "Restarting Service..."
     fi
 
+    if [ -f /tmp/etc/passwall-ssh.kex_failed ]; then
+        trigger_restart "SSH key exchange failed or connection was closed."
+    fi
+
     if [ $((LOOP_COUNTER % 150)) -eq 0 ]; then
-        if [ -f "$LOG" ] && [ "$(wc -l < "$LOG")" -gt 50 ]; then
-            tail -n 50 "$LOG" > "${LOG}.tmp" && mv "${LOG}.tmp" "$LOG"
+        if [ -f "$LOG" ] && [ "$(wc -l < "$LOG")" -gt 100 ]; then
+            tail -n 100 "$LOG" > "${LOG}.tmp" && mv "${LOG}.tmp" "$LOG"
         fi
     fi
 done

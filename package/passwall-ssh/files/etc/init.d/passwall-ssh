@@ -9,6 +9,7 @@ ENV_FILE="/usr/share/passwall-ssh/passwall-ssh.env"
 PAYLOAD_FILE="/usr/share/passwall-ssh/passwall-ssh.payload"
 CORE_PID_FILE="/var/run/passwall-ssh-core.pid"
 WATCHDOG_PID_FILE="/var/run/passwall-ssh-watchdog.pid"
+SLOWDNS_SUPERVISOR_PID="/var/run/passwall-ssh-slowdns.pid"
 LOCK="/var/run/passwall-ssh.control.lock"
 
 acquire_lock() {
@@ -43,7 +44,7 @@ stop_pid_file() {
         ""|*[!0-9]*) ;;
         *)
             kill -TERM "$pid" >/dev/null 2>&1 || true
-            while kill -0 "$pid" 2>/dev/null && [ "$tries" -lt 5 ]; do
+            while kill -0 "$pid" 2>/dev/null && [ "$tries" -lt 8 ]; do
                 sleep 1
                 tries=$((tries+1))
             done
@@ -55,9 +56,38 @@ stop_pid_file() {
     rm -f "$file"
 }
 
+stop_slowdns_supervisor() {
+    [ -f "$SLOWDNS_SUPERVISOR_PID" ] || return 0
+    local pid=""
+    local tries=0
+    pid="$(cat "$SLOWDNS_SUPERVISOR_PID" 2>/dev/null)"
+    case "$pid" in
+        ""|*[!0-9]*) ;;
+        *)
+            kill -TERM "$pid" >/dev/null 2>&1 || true
+            while kill -0 "$pid" 2>/dev/null && [ "$tries" -lt 20 ]; do
+                sleep 1
+                tries=$((tries+1))
+            done
+            if kill -0 "$pid" 2>/dev/null; then
+                kill -KILL "$pid" >/dev/null 2>&1 || true
+            fi
+            ;;
+    esac
+    rm -f "$SLOWDNS_SUPERVISOR_PID"
+}
+
 stop_legacy_processes() {
-    # Upgrade cleanup only: never terminate unrelated SSH or stunnel processes.
-    for pid in $(ps w | awk '/[p]asswall-ssh-http[.]lua|[p]asswall-ssh-client[.]sh|[s]tunnel \/usr\/share\/passwall-ssh\/stunnel[.]conf|[s]shpass -e ssh -v -N -D 1080|[n]c 127[.]0[.]0[.]1 8080/ {print $1}'); do
+    # Upgrade cleanup is intentionally restricted to the old Passwall-SSH
+    # command lines; never kill unrelated SSH, stunnel, or netcat processes.
+    for pid in $(ps w | awk '
+        /[p]asswall-ssh-http[.]lua/ ||
+        /[p]asswall-ssh-client[.]sh/ ||
+        /[s]tunnel \/usr\/share\/passwall-ssh\/stunnel[.]conf/ ||
+        /[s]shpass -e ssh -v -N -D 1080/ ||
+        /[n]c 127[.]0[.]0[.]1 8080/ ||
+        /[s]h \/usr\/share\/passwall-ssh\/watchdog[.]sh/ { print $1 }
+    '); do
         kill -TERM "$pid" >/dev/null 2>&1 || true
     done
     rm -f /var/run/passwall-http.pid /var/run/passwall-stunnel.pid
@@ -67,6 +97,7 @@ stop_legacy_processes() {
 _stop() {
     echo "STOPPING" > "$STATE_FILE"
 
+    stop_slowdns_supervisor
     stop_pid_file "$WATCHDOG_PID_FILE"
 
     if [ -f /tmp/state/passwall-ssh/current_rx ]; then
@@ -76,20 +107,29 @@ _stop() {
         mv /tmp/state/passwall-ssh/current_conn /usr/share/passwall-ssh/last_conn 2>/dev/null || true
     fi
 
-    sh /usr/share/passwall-ssh/passwall-ssh.sh stop >/dev/null 2>&1 || true
-    stop_pid_file "$CORE_PID_FILE"
-    stop_legacy_processes
+    if [ -f /var/run/passwall-ssh-tun2socks.pid ] || [ -f /var/run/pw_dnsproxy.pid ]; then
+        sh /usr/share/passwall-ssh/passwall-ssh.sh stop >/dev/null 2>&1 || true
+    fi
 
-    # Recover from a missing or stale PID file for the single core process.
+    stop_pid_file "$CORE_PID_FILE"
     for pid in $(pidof passwall-ssh-core 2>/dev/null); do
         kill -TERM "$pid" >/dev/null 2>&1 || true
     done
+    stop_legacy_processes
 
     echo "STOPPED" > "$STATE_FILE"
 }
 
 _start() {
-    ENABLE="$(uci -q get passwall-ssh.main.enabled 2>/dev/null)"
+    MODE="$(uci -q get passwall-ssh.main.transport_mode 2>/dev/null)"
+    [ -n "$MODE" ] || MODE="ssh"
+
+    if [ "$MODE" = "slowdns" ]; then
+        ENABLE="$(uci -q get passwall-ssh-slowdns.SlowDNS.enabled 2>/dev/null)"
+    else
+        ENABLE="$(uci -q get passwall-ssh.main.enabled 2>/dev/null)"
+    fi
+
     if [ "$ENABLE" != "1" ]; then
         _stop
         return 0
@@ -97,8 +137,8 @@ _start() {
 
     _stop
     mkdir -p /tmp/etc
-    echo "STARTING" > "$STATE_FILE"
     touch "$LOG"
+    echo "STARTING" > "$STATE_FILE"
     rm -f /tmp/etc/passwall-ssh.auth_failed
     rm -f /tmp/etc/passwall-ssh.kex_failed
     rm -f /tmp/etc/passwall-ssh.need_restart
@@ -109,9 +149,21 @@ _start() {
         rm -f /tmp/etc/passwall-ssh.retry
     fi
 
+    if [ "$MODE" = "slowdns" ]; then
+        if ! sh /usr/share/passwall-ssh/passwall-ssh-slowdns-apply.sh; then
+            write_log "SlowDNS configuration invalid. Check /etc/config/passwall-ssh-slowdns."
+            echo "ERROR" > "$STATE_FILE"
+            return 1
+        fi
+
+        /usr/share/passwall-ssh/passwall-ssh-slowdns-supervisor.sh &
+        echo $! > "$SLOWDNS_SUPERVISOR_PID"
+        return 0
+    fi
+
     if ! sh /usr/share/passwall-ssh/passwall-ssh-apply.sh; then
-        write_log "FAILED: konfigurasi runtime tidak dapat disiapkan."
-        echo "STOPPED" > "$STATE_FILE"
+        write_log "FAILED: konfigurasi SSH tidak valid."
+        echo "ERROR" > "$STATE_FILE"
         return 1
     fi
 
@@ -123,23 +175,18 @@ _start() {
 
     write_log "Using Profile: $PROFILE_NAME"
     write_log "Upstream Interface: $UPS_IF ($UPS_IP)"
-    write_log "Starting passwall-ssh-core (single SSH session / SOCKS5 127.0.0.1:1080)"
-
-    /usr/bin/passwall-ssh-core -env "$ENV_FILE" -payload-file "$PAYLOAD_FILE" -log "$LOG" \
-        >/dev/null 2>&1 &
-    CORE_PID=$!
-    echo "$CORE_PID" > "$CORE_PID_FILE"
-    sleep 1
-
-    if ! kill -0 "$CORE_PID" 2>/dev/null; then
-        rm -f "$CORE_PID_FILE"
-        write_log "FAILED: passwall-ssh-core berhenti saat startup."
-        echo "STOPPED" > "$STATE_FILE"
-        return 1
-    fi
+    write_log "Starting SSH transport supervisor; core will launch after upstream pre-flight."
 
     /usr/share/passwall-ssh/watchdog.sh &
-    echo $! > "$WATCHDOG_PID_FILE"
+    WATCHDOG_PID=$!
+    echo "$WATCHDOG_PID" > "$WATCHDOG_PID_FILE"
+    sleep 1
+    if ! kill -0 "$WATCHDOG_PID" 2>/dev/null; then
+        rm -f "$WATCHDOG_PID_FILE"
+        write_log "FAILED: watchdog berhenti saat startup."
+        echo "ERROR" > "$STATE_FILE"
+        return 1
+    fi
 }
 
 start() {
@@ -165,7 +212,15 @@ reload() {
 }
 
 boot() {
-    ENABLE="$(uci -q get passwall-ssh.main.enabled 2>/dev/null)"
+    MODE="$(uci -q get passwall-ssh.main.transport_mode 2>/dev/null)"
+    [ -n "$MODE" ] || MODE="ssh"
+
+    if [ "$MODE" = "slowdns" ]; then
+        ENABLE="$(uci -q get passwall-ssh-slowdns.SlowDNS.enabled 2>/dev/null)"
+    else
+        ENABLE="$(uci -q get passwall-ssh.main.enabled 2>/dev/null)"
+    fi
+
     if [ "$ENABLE" = "1" ]; then
         start
     else
