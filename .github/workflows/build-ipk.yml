@@ -290,7 +290,10 @@ jobs:
           printf '%s\n' "$FINAL_FILES" | grep -Fq './usr/bin/passwall-ssh-core'
           printf '%s\n' "$FINAL_FILES" | grep -Fq './usr/lib/passwall-ssh/libssh2.so.1'
           printf '%s\n' "$FINAL_FILES" | grep -Fq './usr/lib/passwall-ssh/libssh2.so.1.0.1'
-          if printf '%s\n' "$FINAL_FILES" | grep -Eq '^\./usr/lib/libssh2\.so\.1(\..*)?
+          if printf '%s\n' "$FINAL_FILES" | grep -Eq '^\./usr/lib/libssh2\.so\.1(\..*)?$' ; then
+            echo "Bundled libssh2 must not collide with the system libssh2 package."
+            exit 1
+          fi
           printf '%s\n' "$FINAL_FILES" | grep -Fq './usr/bin/badvpn-tun2socks'
           printf '%s\n' "$FINAL_FILES" | grep -Fq './usr/bin/dnstt-client'
           rm -rf "$FINAL_CHECK"
