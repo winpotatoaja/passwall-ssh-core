@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""R66: transport and HMAC hardening fixes on top of R64/R65-B."""
+"""Final transport and HMAC hardening for the production libssh2 source."""
 from pathlib import Path
 import sys
 
-MARKER = ".passwall-r66-crypto-hardening-patched"
+MARKER = ".passwall-crypto-error-hardening-patched"
 
 
 def once(src: str, old: str, new: str, label: str) -> str:
@@ -210,27 +210,27 @@ int libssh2_test_hmac256_invalidate(void **abstract)
 
 def patch(root: Path) -> None:
     if not (root / ".passwall-r64-portable-aes-ctr-patched").is_file():
-        raise RuntimeError("R66 hardening requires R64")
+        raise RuntimeError("Crypto error hardening requires the AES-CTR transport patch")
     if not (root / ".passwall-r65b-hmac-context-reuse-patched").is_file():
-        raise RuntimeError("R66 hardening requires R65-B")
+        raise RuntimeError("Crypto error hardening requires persistent HMAC contexts")
     if '#define LIBSSH2_VERSION "1.11.1"' not in (root / "include/libssh2.h").read_text():
-        raise RuntimeError("R66 hardening is pinned to libssh2 1.11.1")
+        raise RuntimeError("Crypto error hardening is pinned to libssh2 1.11.1")
     if (root / MARKER).exists():
-        raise RuntimeError("R66 crypto hardening patch marker already exists")
+        raise RuntimeError("Crypto error hardening patch marker already exists")
     patch_fullpacket(root)
     validate_transport_read(root)
     patch_hmac_init_validation(root)
     patch_force_dup_test_path(root)
     patch_mac_test_accessors(root)
     (root / MARKER).write_text(
-        "R66 crypto hardening: MAC RX cleanup and post-auth minimum SSH padding validation\n"
+        "Crypto error hardening: MAC RX cleanup and post-auth minimum SSH padding validation\n"
     )
-    print("PASS: R66 MAC cleanup, authenticated padding validation, HMAC init guards and test-only accessors applied")
+    print("PASS: MAC cleanup, authenticated padding validation, HMAC initialization guards and test-only accessors applied")
 
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
-        raise SystemExit("usage: apply_libssh2_r66_crypto_hardening.py LIBSSH2_SOURCE_DIR")
+        raise SystemExit("usage: crypto-error-path-hardening.py LIBSSH2_SOURCE_DIR")
     try:
         patch(Path(sys.argv[1]))
     except Exception as exc:
