@@ -5,7 +5,6 @@ on:
   push:
     branches:
       - main
-      - "feature/unified-ipk-multiarch"
     paths:
       - '.github/workflows/build-ipk.yml'
       - 'Makefile'
@@ -324,43 +323,6 @@ jobs:
           name: passwall-ssh-single-${{ matrix.arch }}
           if-no-files-found: error
           path: |
-            output/passwall-ssh_6.2.1-r3_${{ matrix.arch }}.ipk
-            output/ipk.sha256
-            output/build-manifest.txt
-; then
-            echo "Bundled libssh2 must not collide with the system libssh2 package."
-            exit 1
-          fi
-          printf '%s\n' "$FINAL_FILES" | grep -Fq './usr/bin/badvpn-tun2socks'
-          printf '%s\n' "$FINAL_FILES" | grep -Fq './usr/bin/dnstt-client'
-          rm -rf "$FINAL_CHECK"
-
-          {
-            echo "source_commit=$GITHUB_SHA"
-            echo "target=$TARGET/$SUBTARGET"
-            echo "architecture=$PACKAGE_ARCH"
-            echo "go_target=linux/$GOARCH"
-            echo "openwrt_sdk=24.10.7"
-            echo "passwall_ssh_app=6.2.1-r4"
-            echo "embedded_passwall_ssh_core=1.0.1-r2"
-            echo "embedded_libssh2=1.11.1-r1-private-/usr/lib/passwall-ssh"
-            echo "embedded_dnstt_client=linux-$GOARCH"
-            echo "embedded_badvpn_tun2socks=true"
-            echo "runtime_dependencies=libopenssl,zlib,ca-bundle,curl,resolveip,kmod-tun,dnsproxy,ip-full,luci-compat"
-          } > "$OUT/build-manifest.txt"
-          (
-            cd "$OUT"
-            sha256sum "$FINAL_NAME" > ipk.sha256
-          )
-          file "$FINAL_IPK"
-          echo "PASS: one installable Passwall-SSH IPK built for $PACKAGE_ARCH."
-
-      - name: Upload single IPK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: passwall-ssh-single-${{ matrix.arch }}
-          if-no-files-found: error
-          path: |
-            output/passwall-ssh_6.2.1-r3_${{ matrix.arch }}.ipk
+            output/passwall-ssh_6.2.1-r4_${{ matrix.arch }}.ipk
             output/ipk.sha256
             output/build-manifest.txt
