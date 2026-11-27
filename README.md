@@ -16,22 +16,46 @@ SlowDNS masih membutuhkan dnstt-client karena komponen itu adalah transport DNS 
 
 ## Paket hasil build
 
-Target build: OpenWrt 24.10.7, ramips/mt7621, mipsel_24kc.
+Workflow menghasilkan **satu IPK untuk setiap arsitektur**:
 
-Workflow menghasilkan:
+- `passwall-ssh_6.2.1-r3_mipsel_24kc.ipk` — OpenWrt ramips/mt7621.
+- `passwall-ssh_6.2.1-r3_x86_64.ipk` — OpenWrt x86/64.
 
-- passwall-ssh_6.2.1-r2_mipsel_24kc.ipk — UI LuCI, skrip service, DNSTT client, dan BadVPN tun2socks.
-- passwall-ssh-core_1.0.1-r1_mipsel_24kc.ipk — mesin SSH/TLS/SOCKS5.
-- libssh2-1_1.11.1-r1_mipsel_24kc.ipk — libssh2 yang dibangun dengan patch produksi.
-- ipk.sha256 dan build-manifest.txt.
+Satu IPK sudah berisi:
 
-Paket aplikasi bergantung pada passwall-ssh-core. Gunakan ketiga IPK dari satu hasil build yang sama.
+- Aplikasi Passwall-SSH dan UI LuCI.
+- `/usr/bin/passwall-ssh-core`.
+- Runtime library `/usr/lib/libssh2.so.1`.
+- DNSTT client dan BadVPN tun2socks.
+
+**Tidak perlu mengunduh atau memasang IPK core dan libssh2 secara terpisah.** Dependensi sistem lain tetap dikelola OpenWrt, termasuk `libopenssl`, `zlib`, `ca-bundle`, `curl`, `resolveip`, `kmod-tun`, `dnsproxy`, `ip-full`, dan `luci-compat`. Saat memasang IPK melalui opkg dengan feed yang tersedia, dependensi tersebut akan diselesaikan oleh package manager.
+
+Contoh pemasangan untuk MT7621:
+
+```sh
+opkg install passwall-ssh_6.2.1-r3_mipsel_24kc.ipk
+```
+
+Untuk x86/64 gunakan file berakhiran `_x86_64.ipk`. Jangan memasang IPK dengan arsitektur yang berbeda dari perangkat.
+
+## Arsitektur build
+
+SDK OpenWrt 24.10.7 dibangun terpisah untuk setiap target. Untuk saat ini matriks hanya mengaktifkan:
+
+| Target | Subtarget | Package architecture | Go target |
+|---|---|---|---|
+| ramips | mt7621 | `mipsel_24kc` | `linux/mipsle`, softfloat |
+| x86 | 64 | `x86_64` | `linux/amd64` |
+
+Workflow menggunakan daftar matriks agar arsitektur lain dapat ditambahkan kemudian tanpa mengubah proses packaging utama.
 
 ## Build
 
-Buka Actions → Build OpenWrt Passwall-SSH IPKs → Run workflow. Workflow juga berjalan otomatis saat source aplikasi, engine, patch, DNSTT, atau konfigurasi build di branch main berubah.
+Buka Actions → Build OpenWrt Passwall-SSH Single IPK → Run workflow. Workflow juga berjalan otomatis saat source aplikasi, engine, patch, DNSTT, atau konfigurasi build di branch main berubah.
 
-Build mengunduh OpenWrt 24.10.7 SDK, membangun OpenSSL/zlib/libssh2, menerapkan patch libssh2 melalui tools/prepare-libssh2.sh, mengompilasi DNSTT client untuk mipsel/softfloat, membangun BadVPN tun2socks, lalu menghasilkan paket aplikasi dan core.
+Setiap job matrix mengunduh dan memverifikasi SDK targetnya sendiri, membangun OpenSSL/zlib, membangun libssh2 1.11.1 dengan patch produksi, mengompilasi DNSTT untuk arsitektur target, membangun BadVPN tun2socks, lalu menghasilkan satu IPK gabungan.
+
+Paket `passwall-ssh-core` dan `libssh2-1` tetap dibuat sebagai artefak internal sementara di dalam SDK agar hasil compile dapat divalidasi. Keduanya diekstrak dan digabungkan ke dalam IPK aplikasi; keduanya tidak diunggah sebagai paket instalasi terpisah.
 
 ## Struktur
 
@@ -41,6 +65,7 @@ Build mengunduh OpenWrt 24.10.7 SDK, membangun OpenSSL/zlib/libssh2, menerapkan 
 - go-dnstt berisi source DNSTT upstream untuk binary dnstt-client.
 - tools/prepare-libssh2.sh adalah satu-satunya entrypoint penerapan patch libssh2.
 - tools/libssh2/patches/ menyimpan patch secara modular.
+- tools/merge-ipk.sh menggabungkan payload core dan libssh2 ke dalam IPK aplikasi serta memvalidasi metadata/arsitektur.
 - .github/workflows/build-ipk.yml adalah satu workflow build produksi.
 
 Workflow hanya melakukan build dan pemeriksaan isi/metadata IPK serta checksum. Kelulusan build SDK bukan klaim bahwa router MT7621 fisik sudah diuji.

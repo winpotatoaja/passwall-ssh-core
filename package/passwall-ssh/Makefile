@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=passwall-ssh
 PKG_VERSION:=6.2.1
-PKG_RELEASE:=2
+PKG_RELEASE:=3
 PKG_MAINTAINER:=avidemx
 PKG_LICENSE:=MIT
 
@@ -11,14 +11,15 @@ include $(INCLUDE_DIR)/package.mk
 define Package/passwall-ssh
   SECTION:=net
   CATEGORY:=Network
-  TITLE:=Passwall-SSH LuCI application with SlowDNS, powered by passwall-ssh-core
-  DEPENDS:=+passwall-ssh-core +ca-bundle +curl +resolveip +kmod-tun +dnsproxy +ip-full +luci-compat
+  TITLE:=Passwall-SSH LuCI application with bundled SSH core and SlowDNS
+  DEPENDS:=+libopenssl +zlib +ca-bundle +curl +resolveip +kmod-tun +dnsproxy +ip-full +luci-compat
 endef
 
 define Package/passwall-ssh/description
- LuCI application with regular SSH and SlowDNS transport modes. passwall-ssh-core
- handles TCP/TLS, payload injection, SSH authentication and SOCKS5. SlowDNS uses
- the bundled DNSTT client. BadVPN tun2socks and DNSProxy provide router routing.
+ LuCI application with regular SSH and SlowDNS transport modes. This single IPK
+ bundles passwall-ssh-core and the libssh2 runtime library. OpenSSL and zlib
+ remain normal OpenWrt runtime dependencies. SlowDNS uses the bundled DNSTT
+ client; BadVPN tun2socks and DNSProxy provide router routing.
 endef
 
 define Package/passwall-ssh/conffiles

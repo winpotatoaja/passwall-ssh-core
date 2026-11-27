@@ -1,4 +1,4 @@
-name: Build OpenWrt Passwall-SSH IPKs
+name: Build OpenWrt Passwall-SSH Single IPK
 
 on:
   workflow_dispatch:
@@ -25,9 +25,41 @@ concurrency:
 
 jobs:
   build:
-    name: OpenWrt 24.10.7 / ramips-mt7621 / mipsel_24kc
+    name: OpenWrt 24.10.7 / ${{ matrix.target }}/${{ matrix.subtarget }} / ${{ matrix.arch }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: ramips
+            subtarget: mt7621
+            arch: mipsel_24kc
+            goarch: mipsle
+            gomips: softfloat
+            goarm: ""
+            go386: ""
+            sdk_file: openwrt-sdk-24.10.7-ramips-mt7621_gcc-13.3.0_musl.Linux-x86_64.tar.zst
+            sdk_sha256: 014cd0f69b2b28088fd89e5b00e4f4d5087e2fe6da52cbaa48cd521087ebf10d
+          - target: x86
+            subtarget: 64
+            arch: x86_64
+            goarch: amd64
+            gomips: ""
+            goarm: ""
+            go386: ""
+            sdk_file: openwrt-sdk-24.10.7-x86-64_gcc-13.3.0_musl.Linux-x86_64.tar.zst
+            sdk_sha256: 996d71f9eab7df2e8acb0bb2c9726426f05c10d419e5f9600d59b14d871f2acb
+    env:
+      TARGET: ${{ matrix.target }}
+      SUBTARGET: ${{ matrix.subtarget }}
+      PACKAGE_ARCH: ${{ matrix.arch }}
+      GOARCH: ${{ matrix.goarch }}
+      GOMIPS: ${{ matrix.gomips }}
+      GOARM: ${{ matrix.goarm }}
+      GO386: ${{ matrix.go386 }}
+      SDK_FILE: ${{ matrix.sdk_file }}
+      SDK_SHA256: ${{ matrix.sdk_sha256 }}
 
     steps:
       - name: Checkout source
@@ -49,30 +81,28 @@ jobs:
             build-essential clang flex bison gawk gettext git \
             libncurses-dev libssl-dev libssh2-1-dev python3 rsync \
             unzip wget zstd curl ca-certificates binutils file cmake \
-            zlib1g-dev
+            zlib1g-dev perl
 
-      - name: Download and verify OpenWrt SDK
+      - name: Download and verify target SDK
         shell: bash
         run: |
           set -euo pipefail
-          BASE="https://downloads.openwrt.org/releases/24.10.7/targets/ramips/mt7621"
-          FILE="openwrt-sdk-24.10.7-ramips-mt7621_gcc-13.3.0_musl.Linux-x86_64.tar.zst"
+          BASE="https://downloads.openwrt.org/releases/24.10.7/targets/$TARGET/$SUBTARGET"
           curl -fL --retry 3 --connect-timeout 20 --max-time 1200 \
-            "$BASE/$FILE" -o /tmp/openwrt-sdk.tar.zst
-          echo "014cd0f69b2b28088fd89e5b00e4f4d5087e2fe6da52cbaa48cd521087ebf10d  /tmp/openwrt-sdk.tar.zst" \
-            | sha256sum -c -
+            "$BASE/$SDK_FILE" -o /tmp/openwrt-sdk.tar.zst
+          echo "$SDK_SHA256  /tmp/openwrt-sdk.tar.zst" | sha256sum -c -
           tar --zstd -xf /tmp/openwrt-sdk.tar.zst
-          SDK_DIR="$(find . -maxdepth 1 -type d -name 'openwrt-sdk-24.10.7-ramips-mt7621_*' -print -quit)"
+          SDK_DIR="$(find . -maxdepth 1 -type d -name "${SDK_FILE%.tar.zst}" -print -quit)"
           test -n "$SDK_DIR"
           mv "$SDK_DIR" sdk
 
-          git clone --depth 1 --filter=blob:none --sparse --branch openwrt-24.10 \
-            https://github.com/openwrt/openwrt.git /tmp/openwrt-24.10-source
-          git -C /tmp/openwrt-24.10-source sparse-checkout set \
+          git clone --depth 1 --filter=blob:none --sparse --branch v24.10.7 \
+            https://github.com/openwrt/openwrt.git /tmp/openwrt-24.10.7-source
+          git -C /tmp/openwrt-24.10.7-source sparse-checkout set \
             package/libs/openssl package/libs/zlib
           mkdir -p sdk/package/libs
-          cp -a /tmp/openwrt-24.10-source/package/libs/openssl sdk/package/libs/openssl
-          cp -a /tmp/openwrt-24.10-source/package/libs/zlib sdk/package/libs/zlib
+          cp -a /tmp/openwrt-24.10.7-source/package/libs/openssl sdk/package/libs/openssl
+          cp -a /tmp/openwrt-24.10.7-source/package/libs/zlib sdk/package/libs/zlib
 
       - name: Configure packages and build patched libssh2
         shell: bash
@@ -86,6 +116,8 @@ jobs:
             echo "CONFIG_OPENSSL_WITH_BLAKE2=y"
             echo "CONFIG_PACKAGE_zlib=y"
             echo "CONFIG_PACKAGE_libssh2=y"
+            echo "CONFIG_LIBSSH2_OPENSSL=y"
+            echo "# CONFIG_LIBSSH2_MBEDTLS is not set"
             echo "# CONFIG_ALL is not set"
             echo "# CONFIG_ALL_KMODS is not set"
             echo "# CONFIG_ALL_NONSHARED is not set"
@@ -99,7 +131,6 @@ jobs:
           ./scripts/feeds install dnsproxy
           ./scripts/feeds install luci-compat
 
-          # Register all local package recipes before final SDK configuration.
           rm -rf package/badvpn package/passwall-ssh package/passwall-ssh-core
           cp -a "$GITHUB_WORKSPACE/package/badvpn" package/badvpn
           cp -a "$GITHUB_WORKSPACE/package/passwall-ssh" package/passwall-ssh
@@ -159,28 +190,24 @@ jobs:
           nm -D "$STAGING/usr/lib/libssh2.so" | grep -F 'libssh2_session_set_chacha_workers'
           nm -D "$STAGING/usr/lib/libssh2.so" | grep -F 'libssh2_session_set_chacha_threshold'
           grep -aFq 'chacha20-poly1305@openssh.com' "$STAGING/usr/lib/libssh2.so"
-          echo "PASS: patched libssh2 API and ChaCha20-Poly1305 support are staged."
+          echo "PASS: patched libssh2 API and ChaCha20-Poly1305 support are staged for $PACKAGE_ARCH."
 
-      - name: Build DNSTT client for MT7621
+      - name: Build DNSTT client for target architecture
         shell: bash
-        env:
-          GOOS: linux
-          GOARCH: mipsle
-          GOMIPS: softfloat
-          CGO_ENABLED: "0"
         run: |
           set -euo pipefail
           mkdir -p "$GITHUB_WORKSPACE/sdk/package/passwall-ssh/files/usr/bin"
           cd "$GITHUB_WORKSPACE/go-dnstt"
           go version
           go mod download
-          go build -trimpath -buildvcs=false -ldflags="-s -w" \
+          GOOS=linux GOARCH="$GOARCH" GOMIPS="$GOMIPS" GOARM="$GOARM" GO386="$GO386" \
+            CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" \
             -o "$GITHUB_WORKSPACE/sdk/package/passwall-ssh/files/usr/bin/dnstt-client" \
             ./dnstt-client
           chmod 0755 "$GITHUB_WORKSPACE/sdk/package/passwall-ssh/files/usr/bin/dnstt-client"
           file "$GITHUB_WORKSPACE/sdk/package/passwall-ssh/files/usr/bin/dnstt-client"
 
-      - name: Build BadVPN and packages
+      - name: Build BadVPN and package components
         shell: bash
         run: |
           set -euo pipefail
@@ -199,28 +226,29 @@ jobs:
           make package/passwall-ssh/compile -j"$(nproc)" V=s
 
           CORE_IPK="$(find bin/packages -type f \
-            -name 'passwall-ssh-core_1.0.1-r1_mipsel_24kc.ipk' -print -quit)"
+            -name "passwall-ssh-core_1.0.1-r1_${PACKAGE_ARCH}.ipk" -print -quit)"
           APP_IPK="$(find bin/packages -type f \
-            -name 'passwall-ssh_6.2.1-r2_mipsel_24kc.ipk' -print -quit)"
+            -name "passwall-ssh_6.2.1-r3_${PACKAGE_ARCH}.ipk" -print -quit)"
           LIBSSH2_IPK="$(find bin/packages -type f \
-            -name 'libssh2-1_1.11.1-r1_mipsel_24kc.ipk' -print -quit)"
+            -name "libssh2-1_1.11.1-r1_${PACKAGE_ARCH}.ipk" -print -quit)"
           test -n "$CORE_IPK"
           test -n "$APP_IPK"
           test -n "$LIBSSH2_IPK"
 
-          CORE_CONTROL="$(tar -xOzf "$CORE_IPK" ./control.tar.gz | tar -xzO ./control)"
-          APP_CONTROL="$(tar -xOzf "$APP_IPK" ./control.tar.gz | tar -xzO ./control)"
-          printf '%s\n' "$CORE_CONTROL" | grep -Fqx 'Package: passwall-ssh-core'
-          printf '%s\n' "$CORE_CONTROL" | grep -Fqx 'Version: 1.0.1-r1'
-          printf '%s\n' "$APP_CONTROL" | grep -Fqx 'Package: passwall-ssh'
-          printf '%s\n' "$APP_CONTROL" | grep -Fqx 'Version: 6.2.1-r2'
-          printf '%s\n' "$APP_CONTROL" | grep -q 'passwall-ssh-core'
-          if printf '%s\n' "$APP_CONTROL" | grep -Eiq 'sshpass|openssh-client|stunnel|netcat'; then
-            echo "Legacy SSH client dependencies must not be declared by the application."
+          test "$(dpkg-deb -f "$CORE_IPK" Package 2>/dev/null)" = "passwall-ssh-core"
+          test "$(dpkg-deb -f "$CORE_IPK" Version 2>/dev/null)" = "1.0.1-r1"
+          test "$(dpkg-deb -f "$APP_IPK" Package 2>/dev/null)" = "passwall-ssh"
+          test "$(dpkg-deb -f "$APP_IPK" Version 2>/dev/null)" = "6.2.1-r3"
+          test "$(dpkg-deb -f "$LIBSSH2_IPK" Package 2>/dev/null)" = "libssh2-1"
+          test "$(dpkg-deb -f "$LIBSSH2_IPK" Version 2>/dev/null)" = "1.11.1-r1"
+
+          APP_DEPENDS="$(dpkg-deb -f "$APP_IPK" Depends 2>/dev/null || true)"
+          if printf '%s\n' "$APP_DEPENDS" | grep -Eiq 'passwall-ssh-core|libssh2'; then
+            echo "The application package must not depend on separately installed core/libssh2 packages."
             exit 1
           fi
 
-          APP_FILES="$(tar -xOzf "$APP_IPK" ./data.tar.gz | tar -tzf -)"
+          APP_FILES="$(dpkg-deb -c "$APP_IPK" 2>/dev/null)"
           printf '%s\n' "$APP_FILES" | grep -Fq './usr/bin/badvpn-tun2socks'
           printf '%s\n' "$APP_FILES" | grep -Fq './usr/bin/dnstt-client'
           printf '%s\n' "$APP_FILES" | grep -Fq './etc/config/passwall-ssh-slowdns'
@@ -235,36 +263,51 @@ jobs:
 
           OUT="$GITHUB_WORKSPACE/output"
           mkdir -p "$OUT"
-          cp "$APP_IPK" "$CORE_IPK" "$LIBSSH2_IPK" "$OUT/"
+          FINAL_NAME="passwall-ssh_6.2.1-r3_${PACKAGE_ARCH}.ipk"
+          FINAL_IPK="$OUT/$FINAL_NAME"
+          "$GITHUB_WORKSPACE/tools/merge-ipk.sh" \
+            "$APP_IPK" "$CORE_IPK" "$LIBSSH2_IPK" "$PACKAGE_ARCH" "$FINAL_IPK"
+
+          test "$(dpkg-deb -f "$FINAL_IPK" Package 2>/dev/null)" = "passwall-ssh"
+          test "$(dpkg-deb -f "$FINAL_IPK" Version 2>/dev/null)" = "6.2.1-r3"
+          test "$(dpkg-deb -f "$FINAL_IPK" Architecture 2>/dev/null)" = "$PACKAGE_ARCH"
+          FINAL_DEPENDS="$(dpkg-deb -f "$FINAL_IPK" Depends 2>/dev/null || true)"
+          if printf '%s\n' "$FINAL_DEPENDS" | grep -Eiq 'passwall-ssh-core|libssh2'; then
+            echo "The final single IPK must not require separate core/libssh2 packages."
+            exit 1
+          fi
+          FINAL_FILES="$(dpkg-deb -c "$FINAL_IPK" 2>/dev/null)"
+          printf '%s\n' "$FINAL_FILES" | grep -Fq './usr/bin/passwall-ssh-core'
+          printf '%s\n' "$FINAL_FILES" | grep -Fq './usr/lib/libssh2.so.1'
+          printf '%s\n' "$FINAL_FILES" | grep -Fq './usr/bin/badvpn-tun2socks'
+          printf '%s\n' "$FINAL_FILES" | grep -Fq './usr/bin/dnstt-client'
+
           {
             echo "source_commit=$GITHUB_SHA"
-            echo "target=ramips/mt7621"
-            echo "architecture=mipsel_24kc"
+            echo "target=$TARGET/$SUBTARGET"
+            echo "architecture=$PACKAGE_ARCH"
+            echo "go_target=linux/$GOARCH"
             echo "openwrt_sdk=24.10.7"
-            echo "passwall_ssh_app=6.2.1-r2"
-            echo "passwall_ssh_core=1.0.1-r1"
-            echo "dnstt_client=embedded-linux-mipsle-softfloat"
-            echo "libssh2=1.11.1-r1"
-            echo "badvpn_tun2socks=embedded-in-passwall-ssh"
+            echo "passwall_ssh_app=6.2.1-r3"
+            echo "embedded_passwall_ssh_core=1.0.1-r1"
+            echo "embedded_libssh2=1.11.1-r1"
+            echo "embedded_dnstt_client=linux-$GOARCH"
+            echo "embedded_badvpn_tun2socks=true"
+            echo "runtime_dependencies=libopenssl,zlib,ca-bundle,curl,resolveip,kmod-tun,dnsproxy,ip-full,luci-compat"
           } > "$OUT/build-manifest.txt"
           (
             cd "$OUT"
-            sha256sum \
-              passwall-ssh_6.2.1-r2_mipsel_24kc.ipk \
-              passwall-ssh-core_1.0.1-r1_mipsel_24kc.ipk \
-              libssh2-1_1.11.1-r1_mipsel_24kc.ipk \
-              > ipk.sha256
+            sha256sum "$FINAL_NAME" > ipk.sha256
           )
-          file "$APP_IPK" "$CORE_IPK" "$LIBSSH2_IPK"
+          file "$FINAL_IPK"
+          echo "PASS: one installable Passwall-SSH IPK built for $PACKAGE_ARCH."
 
-      - name: Upload IPK artifacts
+      - name: Upload single IPK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: passwall-ssh-slowdns-mipsel-ipks
+          name: passwall-ssh-single-${{ matrix.arch }}
           if-no-files-found: error
           path: |
-            output/passwall-ssh_6.2.1-r2_mipsel_24kc.ipk
-            output/passwall-ssh-core_1.0.1-r1_mipsel_24kc.ipk
-            output/libssh2-1_1.11.1-r1_mipsel_24kc.ipk
+            output/passwall-ssh_6.2.1-r3_${{ matrix.arch }}.ipk
             output/ipk.sha256
             output/build-manifest.txt
