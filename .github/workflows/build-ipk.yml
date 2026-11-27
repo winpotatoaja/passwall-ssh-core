@@ -1,0 +1,181 @@
+name: Build OpenWrt IPK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/build-ipk.yml'
+      - 'Makefile'
+      - '*.c'
+      - '*.h'
+      - 'tools/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-openwrt-ipk-\${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: OpenWrt 24.10.7 / ramips-mt7621 / mipsel_24kc
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang flex bison gawk gettext git \
+            libncurses-dev libssl-dev libssh2-1-dev python3 rsync \
+            unzip wget zstd curl ca-certificates binutils file cmake \
+            zlib1g-dev
+
+      - name: Download and verify OpenWrt SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="https://downloads.openwrt.org/releases/24.10.7/targets/ramips/mt7621"
+          FILE="openwrt-sdk-24.10.7-ramips-mt7621_gcc-13.3.0_musl.Linux-x86_64.tar.zst"
+          curl -fL --retry 3 --connect-timeout 20 --max-time 1200 \
+            "$BASE/$FILE" -o /tmp/openwrt-sdk.tar.zst
+          echo "014cd0f69b2b28088fd89e5b00e4f4d5087e2fe6da52cbaa48cd521087ebf10d  /tmp/openwrt-sdk.tar.zst" \
+            | sha256sum -c -
+          tar --zstd -xf /tmp/openwrt-sdk.tar.zst
+          SDK_DIR="$(find . -maxdepth 1 -type d -name 'openwrt-sdk-24.10.7-ramips-mt7621_*' -print -quit)"
+          test -n "$SDK_DIR"
+          mv "$SDK_DIR" sdk
+
+          git clone --depth 1 --filter=blob:none --sparse --branch openwrt-24.10 \
+            https://github.com/openwrt/openwrt.git /tmp/openwrt-24.10-source
+          git -C /tmp/openwrt-24.10-source sparse-checkout set \
+            package/libs/openssl package/libs/zlib
+          mkdir -p sdk/package/libs
+          cp -a /tmp/openwrt-24.10-source/package/libs/openssl sdk/package/libs/openssl
+          cp -a /tmp/openwrt-24.10-source/package/libs/zlib sdk/package/libs/zlib
+
+      - name: Build OpenSSL, zlib and patched libssh2
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd sdk
+          {
+            echo "CONFIG_PACKAGE_libopenssl=y"
+            echo "CONFIG_OPENSSL_WITH_CHACHA_POLY1305=y"
+            echo "CONFIG_OPENSSL_WITH_TLS13=y"
+            echo "CONFIG_OPENSSL_WITH_BLAKE2=y"
+            echo "CONFIG_PACKAGE_zlib=y"
+            echo "CONFIG_PACKAGE_libssh2=y"
+            echo "# CONFIG_ALL is not set"
+            echo "# CONFIG_ALL_KMODS is not set"
+            echo "# CONFIG_ALL_NONSHARED is not set"
+          } >> .config
+          make defconfig
+          make package/libs/openssl/compile -j"$(nproc)" V=s
+          make package/libs/zlib/compile -j"$(nproc)" V=s
+
+          ./scripts/feeds update packages
+          ./scripts/feeds install libssh2
+          LIBSSH2_RECIPE="feeds/packages/libs/libssh2/Makefile"
+          python3 - "$LIBSSH2_RECIPE" <<'PY'
+          from pathlib import Path
+          import sys
+
+          path = Path(sys.argv[1])
+          source = path.read_text()
+          updates = (
+              ("PKG_VERSION:=1.11.0", "PKG_VERSION:=1.11.1"),
+              ("PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz",
+               "PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.xz"),
+              ("PKG_HASH:=3736161e41e2693324deb38c26cfdc3efe6209d634ba4258db1cecff6a5ad461",
+               "PKG_HASH:=9954cb54c4f548198a7cbebad248bdc87dd64bd26185708a294b2b50771e3769"),
+          )
+          for old, new in updates:
+              if source.count(old) != 1:
+                  raise RuntimeError(f"Unexpected libssh2 recipe anchor: {old}")
+              source = source.replace(old, new, 1)
+          path.write_text(source)
+          print("Pinned libssh2 1.11.1 source and checksum.")
+          PY
+
+          make defconfig
+          make package/feeds/packages/libssh2/prepare V=s
+          LIBSSH2_SRC="$(find build_dir -maxdepth 3 -type d -name 'libssh2-1.11.1' -print -quit)"
+          test -n "$LIBSSH2_SRC"
+          "$GITHUB_WORKSPACE/tools/prepare-libssh2.sh" "$LIBSSH2_SRC"
+          make package/feeds/packages/libssh2/compile -j"$(nproc)" V=s
+
+          STAGING="$(find staging_dir -maxdepth 1 -type d -name 'target-*' -print -quit)"
+          test -n "$STAGING"
+          test -f "$STAGING/usr/include/libssh2.h"
+          test -f "$STAGING/usr/include/openssl/ssl.h"
+          test -e "$STAGING/usr/lib/libssh2.so"
+          test -e "$STAGING/usr/lib/libssl.so"
+          test -e "$STAGING/usr/lib/libcrypto.so"
+
+      - name: Build passwall-ssh-core IPK
+        shell: bash
+        run: |
+          set -euo pipefail
+          PKG_DIR="$GITHUB_WORKSPACE/sdk/package/passwall-ssh-core"
+          mkdir -p "$PKG_DIR"
+          cp "$GITHUB_WORKSPACE/Makefile" "$PKG_DIR/Makefile"
+          cp "$GITHUB_WORKSPACE"/*.c "$GITHUB_WORKSPACE"/*.h "$PKG_DIR/"
+
+          cd "$GITHUB_WORKSPACE/sdk"
+          echo "CONFIG_PACKAGE_passwall-ssh-core=y" >> .config
+          make defconfig
+          make package/passwall-ssh-core/compile -j"$(nproc)" V=s
+
+          IPK="$(find bin/packages -type f \
+            -name 'passwall-ssh-core_1.0.1-r1_mipsel_24kc.ipk' -print -quit)"
+          LIBSSH2_IPK="$(find bin/packages -type f \
+            -name 'libssh2-1_1.11.1-r1_mipsel_24kc.ipk' -print -quit)"
+          test -n "$IPK"
+          test -n "$LIBSSH2_IPK"
+
+          CONTROL="$(tar -xOzf "$IPK" ./control.tar.gz | tar -xzO ./control)"
+          printf '%s\n' "$CONTROL" | grep -Fqx 'Package: passwall-ssh-core'
+          printf '%s\n' "$CONTROL" | grep -Fqx 'Version: 1.0.1-r1'
+          printf '%s\n' "$CONTROL" | grep -Fqx 'Architecture: mipsel_24kc'
+
+          OUT="$GITHUB_WORKSPACE/output"
+          mkdir -p "$OUT"
+          cp "$IPK" "$LIBSSH2_IPK" "$OUT/"
+          {
+            echo "source_commit=$GITHUB_SHA"
+            echo "target=ramips/mt7621"
+            echo "architecture=mipsel_24kc"
+            echo "openwrt_sdk=24.10.7"
+            echo "libssh2=1.11.1"
+            echo "passwall_ssh_core=1.0.1-r1"
+          } > "$OUT/build-manifest.txt"
+          (
+            cd "$OUT"
+            sha256sum \
+              passwall-ssh-core_1.0.1-r1_mipsel_24kc.ipk \
+              libssh2-1_1.11.1-r1_mipsel_24kc.ipk \
+              > ipk.sha256
+          )
+          file "$IPK"
+          sha256sum "$IPK"
+
+      - name: Upload IPK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: passwall-ssh-core-mipsel-ipk
+          if-no-files-found: error
+          path: |
+            output/passwall-ssh-core_1.0.1-r1_mipsel_24kc.ipk
+            output/libssh2-1_1.11.1-r1_mipsel_24kc.ipk
+            output/ipk.sha256
+            output/build-manifest.txt
