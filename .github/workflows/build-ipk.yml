@@ -1,4 +1,4 @@
-name: Build OpenWrt IPK
+name: Build OpenWrt Passwall-SSH IPKs
 
 on:
   workflow_dispatch:
@@ -11,12 +11,15 @@ on:
       - '*.c'
       - '*.h'
       - 'tools/**'
+      - 'package/**'
+      - 'VERSION'
+      - 'README.md'
 
 permissions:
   contents: read
 
 concurrency:
-  group: build-openwrt-ipk-\${{ github.ref }}
+  group: build-openwrt-passwall-ssh-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -63,7 +66,7 @@ jobs:
           cp -a /tmp/openwrt-24.10-source/package/libs/openssl sdk/package/libs/openssl
           cp -a /tmp/openwrt-24.10-source/package/libs/zlib sdk/package/libs/zlib
 
-      - name: Build OpenSSL, zlib and patched libssh2
+      - name: Configure packages and build patched libssh2
         shell: bash
         run: |
           set -euo pipefail
@@ -83,8 +86,26 @@ jobs:
           make package/libs/openssl/compile -j"$(nproc)" V=s
           make package/libs/zlib/compile -j"$(nproc)" V=s
 
-          ./scripts/feeds update packages
+          ./scripts/feeds update packages luci
           ./scripts/feeds install libssh2
+          ./scripts/feeds install dnsproxy
+          ./scripts/feeds install luci-compat
+
+          # Register all local package recipes before final SDK configuration.
+          rm -rf package/badvpn package/passwall-ssh package/passwall-ssh-core
+          cp -a "$GITHUB_WORKSPACE/package/badvpn" package/badvpn
+          cp -a "$GITHUB_WORKSPACE/package/passwall-ssh" package/passwall-ssh
+          mkdir -p package/passwall-ssh-core
+          cp "$GITHUB_WORKSPACE/Makefile" package/passwall-ssh-core/Makefile
+          cp "$GITHUB_WORKSPACE"/*.c "$GITHUB_WORKSPACE"/*.h package/passwall-ssh-core/
+
+          {
+            echo "CONFIG_PACKAGE_badvpn-tun2socks=y"
+            echo "CONFIG_PACKAGE_passwall-ssh-core=y"
+            echo "CONFIG_PACKAGE_passwall-ssh=y"
+          } >> .config
+          make defconfig
+
           LIBSSH2_RECIPE="feeds/packages/libs/libssh2/Makefile"
           python3 - "$LIBSSH2_RECIPE" <<'PY'
           from pathlib import Path
@@ -107,22 +128,13 @@ jobs:
           print("Pinned libssh2 1.11.1 source and checksum.")
           PY
 
-          # Register the core package before final SDK configuration. Do not
-          # run defconfig again after the patched libssh2 build.
-          PKG_DIR="$GITHUB_WORKSPACE/sdk/package/passwall-ssh-core"
-          mkdir -p "$PKG_DIR"
-          cp "$GITHUB_WORKSPACE/Makefile" "$PKG_DIR/Makefile"
-          cp "$GITHUB_WORKSPACE"/*.c "$GITHUB_WORKSPACE"/*.h "$PKG_DIR/"
-          echo "CONFIG_PACKAGE_passwall-ssh-core=y" >> .config
-
-          make defconfig
           make package/feeds/packages/libssh2/prepare V=s
           LIBSSH2_SRC="$(find build_dir -maxdepth 3 -type d -name 'libssh2-1.11.1' -print -quit)"
           test -n "$LIBSSH2_SRC"
           "$GITHUB_WORKSPACE/tools/prepare-libssh2.sh" "$LIBSSH2_SRC"
 
-          # Configure only after the final source patches are applied. OpenWrt's
-          # generated build metadata must include the extended libssh2 API.
+          # Do not run defconfig after this point: it can invalidate the
+          # manually patched libssh2 build and rebuild pristine sources.
           make package/feeds/packages/libssh2/configure V=s
           make package/feeds/packages/libssh2/compile -j"$(nproc)" V=s
 
@@ -134,63 +146,88 @@ jobs:
           test -e "$STAGING/usr/lib/libssl.so"
           test -e "$STAGING/usr/lib/libcrypto.so"
 
-          # Fail here with a targeted message if the patched API is not exported.
           nm -D "$STAGING/usr/lib/libssh2.so" | grep -F 'libssh2_session_diag_timing_enable'
           nm -D "$STAGING/usr/lib/libssh2.so" | grep -F 'libssh2_session_diag_timing_snapshot'
           nm -D "$STAGING/usr/lib/libssh2.so" | grep -F 'libssh2_session_set_chacha_workers'
           nm -D "$STAGING/usr/lib/libssh2.so" | grep -F 'libssh2_session_set_chacha_threshold'
           grep -aFq 'chacha20-poly1305@openssh.com' "$STAGING/usr/lib/libssh2.so"
-          echo "PASS: patched libssh2 API and ChaCha20-Poly1305 support are available to the core link."
+          echo "PASS: patched libssh2 API and ChaCha20-Poly1305 support are staged."
 
-      - name: Build passwall-ssh-core IPK
+      - name: Build BadVPN and packages
         shell: bash
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/sdk"
-          # The SDK configuration already includes passwall-ssh-core and
-          # libssh2. Re-running defconfig here would invalidate the patched
-          # libssh2 build and allow OpenWrt to rebuild it from pristine sources.
-          make package/passwall-ssh-core/compile -j"$(nproc)" V=s
 
-          IPK="$(find bin/packages -type f \
+          make package/badvpn/compile -j"$(nproc)" V=s
+          BIN_PATH="$(find build_dir -type f -path '*/usr/bin/badvpn-tun2socks' -print -quit)"
+          if [ -z "$BIN_PATH" ]; then
+            BIN_PATH="$(find build_dir -type f -name badvpn-tun2socks ! -path '*/CMakeFiles/*' -print -quit)"
+          fi
+          test -n "$BIN_PATH"
+          install -D -m0755 "$BIN_PATH" \
+            "$GITHUB_WORKSPACE/sdk/package/passwall-ssh/files/usr/bin/badvpn-tun2socks"
+
+          make package/passwall-ssh-core/compile -j"$(nproc)" V=s
+          make package/passwall-ssh/compile -j"$(nproc)" V=s
+
+          CORE_IPK="$(find bin/packages -type f \
             -name 'passwall-ssh-core_1.0.1-r1_mipsel_24kc.ipk' -print -quit)"
+          APP_IPK="$(find bin/packages -type f \
+            -name 'passwall-ssh_5.3.0-r1_mipsel_24kc.ipk' -print -quit)"
           LIBSSH2_IPK="$(find bin/packages -type f \
             -name 'libssh2-1_1.11.1-r1_mipsel_24kc.ipk' -print -quit)"
-          test -n "$IPK"
+          test -n "$CORE_IPK"
+          test -n "$APP_IPK"
           test -n "$LIBSSH2_IPK"
 
-          CONTROL="$(tar -xOzf "$IPK" ./control.tar.gz | tar -xzO ./control)"
-          printf '%s\n' "$CONTROL" | grep -Fqx 'Package: passwall-ssh-core'
-          printf '%s\n' "$CONTROL" | grep -Fqx 'Version: 1.0.1-r1'
-          printf '%s\n' "$CONTROL" | grep -Fqx 'Architecture: mipsel_24kc'
+          CORE_CONTROL="$(tar -xOzf "$CORE_IPK" ./control.tar.gz | tar -xzO ./control)"
+          APP_CONTROL="$(tar -xOzf "$APP_IPK" ./control.tar.gz | tar -xzO ./control)"
+          printf '%s\n' "$CORE_CONTROL" | grep -Fqx 'Package: passwall-ssh-core'
+          printf '%s\n' "$CORE_CONTROL" | grep -Fqx 'Version: 1.0.1-r1'
+          printf '%s\n' "$APP_CONTROL" | grep -Fqx 'Package: passwall-ssh'
+          printf '%s\n' "$APP_CONTROL" | grep -Fqx 'Version: 5.3.0-r1'
+          printf '%s\n' "$APP_CONTROL" | grep -q 'passwall-ssh-core'
+
+          APP_FILES="$(tar -xOzf "$APP_IPK" ./data.tar.gz | tar -tzf -)"
+          printf '%s\n' "$APP_FILES" | grep -Fq './usr/bin/badvpn-tun2socks'
+          printf '%s\n' "$APP_FILES" | grep -Fq './usr/share/passwall-ssh/passwall-ssh-apply.sh'
+          printf '%s\n' "$APP_FILES" | grep -Fq './usr/share/passwall-ssh/watchdog.sh'
+          if printf '%s\n' "$APP_FILES" | grep -Eq 'passwall-ssh-http\.lua|passwall-ssh-client\.sh|stunnel\.conf'; then
+            echo "Legacy HTTP-Lua/stunnel/SSH client files must not be included."
+            exit 1
+          fi
 
           OUT="$GITHUB_WORKSPACE/output"
           mkdir -p "$OUT"
-          cp "$IPK" "$LIBSSH2_IPK" "$OUT/"
+          cp "$APP_IPK" "$CORE_IPK" "$LIBSSH2_IPK" "$OUT/"
           {
             echo "source_commit=$GITHUB_SHA"
             echo "target=ramips/mt7621"
             echo "architecture=mipsel_24kc"
             echo "openwrt_sdk=24.10.7"
-            echo "libssh2=1.11.1"
+            echo "passwall_ssh_app=5.3.0-r1"
             echo "passwall_ssh_core=1.0.1-r1"
+            echo "libssh2=1.11.1-r1"
+            echo "badvpn_tun2socks=embedded-in-passwall-ssh"
           } > "$OUT/build-manifest.txt"
           (
             cd "$OUT"
             sha256sum \
+              passwall-ssh_5.3.0-r1_mipsel_24kc.ipk \
               passwall-ssh-core_1.0.1-r1_mipsel_24kc.ipk \
               libssh2-1_1.11.1-r1_mipsel_24kc.ipk \
               > ipk.sha256
           )
-          file "$IPK"
-          sha256sum "$IPK"
+          file "$APP_IPK" "$CORE_IPK" "$LIBSSH2_IPK"
 
       - name: Upload IPK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: passwall-ssh-core-mipsel-ipk
+          name: passwall-ssh-complete-mipsel-ipks
           if-no-files-found: error
           path: |
+            output/passwall-ssh_5.3.0-r1_mipsel_24kc.ipk
             output/passwall-ssh-core_1.0.1-r1_mipsel_24kc.ipk
             output/libssh2-1_1.11.1-r1_mipsel_24kc.ipk
             output/ipk.sha256

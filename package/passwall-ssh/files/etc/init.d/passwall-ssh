@@ -1,0 +1,174 @@
+#!/bin/sh /etc/rc.common
+
+START=90
+STOP=10
+
+LOG="/tmp/etc/passwall-ssh.log"
+STATE_FILE="/tmp/etc/passwall-ssh.state"
+ENV_FILE="/usr/share/passwall-ssh/passwall-ssh.env"
+PAYLOAD_FILE="/usr/share/passwall-ssh/passwall-ssh.payload"
+CORE_PID_FILE="/var/run/passwall-ssh-core.pid"
+WATCHDOG_PID_FILE="/var/run/passwall-ssh-watchdog.pid"
+LOCK="/var/run/passwall-ssh.control.lock"
+
+acquire_lock() {
+    local count=0
+    while ! mkdir "$LOCK" 2>/dev/null; do
+        sleep 1
+        count=$((count+1))
+        if [ "$count" -ge 10 ]; then
+            rmdir "$LOCK" 2>/dev/null
+        fi
+    done
+    trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+}
+
+release_lock() {
+    rmdir "$LOCK" 2>/dev/null
+    trap - EXIT
+}
+
+write_log() {
+    mkdir -p /tmp/etc
+    printf '<span color="#3C86AB">[%s] %s</span>\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG"
+}
+
+stop_pid_file() {
+    local file="$1"
+    local pid=""
+    local tries=0
+    [ -f "$file" ] || return 0
+    pid="$(cat "$file" 2>/dev/null)"
+    case "$pid" in
+        ""|*[!0-9]*) ;;
+        *)
+            kill -TERM "$pid" >/dev/null 2>&1 || true
+            while kill -0 "$pid" 2>/dev/null && [ "$tries" -lt 5 ]; do
+                sleep 1
+                tries=$((tries+1))
+            done
+            if kill -0 "$pid" 2>/dev/null; then
+                kill -KILL "$pid" >/dev/null 2>&1 || true
+            fi
+            ;;
+    esac
+    rm -f "$file"
+}
+
+stop_legacy_processes() {
+    # Upgrade cleanup only: never terminate unrelated SSH or stunnel processes.
+    for pid in $(ps w | awk '/[p]asswall-ssh-http[.]lua|[p]asswall-ssh-client[.]sh|[s]tunnel \/usr\/share\/passwall-ssh\/stunnel[.]conf|[s]shpass -e ssh -v -N -D 1080|[n]c 127[.]0[.]0[.]1 8080/ {print $1}'); do
+        kill -TERM "$pid" >/dev/null 2>&1 || true
+    done
+    rm -f /var/run/passwall-http.pid /var/run/passwall-stunnel.pid
+    rm -f /var/run/passwall-ssh-client.pid /var/run/passwall-client.pid
+}
+
+_stop() {
+    echo "STOPPING" > "$STATE_FILE"
+
+    stop_pid_file "$WATCHDOG_PID_FILE"
+
+    if [ -f /tmp/state/passwall-ssh/current_rx ]; then
+        mkdir -p /usr/share/passwall-ssh
+        mv /tmp/state/passwall-ssh/current_rx /usr/share/passwall-ssh/last_rx 2>/dev/null || true
+        mv /tmp/state/passwall-ssh/current_tx /usr/share/passwall-ssh/last_tx 2>/dev/null || true
+        mv /tmp/state/passwall-ssh/current_conn /usr/share/passwall-ssh/last_conn 2>/dev/null || true
+    fi
+
+    sh /usr/share/passwall-ssh/passwall-ssh.sh stop >/dev/null 2>&1 || true
+    stop_pid_file "$CORE_PID_FILE"
+    stop_legacy_processes
+
+    # Recover from a missing or stale PID file for the single core process.
+    for pid in $(pidof passwall-ssh-core 2>/dev/null); do
+        kill -TERM "$pid" >/dev/null 2>&1 || true
+    done
+
+    echo "STOPPED" > "$STATE_FILE"
+}
+
+_start() {
+    ENABLE="$(uci -q get passwall-ssh.main.enabled 2>/dev/null)"
+    if [ "$ENABLE" != "1" ]; then
+        _stop
+        return 0
+    fi
+
+    _stop
+    mkdir -p /tmp/etc
+    echo "STARTING" > "$STATE_FILE"
+    touch "$LOG"
+    rm -f /tmp/etc/passwall-ssh.auth_failed
+    rm -f /tmp/etc/passwall-ssh.kex_failed
+    rm -f /tmp/etc/passwall-ssh.need_restart
+
+    if [ -f /tmp/etc/passwall-ssh.is_retry ]; then
+        rm -f /tmp/etc/passwall-ssh.is_retry
+    else
+        rm -f /tmp/etc/passwall-ssh.retry
+    fi
+
+    if ! sh /usr/share/passwall-ssh/passwall-ssh-apply.sh; then
+        write_log "FAILED: konfigurasi runtime tidak dapat disiapkan."
+        echo "STOPPED" > "$STATE_FILE"
+        return 1
+    fi
+
+    SELECTED="$(uci -q get passwall-ssh.main.selected_profile 2>/dev/null)"
+    PROFILE_NAME="$(uci -q get "passwall-ssh.$SELECTED.alias" 2>/dev/null)"
+    [ -n "$PROFILE_NAME" ] || PROFILE_NAME="$SELECTED"
+    UPS_IP="$(ip route 2>/dev/null | awk '/default/ {print $3; exit}')"
+    UPS_IF="$(ip route 2>/dev/null | awk '/default/ {print $5; exit}')"
+
+    write_log "Using Profile: $PROFILE_NAME"
+    write_log "Upstream Interface: $UPS_IF ($UPS_IP)"
+    write_log "Starting passwall-ssh-core (single SSH session / SOCKS5 127.0.0.1:1080)"
+
+    /usr/bin/passwall-ssh-core -env "$ENV_FILE" -payload-file "$PAYLOAD_FILE" -log "$LOG" \
+        >/dev/null 2>&1 &
+    CORE_PID=$!
+    echo "$CORE_PID" > "$CORE_PID_FILE"
+    sleep 1
+
+    if ! kill -0 "$CORE_PID" 2>/dev/null; then
+        rm -f "$CORE_PID_FILE"
+        write_log "FAILED: passwall-ssh-core berhenti saat startup."
+        echo "STOPPED" > "$STATE_FILE"
+        return 1
+    fi
+
+    /usr/share/passwall-ssh/watchdog.sh &
+    echo $! > "$WATCHDOG_PID_FILE"
+}
+
+start() {
+    acquire_lock
+    _start
+    release_lock
+}
+
+stop() {
+    acquire_lock
+    _stop
+    release_lock
+}
+
+restart() {
+    acquire_lock
+    _start
+    release_lock
+}
+
+reload() {
+    restart
+}
+
+boot() {
+    ENABLE="$(uci -q get passwall-ssh.main.enabled 2>/dev/null)"
+    if [ "$ENABLE" = "1" ]; then
+        start
+    else
+        echo "STOPPED" > "$STATE_FILE"
+    fi
+}
