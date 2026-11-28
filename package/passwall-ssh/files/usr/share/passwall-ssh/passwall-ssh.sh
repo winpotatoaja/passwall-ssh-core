@@ -62,6 +62,17 @@ port_listening() {
         grep -qE '[:.]5335([[:space:]]|$)'
 }
 
+pid_is_running() {
+    local PID="$1"
+    local PID_STATE
+    case "$PID" in
+        ""|*[!0-9]*) return 1 ;;
+    esac
+    [ -r "/proc/$PID/stat" ] || return 1
+    PID_STATE="$(awk '{print $3}' "/proc/$PID/stat" 2>/dev/null)"
+    [ -n "$PID_STATE" ] && [ "$PID_STATE" != "Z" ] && [ "$PID_STATE" != "X" ]
+}
+
 resolve_server() {
 
     if [ -z "$DIAL_HOST" ]; then
@@ -122,7 +133,7 @@ start_tun2socks() {
 
     sleep 1
     PID=$(cat "$TUN2SOCKS_PID" 2>/dev/null)
-    if [ -z "$PID" ] || ! kill -0 "$PID" 2>/dev/null; then
+    if [ -z "$PID" ] || ! pid_is_running "$PID"; then
         fatal "badvpn-tun2socks crashed or failed to start!"
         return 1
     fi
@@ -235,7 +246,7 @@ start_dnsproxy() {
     while [ "$DNS_WAIT" -lt 5 ]; do
         DNS_PID=$(cat "$DNSPROXY_PID" 2>/dev/null)
         if [ -n "$DNS_PID" ] &&
-           kill -0 "$DNS_PID" 2>/dev/null &&
+           pid_is_running "$DNS_PID" &&
            port_listening; then
             DNS_READY=1
             break
