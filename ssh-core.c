@@ -6714,7 +6714,7 @@ static int resolve_worker_count(int argc, char **argv, int *out_count) {
         } else if (strcmp(argv[i], "-workers") == 0) {
             if (i + 1 >= argc ||
                 parse_int_range(argv[++i], 1, MAX_WORKERS, &requested_workers) < 0) {
-                fprintf(stderr, "-workers must be between 1 and %d\n", MAX_WORKERS);
+                log_red("-workers must be between 1 and %d", MAX_WORKERS);
                 return -1;
             }
             manual_workers = 1;
