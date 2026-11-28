@@ -1,4 +1,5 @@
 # Production build workflow; supports native OpenWrt 24 IPK and OpenWrt 25 APK. Build r10 with optional SSH host key pinning.
+# Branch-triggered verification for the watchdog core-classification experiment.
 name: Build OpenWrt Passwall-SSH Single Package (IPK/APK)
 
 on:
