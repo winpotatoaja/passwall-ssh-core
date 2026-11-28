@@ -5993,11 +5993,6 @@ static int core_worker_run(int argc, char **argv) {
     log_ssh_userauth_banner(session);
 
     int auth_ok = 0;
-    if (!authlist) {
-        log_yellow("[AUTH-DIAG] userauth_list returned no method list; session_errno=%d",
-                   libssh2_session_last_errno(session));
-    }
-
     if (!authlist || auth_method_offered(authlist, "password")) {
         long long deadline = now_ms() + HANDSHAKE_TIMEOUT_MS;
         int auth_rc;
@@ -6008,14 +6003,8 @@ static int core_worker_run(int argc, char **argv) {
                 goto fail_cleanup;
             }
         }
-        if (auth_rc == 0) {
+        if (auth_rc == 0)
             auth_ok = 1;
-        } else {
-            log_yellow("[AUTH-DIAG] password method rejected: rc=%d session_errno=%d",
-                       auth_rc, libssh2_session_last_errno(session));
-        }
-    } else {
-        log_yellow("[AUTH-DIAG] server did not advertise password authentication");
     }
 
     if (!auth_ok && (!authlist || auth_method_offered(authlist, "keyboard-interactive"))) {
@@ -6029,25 +6018,14 @@ static int core_worker_run(int argc, char **argv) {
                 goto fail_cleanup;
             }
         }
-        if (auth_rc == 0) {
+        if (auth_rc == 0)
             auth_ok = 1;
-        } else {
-            log_yellow("[AUTH-DIAG] keyboard-interactive method rejected: rc=%d session_errno=%d",
-                       auth_rc, libssh2_session_last_errno(session));
-        }
-    } else if (!auth_ok && authlist) {
-        log_yellow("[AUTH-DIAG] server did not advertise keyboard-interactive authentication");
     }
 
     if (!auth_ok) {
-        char *emsg = NULL;
-        int auth_error_code = libssh2_session_last_errno(session);
-        libssh2_session_last_error(session, &emsg, NULL, 0);
-        log_red("Authentication Failed: %s (code=%d methods=%s username_len=%zu password_len=%zu)",
-                emsg ? emsg : "Permission denied", auth_error_code,
-                authlist ? authlist : "unknown",
-                strlen(cfg.username), strlen(cfg.password));
-        write_marker(AUTH_FAILED_FILE, emsg ? emsg : "Permission denied");
+        log_red("Authentication Failed: Authentication failed (username/password) ");
+        log_raw("check again your username or password.");
+        write_marker(AUTH_FAILED_FILE, "Authentication failed (username/password)");
         goto fail_cleanup;
     }
 
@@ -6633,7 +6611,6 @@ fail_cleanup:
     if (epfd >= 0) close(epfd);
     if (listen_fd >= 0) close(listen_fd);
     if (session) {
-        log_yellow("Startup failed; skipping further libssh2 I/O before process teardown");
         g_skip_libssh2_cleanup = 1;
     }
     if (uctx.tls) {

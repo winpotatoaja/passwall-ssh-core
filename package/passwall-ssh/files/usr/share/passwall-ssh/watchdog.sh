@@ -121,11 +121,8 @@ wait_port() {
     
     while ! netstat -tln 2>/dev/null | grep -q ":$PORT "; do
 
-        CORE_PID="$(cat "$CORE_PID_FILE" 2>/dev/null)"
-        if [ -z "$CORE_PID" ] || ! kill -0 "$CORE_PID" 2>/dev/null; then
-            trigger_restart "passwall-ssh-core stopped before SOCKS5 became ready."
-        fi
-
+        # Match the upstream Passwall-SSH order: authentication failure is
+        # terminal and must be handled before checking whether core has exited.
         if [ -f /tmp/etc/passwall-ssh.need_restart ]; then
             rm -f /tmp/etc/passwall-ssh.need_restart
             trigger_restart "Restarting Service..."
@@ -144,6 +141,12 @@ wait_port() {
             [ -n "$SRV_LOG" ]
             rm -f /tmp/etc/passwall-ssh.kex_failed
             trigger_restart "Connection closed by server (KEX Failed) during initialization!"
+        fi
+
+        # Only non-authentication early exits are handled as reconnects.
+        CORE_PID="$(cat "$CORE_PID_FILE" 2>/dev/null)"
+        if [ -z "$CORE_PID" ] || ! kill -0 "$CORE_PID" 2>/dev/null; then
+            trigger_restart "passwall-ssh-core stopped before SOCKS5 became ready."
         fi
         
         sleep 1
@@ -180,12 +183,9 @@ rm -f /tmp/etc/passwall-ssh.need_restart
 "$CORE_BIN" -env "$ENV_FILE" -payload-file "$PAYLOAD_FILE" -log "$LOG" >/dev/null 2>&1 &
 CORE_PID=$!
 echo "$CORE_PID" > "$CORE_PID_FILE"
+# Let wait_port process startup markers before checking the core PID. In
+# particular, auth_failed must stop the service rather than enter the retry loop.
 sleep 1
-if ! kill -0 "$CORE_PID" 2>/dev/null; then
-    rm -f "$CORE_PID_FILE"
-    trigger_restart "passwall-ssh-core exited during startup."
-fi
-
 wait_port 1080 60
 
 CORE_PID="$(cat "$CORE_PID_FILE" 2>/dev/null)"
