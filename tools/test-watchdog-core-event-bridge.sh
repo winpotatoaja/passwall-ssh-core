@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CORE="$ROOT/ssh-core.c"
+WATCHDOG="$ROOT/package/passwall-ssh/files/usr/share/passwall-ssh/watchdog.sh"
+ROUTES="$ROOT/package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh.sh"
+INIT="$ROOT/package/passwall-ssh/files/etc/init.d/passwall-ssh"
+OLD_CLIENT="$ROOT/package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-client.sh"
+
+grep -Fq 'classify_watchdog_log_event(msg);' "$CORE"
+grep -Fq 'retryable=1' "$CORE"
+grep -Fq ' candidates for ' "$CORE"
+grep -Fq 'write_marker(AUTH_FAILED_FILE, message)' "$CORE"
+grep -Fq 'write_marker(KEX_FAILED_FILE, message)' "$CORE"
+grep -Fq 'write_marker(NEED_RESTART_FILE, message)' "$CORE"
+
+test ! -e "$OLD_CLIENT"
+! grep -Fq 'LOG_MONITOR' "$WATCHDOG"
+! grep -Fq 'passwall-ssh-client.sh' "$WATCHDOG"
+! grep -Fq 'restart_keep_hostkey' "$WATCHDOG"
+grep -Fq '/etc/init.d/passwall-ssh restart &' "$WATCHDOG"
+grep -Fq 'handle_startup_events' "$WATCHDOG"
+
+! grep -Fq 'Starting rollback...' "$ROUTES"
+! grep -Fq 'stop' "$ROUTES" # the route start failure handler must not initiate its own rollback
+! grep -Fq 'exit 1' "$ROUTES"
+grep -Fq 'need_restart' "$ROUTES"
+grep -Fq 'pid_is_running' "$ROUTES"
+
+! grep -Fq 'LOG_MONITOR_PID_FILE' "$INIT"
+! grep -Fq 'restart_keep_hostkey' "$INIT"
+grep -Fq '_start 1' "$INIT"
+grep -Fq '/tmp/etc/passwall-ssh.is_retry' "$INIT"
+
+echo "PASS: SSH error classification is owned by core; watchdog owns recovery"
