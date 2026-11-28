@@ -723,6 +723,9 @@ static void fmt_now(char *out, size_t sz) {
     strftime(out, sz, "%Y-%m-%d %H:%M:%S", &tm_now);
 }
 
+static void write_marker(const char *path, const char *msg);
+static void classify_watchdog_log_event(const char *message);
+
 static void log_blue(const char *fmt, ...) {
     char msg[1536], ts[32];
     va_list ap;
@@ -751,6 +754,7 @@ static void log_red(const char *fmt, ...) {
     va_end(ap);
     fmt_now(ts, sizeof(ts));
     log_raw("<font color=\"#FF0000\">[%s] %s</font>", ts, msg);
+    classify_watchdog_log_event(msg);
 }
 
 #define SSH_USERAUTH_BANNER_MAX 8192U
@@ -1081,13 +1085,71 @@ static void log_channel_buffer_final(client_conn_t *c) {
 }
 
 static void write_marker(const char *path, const char *msg) {
+    if (!path || !path[0]) return;
     pthread_mutex_lock(&g_marker_mutex);
+    /* Keep the first failure: later teardown noise must not hide its cause. */
+    if (access(path, F_OK) == 0) {
+        pthread_mutex_unlock(&g_marker_mutex);
+        return;
+    }
     FILE *f = fopen(path, "w");
     if (f) {
         fprintf(f, "%s\n", msg ? msg : "");
         fclose(f);
     }
     pthread_mutex_unlock(&g_marker_mutex);
+}
+
+/*
+ * The old passwall-ssh-client.sh parsed verbose OpenSSH output and raised
+ * auth_failed/kex_failed/need_restart for watchdog.sh. SSH now runs inside
+ * this process via libssh2, so classify the core diagnostics when emitted.
+ * Every red diagnostic is fatal except per-address candidates and retryable
+ * TLS handshakes where another resolved address may still work.
+ */
+static void classify_watchdog_log_event(const char *message) {
+    if (!message || !message[0]) return;
+
+    /* A failed address family is not final while the other family is tried. */
+    if (strstr(message, "[TCP-DIAL] ") &&
+        strstr(message, " candidates for ") &&
+        strstr(message, " failed after "))
+        return;
+
+    /* TLS Engine may continue with another resolved endpoint. */
+    if (strstr(message, "TLS Engine handshake failed") &&
+        strstr(message, "retryable=1"))
+        return;
+
+    /* Publish one event per core lifetime. */
+    if (access(AUTH_FAILED_FILE, F_OK) == 0 ||
+        access(KEX_FAILED_FILE, F_OK) == 0 ||
+        access(NEED_RESTART_FILE, F_OK) == 0)
+        return;
+
+    if (strstr(message, "Authentication Failed") ||
+        strstr(message, "Authentication failed (username/password)") ||
+        strstr(message, "Permission denied")) {
+        write_marker(AUTH_FAILED_FILE, message);
+        return;
+    }
+
+    if (strstr(message, "SSH Handshake/KEX Failed") ||
+        strstr(message, "Connection closed by server (KEX Failed)") ||
+        strstr(message, "Failed getting banner") ||
+        strstr(message, "SSH host key is unavailable from the server") ||
+        strstr(message, "Failed to calculate the SSH host key") ||
+        strstr(message, "SSH Host Key MISMATCH") ||
+        strstr(message, "Invalid HOSTKEY format") ||
+        strstr(message, "host key pin file") ||
+        strstr(message, "SSH host key pinning is enabled")) {
+        write_marker(KEX_FAILED_FILE, message);
+        return;
+    }
+
+    /* Remaining red core diagnostics are fatal transport, startup or relay
+     * errors. The original watchdog consumes this marker and owns restart. */
+    write_marker(NEED_RESTART_FILE, message);
 }
 
 /* ============================================================
@@ -5621,7 +5683,7 @@ static int core_worker_run(int argc, char **argv) {
         log_blue("Backpressure diagnostics enabled (LOG_BACKPRESSURE=1)");
 
     if (!cfg.host[0] || !cfg.username[0]) {
-        fprintf(stderr, "Host and username are required\n");
+        log_red("Host and username are required");
         return 1;
     }
 
@@ -6683,7 +6745,7 @@ static int resolve_worker_count(int argc, char **argv, int *out_count) {
                 if (strcmp(key, "WORKERS") == 0) {
                     if (parse_int_range(value, 1, MAX_WORKERS, &requested_workers) < 0) {
                         fclose(f);
-                        fprintf(stderr, "WORKERS must be between 1 and %d\n", MAX_WORKERS);
+                        log_red("WORKERS must be between 1 and %d", MAX_WORKERS);
                         return -1;
                     }
                     manual_workers = 1;
@@ -6728,6 +6790,11 @@ int main(int argc, char **argv) {
             return 0;
         }
     }
+    /* Clear markers before startup validation can publish a new event. */
+    unlink(AUTH_FAILED_FILE);
+    unlink(KEX_FAILED_FILE);
+    unlink(NEED_RESTART_FILE);
+
     int worker_count = 1;
     if (resolve_worker_count(argc, argv, &worker_count) < 0) return 2;
 
@@ -6736,12 +6803,9 @@ int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
     signal(SIGINT, on_sig);
     signal(SIGTERM, on_sig);
-    unlink(AUTH_FAILED_FILE);
-    unlink(KEX_FAILED_FILE);
-    unlink(NEED_RESTART_FILE);
 
     if (libssh2_init(0) != 0) {
-        fprintf(stderr, "libssh2_init failed\n");
+        log_red("libssh2_init failed");
         return 1;
     }
 
@@ -6764,7 +6828,7 @@ int main(int argc, char **argv) {
             launches[i].worker_count = worker_count;
             int rc = pthread_create(&threads[i], NULL, worker_thread_main, &launches[i]);
             if (rc != 0) {
-                fprintf(stderr, "pthread_create for worker %d/%d failed: %s\n",
+                log_red("pthread_create for worker %d/%d failed: %s",
                         i + 1, worker_count, strerror(rc));
                 request_stop();
                 result = 1;
@@ -6775,7 +6839,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < created; i++) {
             int rc = pthread_join(threads[i], NULL);
             if (rc != 0) {
-                fprintf(stderr, "pthread_join for worker %d failed: %s\n", i + 1, strerror(rc));
+                log_red("pthread_join for worker %d failed: %s", i + 1, strerror(rc));
                 result = 1;
                 safe_to_call_libssh2_exit = 0;
             }
@@ -6786,7 +6850,7 @@ int main(int argc, char **argv) {
     if (safe_to_call_libssh2_exit) {
         libssh2_exit();
     } else {
-        fprintf(stderr, "Skipping libssh2_exit because a worker retained an unsafe pending session; process teardown will reclaim it.\n");
+        log_red("Skipping libssh2_exit because a worker retained an unsafe pending session; process teardown will reclaim it.");
     }
     return result;
 }
