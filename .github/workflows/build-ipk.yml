@@ -3,8 +3,8 @@
 name: Build OpenWrt Passwall-SSH Single Package (IPK/APK)
 
 on:
-  workflow_dispatch:
-  push:
+  #workflow_dispatch:
+  #push:
     branches:
       - main
       - fix/watchdog-ssh-log-driven-recovery
