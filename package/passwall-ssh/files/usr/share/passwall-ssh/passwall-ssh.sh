@@ -42,6 +42,7 @@ NFT_TABLE="tunfw"
 ROUTE_TABLE="100"
 TUN2SOCKS_PID="/var/run/passwall-ssh-tun2socks.pid"
 DNSPROXY_PID="/var/run/pw_dnsproxy.pid"
+ROUTE_START_PID="/var/run/passwall-ssh-route-start.pid"
 
 log() {
     echo "<span color=\"#3C86AB\">[$(date '+%Y-%m-%d %H:%M:%S')] $*</span>" >> "$LOG"
@@ -362,6 +363,9 @@ stop() {
 
 case "$1" in
 start)
+    echo "$" > "$ROUTE_START_PID"
+    trap 'rm -f "$ROUTE_START_PID"' 0
+    trap 'exit 143' TERM INT HUP
     start
 ;;
 stop)
