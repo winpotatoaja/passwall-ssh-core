@@ -162,6 +162,11 @@ wait_port() {
             trigger_restart "Restarting Service..."
         fi
 
+        LOG_MONITOR_PID="$(cat "$LOG_MONITOR_PID_FILE" 2>/dev/null)"
+        if [ -z "$LOG_MONITOR_PID" ] || ! kill -0 "$LOG_MONITOR_PID" 2>/dev/null; then
+            trigger_restart "SSH diagnostic log parser stopped before SOCKS5 became ready."
+        fi
+
         # Only non-authentication early exits are handled as reconnects.
         CORE_PID="$(cat "$CORE_PID_FILE" 2>/dev/null)"
         if [ -z "$CORE_PID" ] || ! kill -0 "$CORE_PID" 2>/dev/null; then
@@ -249,6 +254,10 @@ while [ "$_TUN_WAIT" -lt 30 ]; do
     if [ -f "$NEED_RESTART_FILE" ]; then
         rm -f "$NEED_RESTART_FILE"
         trigger_restart "TUN routing setup failed."
+    fi
+    LOG_MONITOR_PID="$(cat "$LOG_MONITOR_PID_FILE" 2>/dev/null)"
+    if [ -z "$LOG_MONITOR_PID" ] || ! kill -0 "$LOG_MONITOR_PID" 2>/dev/null; then
+        trigger_restart "SSH diagnostic log parser stopped during TUN setup."
     fi
     sleep 1
     _TUN_WAIT=$((_TUN_WAIT + 1))
