@@ -49,16 +49,24 @@ log() {
 
 fatal() {
     log "FATAL: $1"
-    log "Starting rollback..."
-    stop
-    touch /tmp/etc/passwall-ssh.need_restart
-    exit 1
+    # The watchdog is the single owner of the stop/start transition.
+    if [ ! -f /tmp/etc/passwall-ssh.need_restart ]; then
+        printf '%s\n' "$1" > /tmp/etc/passwall-ssh.need_restart
+    fi
+    log "Failure handed to watchdog for recovery."
+    return 1
+}
+
+port_listening() {
+    { netstat -ln 2>/dev/null; ss -ln 2>/dev/null; } |
+        grep -qE '[:.]5335([[:space:]]|$)'
 }
 
 resolve_server() {
 
     if [ -z "$DIAL_HOST" ]; then
         fatal "SSH host / HTTP proxy is unavailable."
+        return 1
     fi
 
     if echo "$DIAL_HOST" | grep -qE '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'; then
@@ -78,6 +86,7 @@ resolve_server() {
 
     if [ -z "$ALL_BYPASS_IPS" ]; then
         fatal "No bypass IPs were detected for endpoint $DIAL_HOST."
+        return 1
     fi
 
     TMP_HOSTS=$(mktemp)
@@ -94,28 +103,34 @@ resolve_server() {
 
 create_tun() {
     ip link show "$TUN_DEV" >/dev/null 2>&1 && ip link del "$TUN_DEV"
-    ip tuntap add mode tun dev "$TUN_DEV" || fatal "Failed to create TUN interface $TUN_DEV"
-    ip addr add "$TUN_IP" dev "$TUN_DEV" || fatal "Failed to assign an IP address to $TUN_DEV"
-    ip link set "$TUN_DEV" up || fatal "Failed to bring interface $TUN_DEV up"
+    ip tuntap add mode tun dev "$TUN_DEV" || { fatal "Failed to create TUN interface $TUN_DEV"; return 1; }
+    ip addr add "$TUN_IP" dev "$TUN_DEV" || { fatal "Failed to assign an IP address to $TUN_DEV"; return 1; }
+    ip link set "$TUN_DEV" up || { fatal "Failed to bring interface $TUN_DEV up"; return 1; }
 }
 
 start_tun2socks() {
+    rm -f "$TUN2SOCKS_PID"
     /usr/bin/badvpn-tun2socks \
         --tundev "$TUN_DEV" \
         --netif-ipaddr 172.25.0.2 \
         --netif-netmask 255.255.255.252 \
         --socks-server-addr 127.0.0.1:1080 \
         --udpgw-remote-server-addr 127.0.0.1:$UDPGW_PORT \
-        >/dev/null 2>&1 &
+        >>"$LOG" 2>&1 &
 
     echo $! > "$TUN2SOCKS_PID"
-    
+
     sleep 1
     PID=$(cat "$TUN2SOCKS_PID" 2>/dev/null)
     if [ -z "$PID" ] || ! kill -0 "$PID" 2>/dev/null; then
         fatal "badvpn-tun2socks crashed or failed to start!"
+        return 1
     fi
     sleep 2
+    if ! kill -0 "$PID" 2>/dev/null; then
+        fatal "badvpn-tun2socks exited during startup!"
+        return 1
+    fi
 }
 
 setup_nft() {
@@ -152,7 +167,7 @@ setup_nft() {
     add rule inet $NFT_TABLE output ip daddr 255.255.255.255 accept
     add rule inet $NFT_TABLE output meta l4proto { tcp, udp } meta mark set 1"
 
-    echo "$RULES" | nft -f - || fatal "Failed to apply nftables rules"
+    echo "$RULES" | nft -f - || { fatal "Failed to apply nftables rules"; return 1; }
 
     nft add chain inet fw4 passwall_fwd 2>/dev/null
     nft flush chain inet fw4 passwall_fwd 2>/dev/null
@@ -173,6 +188,7 @@ setup_nft() {
 setup_route() {
     if ! ip link show "$TUN_DEV" 2>/dev/null | grep -q "UP"; then
         fatal "Interface $TUN_DEV is not UP before installing routes!"
+        return 1
     fi
 
     ip rule add fwmark 1 table "$ROUTE_TABLE" 2>/dev/null
@@ -209,12 +225,31 @@ start_dnsproxy() {
         DNS_OPTS="$DNS_OPTS --bootstrap=8.8.8.8 --bootstrap=1.1.1.1"
     fi
 
-    dnsproxy $DNS_OPTS >/dev/null 2>&1 &
+    rm -f "$DNSPROXY_PID"
+    dnsproxy $DNS_OPTS >>"$LOG" 2>&1 &
     echo $! > "$DNSPROXY_PID"
-    sleep 2
-    
-    if ! (netstat -ln 2>/dev/null || ss -ln 2>/dev/null) | grep -q ":5335"; then
+
+    local DNS_READY=0
+    local DNS_WAIT=0
+    local DNS_PID
+    while [ "$DNS_WAIT" -lt 5 ]; do
+        DNS_PID=$(cat "$DNSPROXY_PID" 2>/dev/null)
+        if [ -n "$DNS_PID" ] &&
+           kill -0 "$DNS_PID" 2>/dev/null &&
+           port_listening; then
+            DNS_READY=1
+            break
+        fi
+        if [ -n "$DNS_PID" ] && ! kill -0 "$DNS_PID" 2>/dev/null; then
+            break
+        fi
+        sleep 1
+        DNS_WAIT=$((DNS_WAIT + 1))
+    done
+
+    if [ "$DNS_READY" != "1" ]; then
         fatal "DNSProxy failed to listen on port 5335!"
+        return 1
     fi
     
     uci del_list dhcp.@dnsmasq[0].server='127.0.0.1#5335' 2>/dev/null
@@ -241,14 +276,15 @@ start() {
     WAN_GW=$(ip route 2>/dev/null | awk '/default/ {print $3; exit}')
     WAN_IF=$(ip route 2>/dev/null | awk '/default/ {print $5; exit}')
     
-    resolve_server
-    create_tun
+    resolve_server || return 1
+    create_tun || return 1
     log "Preparing VPN routes"
-    start_tun2socks
-    setup_nft
-    setup_route
-    start_dnsproxy
+    start_tun2socks || return 1
+    setup_nft || return 1
+    setup_route || return 1
+    start_dnsproxy || return 1
     echo "<font color=\"#00FF00\">[$(date '+%Y-%m-%d %H:%M:%S')] Service Started</font>" >> "$LOG"
+    echo "CONNECTED" > /tmp/etc/passwall-ssh.state
 }
 
 stop() {
