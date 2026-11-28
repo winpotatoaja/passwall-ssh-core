@@ -1147,9 +1147,34 @@ static void classify_watchdog_log_event(const char *message) {
         return;
     }
 
-    /* Remaining red core diagnostics are fatal transport, startup or relay
-     * errors. The original watchdog consumes this marker and owns restart. */
-    write_marker(NEED_RESTART_FILE, message);
+    /*
+     * Match only connection/session failures that formerly appeared as
+     * OpenSSH transport diagnostics. Do not treat every red core log as a
+     * session failure: some errors are isolated to one local SOCKS client or
+     * an individual I/O task. Other fatal core paths publish markers at their
+     * decision point or are handled by the watchdog's core-PID supervision.
+     */
+    if (strstr(message, "Upstream TCP connection failed") ||
+        strstr(message, "[TCP-DIAL] failed to connect ") ||
+        strstr(message, "[TLS-DIAG] no alternate upstream address available") ||
+        strstr(message, "TLS Engine receive error while reading HTTP response") ||
+        strstr(message, "Connection reset by peer") ||
+        strstr(message, "Connection closed by server") ||
+        strstr(message, "Broken pipe") ||
+        strstr(message, "Connection timed out") ||
+        strstr(message, "Connection refused") ||
+        strstr(message, "ssh_exchange_identification:") ||
+        strstr(message, "kex_exchange_identification:") ||
+        strstr(message, "client_loop:") ||
+        strstr(message, "packet_write_wait:") ||
+        strstr(message, "Failed getting banner") ||
+        strstr(message, "Received disconnect") ||
+        strstr(message, "Disconnected from") ||
+        strstr(message, "SSH session disconnected") ||
+        strstr(message, "SSH keepalive failed")) {
+        write_marker(NEED_RESTART_FILE, message);
+        return;
+    }
 }
 
 /* ============================================================
