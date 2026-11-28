@@ -97,11 +97,18 @@ classify_line() {
         *"SSH channel open stalled"*|\
         *"Pending SSH channel cleanup exceeded"*|\
         *"fatal completion/lifetime invariant"*|\
+        *"[IO worker]"*|\
         *"Local socket I/O worker pool failed"*|\
         *"Unable to create local socket I/O worker pool"*|\
         *"Unable to create I/O completion tracker"*|\
         *"Unable to obtain I/O worker"*|\
         *"Unable to register I/O worker"*|\
+        *"fatal C2S submit invariant"*|\
+        *"completion identity invariant failed"*|\
+        *"accepted task has no retained client"*|\
+        *"lifetime release invariant failed"*|\
+        *"completion task has no matching direction"*|\
+        *"C2S ring slice identity mismatch"*|\
         *"C2S pending write buffer identity changed"*|\
         *"C2S ring commit rejected"*|\
         *"S2C pending read"*|\
@@ -118,6 +125,12 @@ classify_line() {
         *"Invalid SOCKS5 address"*|\
         *"Non-loopback SOCKS5 binding is disabled"*|\
         *"Failed to build payload"*|\
+        *"Host and username are required"*|\
+        *"libssh2_init failed"*|\
+        *"must be between"*|\
+        *"pthread_create for worker"*|\
+        *"pthread_join for worker"*|\
+        *"Skipping libssh2_exit"*|\
         *"Failed to open environment file"*|\
         *"USERNAME exceeds"*|\
         *"PASSWORD exceeds"*|\
