@@ -1,3 +1,4 @@
+# Production build workflow; supports native OpenWrt 24 IPK and OpenWrt 25 APK.
 name: Build OpenWrt Passwall-SSH Single Package (IPK/APK)
 
 on:
