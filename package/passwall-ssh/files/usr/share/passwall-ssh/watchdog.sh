@@ -11,17 +11,12 @@ STATE_FILE="/tmp/etc/passwall-ssh.state"
 AUTH_FAILED_FILE="/tmp/etc/passwall-ssh.auth_failed"
 KEX_FAILED_FILE="/tmp/etc/passwall-ssh.kex_failed"
 NEED_RESTART_FILE="/tmp/etc/passwall-ssh.need_restart"
-LOG_MONITOR_BIN="/usr/share/passwall-ssh/passwall-ssh-client.sh"
-LOG_MONITOR_PID_FILE="/var/run/passwall-ssh-client.pid"
 
 write_state() {
     printf '%s\n' "$1" > "$STATE_FILE.tmp"
     mv "$STATE_FILE.tmp" "$STATE_FILE"
 }
 
-# ==========================================
-# INTERNAL WATCHDOG FUNCTIONS
-# ==========================================
 get_upstream_if() {
     ip route | awk '/default/ {print $5; exit}'
 }
@@ -30,49 +25,44 @@ get_gateway_ip() {
     ip route | awk '/default/ {print $3; exit}'
 }
 
+pid_is_running() {
+    PID="$1"
+    case "$PID" in
+        ""|*[!0-9]*) return 1 ;;
+    esac
+    [ -r "/proc/$PID/stat" ] || return 1
+    PID_STATE="$(awk '{print $3}' "/proc/$PID/stat" 2>/dev/null)"
+    [ -n "$PID_STATE" ] && [ "$PID_STATE" != "Z" ] && [ "$PID_STATE" != "X" ]
+}
+
 log() {
     echo "<span color=\"#3C86AB\">[$(date '+%Y-%m-%d %H:%M:%S')] $*</span>" >> "$LOG"
 }
 
-handle_auth_failure() {
-    [ -f "$AUTH_FAILED_FILE" ] || return 0
-
-    echo "<font color=\"#FF0000\">[$(date '+%Y-%m-%d %H:%M:%S')] FAILED: Check Username/Password</font>" >> "$LOG"
-    rm -f "$AUTH_FAILED_FILE"
-    trigger_stop
-}
-
 trigger_stop() {
+    log "Service stopped by Watchdog."
     rm -f "$RETRY_FILE"
-    # Delegate all shutdown work and user-facing stop logs to the normal
-    # init service stop handler.
-    (
-        /etc/init.d/passwall-ssh stop
-        STOP_RC=$?
-        if [ "$STOP_RC" -ne 0 ]; then
-            log "Watchdog stop command failed (exit $STOP_RC)."
-        fi
-    ) </dev/null >/dev/null 2>&1 &
+    /etc/init.d/passwall-ssh stop &
     exit 0
 }
 
 wait_for_upstream() {
-    local UPSTREAM_IF=$(get_upstream_if)
-    local GW_IP=$(get_gateway_ip)
-    
+    local UPSTREAM_IF
+    local GW_IP
+    UPSTREAM_IF="$(get_upstream_if)"
+    GW_IP="$(get_gateway_ip)"
+
     if [ -z "$UPSTREAM_IF" ] || [ -z "$GW_IP" ]; then
         log "Waiting for Upstream interface & Gateway to be ready..."
         local i=0
         while true; do
-            UPSTREAM_IF=$(get_upstream_if)
-            GW_IP=$(get_gateway_ip)
-            
+            UPSTREAM_IF="$(get_upstream_if)"
+            GW_IP="$(get_gateway_ip)"
             if [ -n "$UPSTREAM_IF" ] && [ -n "$GW_IP" ]; then
                 log "Upstream recovered on interface ($UPSTREAM_IF) with Gateway ($GW_IP)."
                 sleep 2
                 return 0
             fi
-            
             sleep 2
             i=$((i + 2))
             if [ "$i" -ge 30 ]; then
@@ -86,15 +76,16 @@ wait_for_upstream() {
 
 trigger_restart() {
     local REASON="$1"
-    local ENABLE=$(uci -q get passwall-ssh.main.enabled 2>/dev/null)
+    local ENABLE
+    ENABLE="$(uci -q get passwall-ssh.main.enabled 2>/dev/null)"
 
     if [ "$ENABLE" = "1" ]; then
         local RETRY_COUNT=0
-        [ -f "$RETRY_FILE" ] && RETRY_COUNT=$(cat "$RETRY_FILE")
+        [ -f "$RETRY_FILE" ] && RETRY_COUNT="$(cat "$RETRY_FILE")"
         case "$RETRY_COUNT" in
             ""|*[!0-9]*) RETRY_COUNT=0 ;;
         esac
-        
+
         if [ "$RETRY_COUNT" -ge 30 ]; then
             log "$REASON"
             echo "<font color=\"#FF0000\">[$(date '+%Y-%m-%d %H:%M:%S')] WARNING: Service has been forcefully stopped to prevent excessive CPU and RAM usage.</font>" >> "$LOG"
@@ -102,22 +93,18 @@ trigger_restart() {
             rm -f "$RETRY_FILE"
             trigger_stop
         fi
-        
+
         RETRY_COUNT=$((RETRY_COUNT + 1))
         echo "$RETRY_COUNT" > "$RETRY_FILE"
-        
         log "$REASON"
         log "Preparing Restart (Attempt $RETRY_COUNT/30)"
-
         write_state "STARTING"
         touch /tmp/etc/passwall-ssh.is_retry
-        (
-            /etc/init.d/passwall-ssh restart_keep_hostkey
-            RESTART_RC=$?
-            if [ "$RESTART_RC" -ne 0 ]; then
-                log "Watchdog restart command failed (exit $RESTART_RC)."
-            fi
-        ) </dev/null >/dev/null 2>&1 &
+
+        # Preserve the original watchdog contract: rc.common's standard
+        # restart action owns the complete stop/start transition.
+        # init preserves the TOFU pin only for an automatic is_retry restart.
+        /etc/init.d/passwall-ssh restart &
     else
         log "$REASON"
         log "Service Disabled | Stopping Service"
@@ -129,11 +116,12 @@ trigger_restart() {
 }
 
 check_ipv6() {
-    local UPSTREAM_IF=$(get_upstream_if)
+    local UPSTREAM_IF
+    UPSTREAM_IF="$(get_upstream_if)"
     [ -z "$UPSTREAM_IF" ] && return
 
-    HAS_IPV6_IP=$(ip -6 addr show dev "$UPSTREAM_IF" scope global 2>/dev/null | grep -oE 'inet6 [23][0-9a-f:]+')
-    HAS_IPV6_ROUTE=$(ip -6 route show default dev "$UPSTREAM_IF" 2>/dev/null)
+    HAS_IPV6_IP="$(ip -6 addr show dev "$UPSTREAM_IF" scope global 2>/dev/null | grep -oE 'inet6 [23][0-9a-f:]+')"
+    HAS_IPV6_ROUTE="$(ip -6 route show default dev "$UPSTREAM_IF" 2>/dev/null)"
 
     if [ -n "$HAS_IPV6_IP" ] || [ -n "$HAS_IPV6_ROUTE" ]; then
         echo "<font color=\"#FF0000\">[$(date '+%Y-%m-%d %H:%M:%S')] FATAL: Public IPv6 detected on ($UPSTREAM_IF)!</font>" >> "$LOG"
@@ -142,55 +130,61 @@ check_ipv6() {
     fi
 }
 
+handle_startup_events() {
+    # Keep the original marker order: generic failure, authentication,
+    # then SSH KEX/host-key failure.
+    if [ -f "$NEED_RESTART_FILE" ]; then
+        local DETAIL
+        DETAIL="$(head -n 1 "$NEED_RESTART_FILE" 2>/dev/null)"
+        [ -n "$DETAIL" ] && log "[FAILURE] $DETAIL"
+        rm -f "$NEED_RESTART_FILE"
+        trigger_restart "Restarting Service..."
+    fi
+
+    if [ -f "$AUTH_FAILED_FILE" ]; then
+        echo "<font color=\"#FF0000\">[$(date '+%Y-%m-%d %H:%M:%S')] FAILED: Check Username/Password</font>" >> "$LOG"
+        rm -f "$AUTH_FAILED_FILE"
+        trigger_stop
+    fi
+
+    if [ -f "$KEX_FAILED_FILE" ]; then
+        local SRV_LOG
+        SRV_LOG="$(head -n 1 "$KEX_FAILED_FILE" 2>/dev/null)"
+        [ -n "$SRV_LOG" ] && log "[SERVER LOG] $SRV_LOG"
+        rm -f "$KEX_FAILED_FILE"
+        trigger_restart "Connection closed by server (KEX Failed) during initialization!"
+    fi
+}
+
 wait_port() {
     local PORT="$1"
     local TIMEOUT="$2"
     local i=0
-    
-    while ! netstat -tln 2>/dev/null | grep -q ":$PORT "; do
-        handle_auth_failure
 
-        if [ -f "$KEX_FAILED_FILE" ]; then
-            local SRV_LOG=$(head -n 1 "$KEX_FAILED_FILE" 2>/dev/null)
-            [ -n "$SRV_LOG" ] && log "[SERVER LOG] $SRV_LOG"
-            rm -f "$KEX_FAILED_FILE"
-            trigger_restart "Connection closed by server (KEX Failed) during initialization!"
+    while true; do
+        handle_startup_events
+
+        if netstat -tln 2>/dev/null | grep -q ":$PORT "; then
+            return 0
         fi
 
-        if [ -f "$NEED_RESTART_FILE" ]; then
-            rm -f "$NEED_RESTART_FILE"
-            trigger_restart "Restarting Service..."
-        fi
-
-        LOG_MONITOR_PID="$(cat "$LOG_MONITOR_PID_FILE" 2>/dev/null)"
-        if [ -z "$LOG_MONITOR_PID" ] || ! kill -0 "$LOG_MONITOR_PID" 2>/dev/null; then
-            trigger_restart "SSH diagnostic log parser stopped before SOCKS5 became ready."
-        fi
-
-        # Only non-authentication early exits are handled as reconnects.
         CORE_PID="$(cat "$CORE_PID_FILE" 2>/dev/null)"
-        if [ -z "$CORE_PID" ] || ! kill -0 "$CORE_PID" 2>/dev/null; then
+        if ! pid_is_running "$CORE_PID"; then
             trigger_restart "passwall-ssh-core stopped before SOCKS5 became ready."
         fi
-        
+
         sleep 1
-        i=$((i+1))
-        
+        i=$((i + 1))
         if [ "$i" -ge "$TIMEOUT" ]; then
             trigger_restart "Port $PORT Timeout / Failed to Open!"
         fi
     done
 }
 
-# ==========================================
-# PHASE 1: PRE-FLIGHT & WARM UP
-# ==========================================
-
 log "Checking Upstream interface & Gateway..."
 write_state "STARTING"
 wait_for_upstream || trigger_restart "Upstream/Gateway not ready at startup!"
-INITIAL_UPSTREAM_IF=$(get_upstream_if)
-
+INITIAL_UPSTREAM_IF="$(get_upstream_if)"
 check_ipv6
 
 if [ ! -x "$CORE_BIN" ]; then
@@ -200,79 +194,19 @@ if [ ! -r "$ENV_FILE" ] || [ ! -r "$PAYLOAD_FILE" ]; then
     trigger_restart "passwall-ssh-core runtime configuration files are unavailable."
 fi
 
-rm -f /tmp/etc/passwall-ssh.auth_failed
-rm -f /tmp/etc/passwall-ssh.kex_failed
-rm -f /tmp/etc/passwall-ssh.need_restart
-
-# Start the legacy client-side log parser role before the core. The replacement
-# parser watches libssh2/core diagnostics; it does not spawn a second SSH login.
-if [ ! -r "$LOG_MONITOR_BIN" ]; then
-    trigger_restart "SSH diagnostic log parser is missing."
-fi
-LOG_START_LINES="$(wc -l < "$LOG" 2>/dev/null)"
-case "$LOG_START_LINES" in ""|*[!0-9]*) LOG_START_LINES=0 ;; esac
-LOG_SESSION_START="$(date '+%Y-%m-%d %H:%M:%S')"
-sh "$LOG_MONITOR_BIN" --watch "$LOG_START_LINES" "$LOG_SESSION_START" &
-LOG_MONITOR_PID=$!
-echo "$LOG_MONITOR_PID" > "$LOG_MONITOR_PID_FILE"
-
+rm -f "$AUTH_FAILED_FILE" "$KEX_FAILED_FILE" "$NEED_RESTART_FILE"
 "$CORE_BIN" -env "$ENV_FILE" -payload-file "$PAYLOAD_FILE" -log "$LOG" >/dev/null 2>>"$LOG" &
 CORE_PID=$!
 echo "$CORE_PID" > "$CORE_PID_FILE"
-# Let wait_port process startup markers before checking the core PID. In
-# particular, auth_failed must stop the service rather than enter the retry loop.
+
 sleep 1
 wait_port 1080 60
-handle_auth_failure
 
-CORE_PID="$(cat "$CORE_PID_FILE" 2>/dev/null)"
-if [ -z "$CORE_PID" ] || ! kill -0 "$CORE_PID" 2>/dev/null; then
-    trigger_restart "passwall-ssh-core exited after opening the SOCKS5 listener."
-fi
-
-
+# Start routing only after the SSH core has authenticated and opened SOCKS5.
+# Routing errors publish need_restart; they never start a parallel rollback.
 /usr/share/passwall-ssh/passwall-ssh.sh start &
 
-_TUN_WAIT=0
-_TUN_READY=0
-while [ "$_TUN_WAIT" -lt 30 ]; do
-    handle_auth_failure
-    if [ -f "$KEX_FAILED_FILE" ]; then
-        SRV_LOG=$(head -n 1 "$KEX_FAILED_FILE" 2>/dev/null)
-        [ -n "$SRV_LOG" ] && log "[SERVER LOG] $SRV_LOG"
-        rm -f "$KEX_FAILED_FILE"
-        trigger_restart "Connection Lost while preparing TUN (KEX Failed)!"
-    fi
-    if [ -f "$TUN2SOCKS_PID" ]; then
-        TUN_PID="$(cat "$TUN2SOCKS_PID" 2>/dev/null)"
-        if [ -n "$TUN_PID" ] && kill -0 "$TUN_PID" 2>/dev/null &&
-           ip link show tun0 >/dev/null 2>&1; then
-            _TUN_READY=1
-            break
-        fi
-    fi
-    if [ -f "$NEED_RESTART_FILE" ]; then
-        rm -f "$NEED_RESTART_FILE"
-        trigger_restart "TUN routing setup failed."
-    fi
-    LOG_MONITOR_PID="$(cat "$LOG_MONITOR_PID_FILE" 2>/dev/null)"
-    if [ -z "$LOG_MONITOR_PID" ] || ! kill -0 "$LOG_MONITOR_PID" 2>/dev/null; then
-        trigger_restart "SSH diagnostic log parser stopped during TUN setup."
-    fi
-    sleep 1
-    _TUN_WAIT=$((_TUN_WAIT + 1))
-done
-if [ "$_TUN_READY" != "1" ]; then
-    trigger_restart "TUN interface or badvpn-tun2socks did not become ready."
-fi
-
-write_state "CONNECTED"
-
-# ==========================================
-# PHASE 3: MAIN MONITORING LOOP
-# ==========================================
 LOOP_COUNTER=0
-
 while true; do
     sleep 2
     LOOP_COUNTER=$((LOOP_COUNTER + 1))
@@ -281,49 +215,41 @@ while true; do
         rm -f "$RETRY_FILE"
     fi
 
-    handle_auth_failure
+    handle_startup_events
 
-    if [ -f "$KEX_FAILED_FILE" ]; then
-        SRV_LOG=$(head -n 1 "$KEX_FAILED_FILE" 2>/dev/null)
-        [ -n "$SRV_LOG" ] && log "[SERVER LOG] $SRV_LOG"
-        rm -f "$KEX_FAILED_FILE"
-        trigger_restart "Connection Lost (Signal caught from SSH Client)!"
-    fi
+    CURRENT_UPSTREAM_IF="$(get_upstream_if)"
+    CURRENT_GW_IP="$(get_gateway_ip)"
 
-    if [ -f "$NEED_RESTART_FILE" ]; then
-        rm -f "$NEED_RESTART_FILE"
-        trigger_restart "Restarting Service..."
-    fi
-
-    CURRENT_UPSTREAM_IF=$(get_upstream_if)
-    CURRENT_GW=$(get_gateway_ip)
-    
-    if [ -z "$CURRENT_UPSTREAM_IF" ] || [ -z "$CURRENT_GW" ]; then
+    if [ -z "$CURRENT_UPSTREAM_IF" ] || [ -z "$CURRENT_GW_IP" ]; then
         trigger_restart "Upstream Interface/Gateway Disconnected!"
-    elif [ -n "$INITIAL_UPSTREAM_IF" ] && [ "$INITIAL_UPSTREAM_IF" != "$CURRENT_UPSTREAM_IF" ]; then
+    fi
+    if [ "$CURRENT_UPSTREAM_IF" != "$INITIAL_UPSTREAM_IF" ]; then
         trigger_restart "Upstream Interface Changed ($INITIAL_UPSTREAM_IF -> $CURRENT_UPSTREAM_IF)!"
     fi
 
-    LOG_MONITOR_PID="$(cat "$LOG_MONITOR_PID_FILE" 2>/dev/null)"
-    if [ -z "$LOG_MONITOR_PID" ] || ! kill -0 "$LOG_MONITOR_PID" 2>/dev/null; then
-        trigger_restart "FATAL: SSH diagnostic log parser stopped unexpectedly!"
-    fi
-
-    CORE_PID="$(cat "$CORE_PID_FILE" 2>/dev/null)"
-    if [ -z "$CORE_PID" ] || ! kill -0 "$CORE_PID" 2>/dev/null; then
-        trigger_restart "FATAL: passwall-ssh-core crashed or died!"
+    if [ -f "$CORE_PID_FILE" ]; then
+        CORE_PID="$(cat "$CORE_PID_FILE" 2>/dev/null)"
+        if ! pid_is_running "$CORE_PID"; then
+            trigger_restart "FATAL: passwall-ssh-core crashed or died!"
+        fi
+    else
+        trigger_restart "FATAL: passwall-ssh-core PID file disappeared!"
     fi
 
     if [ -f "$TUN2SOCKS_PID" ]; then
-        TUN_PID=$(cat "$TUN2SOCKS_PID" 2>/dev/null)
-        if [ -n "$TUN_PID" ] && ! kill -0 "$TUN_PID" 2>/dev/null; then
+        TUN_PID="$(cat "$TUN2SOCKS_PID" 2>/dev/null)"
+        if ! pid_is_running "$TUN_PID"; then
             trigger_restart "FATAL: badvpn-tun2socks crashed or died!"
         fi
     fi
 
-    if [ $((LOOP_COUNTER % 150)) -eq 0 ]; then
-        if [ -f "$LOG" ] && [ "$(wc -l < "$LOG")" -gt 100 ]; then
-            tail -n 100 "$LOG" > "${LOG}.tmp" && mv "${LOG}.tmp" "$LOG"
+    if [ "$LOOP_COUNTER" -ge 150 ]; then
+        TEMP_LOG="$(mktemp)"
+        if [ -f "$LOG" ]; then
+            tail -n 100 "$LOG" > "$TEMP_LOG"
+            cat "$TEMP_LOG" > "$LOG"
         fi
+        rm -f "$TEMP_LOG"
+        LOOP_COUNTER=0
     fi
 done
