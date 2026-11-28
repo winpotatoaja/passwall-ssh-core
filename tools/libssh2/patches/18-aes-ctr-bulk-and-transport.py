@@ -653,7 +653,10 @@ def patch_core(project_root: Path) -> None:
         source,
         "    const char *ssh_cipher_pref =\n"
         "        \"chacha20-poly1305@openssh.com,aes128-gcm@openssh.com,aes128-ctr,aes256-ctr\";\n"
-        "    int cipher_cs_rc = libssh2_session_method_pref(\n",
+        "    (void)libssh2_session_method_pref(\n"
+        "        session, LIBSSH2_METHOD_CRYPT_CS, ssh_cipher_pref);\n"
+        "    (void)libssh2_session_method_pref(\n"
+        "        session, LIBSSH2_METHOD_CRYPT_SC, ssh_cipher_pref);",
         "    const char *ssh_cipher_profile = getenv(\"SSH_CIPHER_PROFILE\");\n"
         "    const char *ssh_cipher_pref =\n"
         "        \"chacha20-poly1305@openssh.com,aes128-gcm@openssh.com,aes128-ctr,aes256-ctr\";\n"
@@ -666,17 +669,11 @@ def patch_core(project_root: Path) -> None:
         "        log_yellow(\"[SSH-CIPHER-PROFILE] unknown profile '%s'; retaining production defaults\",\n"
         "                   ssh_cipher_profile);\n"
         "    }\n"
-        "    int cipher_cs_rc = libssh2_session_method_pref(\n",
-        "add opt-in AES-CTR cipher profile without changing defaults"
-    )
-    source = once(
-        source,
-        "        log_blue(\"SSH cipher preference: chacha20-poly1305@openssh.com first; AES fallback enabled\");",
-        "        if(ssh_cipher_profile && strcmp(ssh_cipher_profile, \"aes128-ctr\") == 0)\n"
-        "            log_blue(\"SSH cipher preference: AES-128-CTR forced for R64 validation\");\n"
-        "        else\n"
-        "            log_blue(\"SSH cipher preference: chacha20-poly1305@openssh.com first; AES fallback enabled\");",
-        "log the active SSH cipher preference profile"
+        "    (void)libssh2_session_method_pref(\n"
+        "        session, LIBSSH2_METHOD_CRYPT_CS, ssh_cipher_pref);\n"
+        "    (void)libssh2_session_method_pref(\n"
+        "        session, LIBSSH2_METHOD_CRYPT_SC, ssh_cipher_pref);",
+        "add opt-in AES-CTR cipher profile without preference status logging"
     )
     source = once(
         source,
