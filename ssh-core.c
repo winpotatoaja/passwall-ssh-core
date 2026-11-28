@@ -752,6 +752,247 @@ static void log_red(const char *fmt, ...) {
     log_raw("<font color=\"#FF0000\">[%s] %s</font>", ts, msg);
 }
 
+#define SSH_USERAUTH_BANNER_MAX 8192U
+#define SSH_USERAUTH_BANNER_LINE_CHUNK 200U
+
+static int banner_tag_requests_line_break(const char *tag, size_t tag_len) {
+    char name[16];
+    size_t i = 0, n = 0;
+    int closing = 0;
+
+    while (i < tag_len && isspace((unsigned char)tag[i])) i++;
+    if (i < tag_len && tag[i] == '/') {
+        closing = 1;
+        i++;
+    }
+    while (i < tag_len && isspace((unsigned char)tag[i])) i++;
+    while (i < tag_len &&
+           (isalnum((unsigned char)tag[i]) || tag[i] == '-') &&
+           n + 1 < sizeof(name)) {
+        name[n++] = (char)tolower((unsigned char)tag[i++]);
+    }
+    name[n] = '\0';
+    if (n == 0) return 0;
+
+    if (!closing && (strcmp(name, "br") == 0 || strcmp(name, "hr") == 0))
+        return 1;
+    if (closing &&
+        (strcmp(name, "p") == 0 || strcmp(name, "div") == 0 ||
+         strcmp(name, "li") == 0 || strcmp(name, "pre") == 0 ||
+         strcmp(name, "ul") == 0 || strcmp(name, "ol") == 0 ||
+         strcmp(name, "tr") == 0 || strcmp(name, "h1") == 0 ||
+         strcmp(name, "h2") == 0 || strcmp(name, "h3") == 0 ||
+         strcmp(name, "h4") == 0 || strcmp(name, "h5") == 0 ||
+         strcmp(name, "h6") == 0))
+        return 1;
+    return 0;
+}
+
+static void banner_append_newline(char *out, size_t *used, size_t cap) {
+    while (*used > 0 && out[*used - 1] == ' ') (*used)--;
+    if (*used == 0 || out[*used - 1] != '\n') {
+        if (*used + 1 < cap) out[(*used)++] = '\n';
+    }
+}
+
+static void banner_append_bytes(char *out, size_t *used, size_t cap,
+                                const unsigned char *bytes, size_t len) {
+    size_t i;
+    for (i = 0; i < len && *used + 1 < cap; i++) {
+        unsigned char ch = bytes[i];
+        if (ch == '\r' || ch == '\n') {
+            banner_append_newline(out, used, cap);
+        } else if (ch == '\t' || isspace(ch) || ch < 0x20U || ch == 0x7fU) {
+            if (*used > 0 && out[*used - 1] != ' ' && out[*used - 1] != '\n')
+                out[(*used)++] = ' ';
+        } else {
+            out[(*used)++] = (char)ch;
+        }
+    }
+}
+
+/* Decode the common HTML entities plus decimal/hexadecimal numeric references. */
+static int banner_decode_entity(const char *src, size_t remaining,
+                                unsigned char decoded[4], size_t *decoded_len,
+                                size_t *consumed) {
+    const char *semi;
+    size_t name_len;
+    unsigned long cp = 0;
+    char number[16];
+    char *end = NULL;
+    int base = 10;
+
+    if (!src || remaining < 3 || src[0] != '&') return 0;
+    semi = memchr(src + 1, ';', remaining - 1);
+    if (!semi || (size_t)(semi - src) > 15U) return 0;
+    name_len = (size_t)(semi - (src + 1));
+    if (name_len == 0) return 0;
+
+    if (name_len == 3 && strncasecmp(src + 1, "amp", 3) == 0) {
+        decoded[0] = '&'; *decoded_len = 1;
+    } else if (name_len == 2 && strncasecmp(src + 1, "lt", 2) == 0) {
+        decoded[0] = '<'; *decoded_len = 1;
+    } else if (name_len == 2 && strncasecmp(src + 1, "gt", 2) == 0) {
+        decoded[0] = '>'; *decoded_len = 1;
+    } else if (name_len == 4 && strncasecmp(src + 1, "quot", 4) == 0) {
+        decoded[0] = '"'; *decoded_len = 1;
+    } else if (name_len == 4 && strncasecmp(src + 1, "apos", 4) == 0) {
+        decoded[0] = '\''; *decoded_len = 1;
+    } else if (name_len == 4 && strncasecmp(src + 1, "nbsp", 4) == 0) {
+        decoded[0] = ' '; *decoded_len = 1;
+    } else if (src[1] == '#') {
+        size_t digits_at = 2;
+        size_t digits_len;
+        if (digits_at < name_len + 1 &&
+            (src[digits_at] == 'x' || src[digits_at] == 'X')) {
+            base = 16;
+            digits_at++;
+        }
+        digits_len = (name_len + 1) - digits_at;
+        if (digits_len == 0 || digits_len >= sizeof(number)) return 0;
+        memcpy(number, src + digits_at, digits_len);
+        number[digits_len] = '\0';
+        errno = 0;
+        cp = strtoul(number, &end, base);
+        if (errno != 0 || end == number || *end != '\0' ||
+            cp == 0 || cp > 0x10ffffUL ||
+            (cp >= 0xd800UL && cp <= 0xdfffUL))
+            return 0;
+
+        if (cp == 0x00a0UL) cp = ' ';
+        if (cp <= 0x7fUL) {
+            decoded[0] = (unsigned char)cp;
+            *decoded_len = 1;
+        } else if (cp <= 0x7ffUL) {
+            decoded[0] = (unsigned char)(0xc0U | (cp >> 6));
+            decoded[1] = (unsigned char)(0x80U | (cp & 0x3fU));
+            *decoded_len = 2;
+        } else if (cp <= 0xffffUL) {
+            decoded[0] = (unsigned char)(0xe0U | (cp >> 12));
+            decoded[1] = (unsigned char)(0x80U | ((cp >> 6) & 0x3fU));
+            decoded[2] = (unsigned char)(0x80U | (cp & 0x3fU));
+            *decoded_len = 3;
+        } else {
+            decoded[0] = (unsigned char)(0xf0U | (cp >> 18));
+            decoded[1] = (unsigned char)(0x80U | ((cp >> 12) & 0x3fU));
+            decoded[2] = (unsigned char)(0x80U | ((cp >> 6) & 0x3fU));
+            decoded[3] = (unsigned char)(0x80U | (cp & 0x3fU));
+            *decoded_len = 4;
+        }
+    } else {
+        return 0;
+    }
+
+    *consumed = (size_t)(semi - src) + 1U;
+    return 1;
+}
+
+static void log_server_message_line(const char *line, size_t line_len) {
+    size_t offset = 0;
+    while (offset < line_len) {
+        size_t chunk = line_len - offset;
+        size_t i, escaped_len = 0;
+        char escaped[1536];
+
+        if (chunk > SSH_USERAUTH_BANNER_LINE_CHUNK)
+            chunk = SSH_USERAUTH_BANNER_LINE_CHUNK;
+        while (chunk > 0 && offset + chunk < line_len &&
+               (((unsigned char)line[offset + chunk] & 0xc0U) == 0x80U))
+            chunk--;
+        if (chunk == 0) chunk = line_len - offset < SSH_USERAUTH_BANNER_LINE_CHUNK
+                                  ? line_len - offset : SSH_USERAUTH_BANNER_LINE_CHUNK;
+
+        for (i = 0; i < chunk && escaped_len + 6 < sizeof(escaped); i++) {
+            unsigned char ch = (unsigned char)line[offset + i];
+            const char *entity = NULL;
+            if (ch == '&') entity = "&amp;";
+            else if (ch == '<') entity = "&lt;";
+            else if (ch == '>') entity = "&gt;";
+            if (entity) {
+                size_t entity_len = strlen(entity);
+                memcpy(escaped + escaped_len, entity, entity_len);
+                escaped_len += entity_len;
+            } else {
+                escaped[escaped_len++] = (char)ch;
+            }
+        }
+        escaped[escaped_len] = '\0';
+        log_blue("[SERVER MESSAGE] %s", escaped);
+        offset += chunk;
+    }
+}
+
+static void log_ssh_userauth_banner(LIBSSH2_SESSION *session) {
+    char *server_message = NULL;
+    char plain[SSH_USERAUTH_BANNER_MAX + 1U];
+    size_t source_len, used = 0, i = 0, start;
+    int have_text = 0;
+
+    if (!session ||
+        libssh2_userauth_banner(session, &server_message) != 0 ||
+        !server_message || !*server_message)
+        return;
+
+    source_len = strnlen(server_message, SSH_USERAUTH_BANNER_MAX);
+    while (i < source_len && used + 1U < sizeof(plain)) {
+        unsigned char decoded[4];
+        size_t decoded_len = 0, consumed = 0;
+
+        if (server_message[i] == '<' && i + 1U < source_len &&
+            (isalpha((unsigned char)server_message[i + 1U]) ||
+             server_message[i + 1U] == '/' || server_message[i + 1U] == '!' ||
+             server_message[i + 1U] == '?')) {
+            size_t tag_end = i + 1U;
+            while (tag_end < source_len && tag_end - i <= 256U &&
+                   server_message[tag_end] != '>')
+                tag_end++;
+            if (tag_end < source_len && server_message[tag_end] == '>') {
+                if (banner_tag_requests_line_break(server_message + i + 1U,
+                                                    tag_end - i - 1U))
+                    banner_append_newline(plain, &used, sizeof(plain));
+                i = tag_end + 1U;
+                continue;
+            }
+        }
+
+        if (server_message[i] == '&' &&
+            banner_decode_entity(server_message + i, source_len - i,
+                                 decoded, &decoded_len, &consumed)) {
+            banner_append_bytes(plain, &used, sizeof(plain), decoded, decoded_len);
+            i += consumed;
+            continue;
+        }
+
+        decoded[0] = (unsigned char)server_message[i];
+        banner_append_bytes(plain, &used, sizeof(plain), decoded, 1U);
+        i++;
+    }
+
+    while (used > 0 && (plain[used - 1U] == ' ' || plain[used - 1U] == '\n'))
+        used--;
+    start = 0;
+    while (start < used && (plain[start] == ' ' || plain[start] == '\n'))
+        start++;
+    if (start >= used) return;
+
+    log_blue("Server Message:");
+    i = start;
+    while (i < used) {
+        size_t end = i;
+        while (end < used && plain[end] != '\n') end++;
+        while (i < end && plain[i] == ' ') i++;
+        while (end > i && plain[end - 1U] == ' ') end--;
+        if (end > i) {
+            log_server_message_line(plain + i, end - i);
+            have_text = 1;
+        }
+        i = end;
+        while (i < used && plain[i] != '\n') i++;
+        if (i < used && plain[i] == '\n') i++;
+    }
+    if (have_text) log_blue("End Server Message");
+}
+
 static void note_c2s_buffer_peak(client_conn_t *c) {
     if (!g_log_backpressure) return;
     if (c && c->c2s.used > c->c2s_peak_used)
@@ -804,11 +1045,11 @@ static void note_channel_window_blocked(client_conn_t *c, int eagain_zero) {
                        c->target_host, (unsigned)c->target_port, c->c2s.used,
                        c->channel ? libssh2_channel_window_write_ex(c->channel, NULL) : 0UL);
         } else {
-            log_yellow("SSH channel window penuh (EAGAIN; write_window=0); menunggu window-adjust (%s:%u)",
+            log_yellow("SSH channel window full (EAGAIN; write_window=0); waiting for window adjustment (%s:%u)",
                        c->target_host, (unsigned)c->target_port);
         }
     } else {
-        log_yellow("SSH channel window penuh; menunggu window-adjust (%s:%u)",
+        log_yellow("SSH channel window full; waiting for window adjustment (%s:%u)",
                    c->target_host, (unsigned)c->target_port);
     }
 }
@@ -932,7 +1173,7 @@ static int parse_strict_hex_size(const char *s, size_t *out, size_t max_val) {
 
 static int load_env(const char *path, app_cfg_t *cfg) {
     FILE *f = fopen(path, "r");
-    if (!f) { log_red("Gagal membuka env file: %s", path); return -1; }
+    if (!f) { log_red("Unable to open environment file: %s", path); return -1; }
     char line[2048];
     while (fgets(line, sizeof(line), f)) {
         trim_ws(line);
@@ -951,7 +1192,7 @@ static int load_env(const char *path, app_cfg_t *cfg) {
         else if (!strcmp(k,"HOST_PORT")) snprintf(cfg->host_port,sizeof(cfg->host_port),"%s",v);
         else if (!strcmp(k,"USERNAME")) {
             if (strlen(v) >= sizeof(cfg->username)) {
-                log_red("USERNAME melebihi batas %zu byte; nilai ditolak tanpa dipotong",
+                log_red("USERNAME exceeds the %zu-byte limit; value rejected without truncation",
                         sizeof(cfg->username) - 1U);
                 fclose(f);
                 return -1;
@@ -959,7 +1200,7 @@ static int load_env(const char *path, app_cfg_t *cfg) {
             snprintf(cfg->username,sizeof(cfg->username),"%s",v);
         } else if (!strcmp(k,"PASSWORD")) {
             if (strlen(v) >= sizeof(cfg->password)) {
-                log_red("PASSWORD melebihi batas %zu byte; nilai ditolak tanpa dipotong",
+                log_red("PASSWORD exceeds the %zu-byte limit; value rejected without truncation",
                         sizeof(cfg->password) - 1U);
                 fclose(f);
                 return -1;
@@ -972,43 +1213,43 @@ static int load_env(const char *path, app_cfg_t *cfg) {
         else if (!strcmp(k,"SOCKS_ADDR")) snprintf(cfg->socks_addr,sizeof(cfg->socks_addr),"%s",v);
         else if (!strcmp(k,"HOSTKEY")) snprintf(cfg->hostkey_fp,sizeof(cfg->hostkey_fp),"%s",v);
         else if (!strcmp(k,"DELAY")) {
-            if(parse_int_range(v,0,600000,&n)==0) cfg->delay_ms=n; else log_yellow("DELAY tidak valid; diabaikan");
+            if(parse_int_range(v,0,600000,&n)==0) cfg->delay_ms=n; else log_yellow("Invalid DELAY value; ignoring it");
         } else if (!strcmp(k,"KEEPALIVE")) {
-            if(parse_int_range(v,0,3600,&n)==0) cfg->keepalive_sec=n; else log_yellow("KEEPALIVE tidak valid; diabaikan");
+            if(parse_int_range(v,0,3600,&n)==0) cfg->keepalive_sec=n; else log_yellow("Invalid KEEPALIVE value; ignoring it");
         } else if (!strcmp(k,"FIX_CRLF")) {
-            if(parse_int_range(v,0,1,&n)==0) cfg->fix_crlf=n; else log_yellow("FIX_CRLF harus 0 atau 1");
+            if(parse_int_range(v,0,1,&n)==0) cfg->fix_crlf=n; else log_yellow("FIX_CRLF must be 0 or 1");
         } else if (!strcmp(k,"VERIFY_TLS")) {
-            if(parse_int_range(v,0,1,&n)==0) cfg->verify_tls=n; else log_yellow("VERIFY_TLS harus 0 atau 1");
+            if(parse_int_range(v,0,1,&n)==0) cfg->verify_tls=n; else log_yellow("VERIFY_TLS must be 0 or 1");
         } else if (!strcmp(k,"TLS_DIAG")) {
             if(parse_int_range(v,0,1,&n)==0) cfg->tls_diag=n;
-            else log_yellow("TLS_DIAG harus 0 atau 1; diagnostik pesan TLS dinonaktifkan");
+            else log_yellow("TLS_DIAG must be 0 or 1; TLS message diagnostics disabled");
         } else if (!strcmp(k,"ALLOW_REMOTE_SOCKS")) {
-            if(parse_int_range(v,0,1,&n)==0) cfg->allow_remote_socks=n; else log_yellow("ALLOW_REMOTE_SOCKS harus 0 atau 1");
+            if(parse_int_range(v,0,1,&n)==0) cfg->allow_remote_socks=n; else log_yellow("ALLOW_REMOTE_SOCKS must be 0 or 1");
         } else if (!strcmp(k,"HTTP_200_TUNNEL")) {
-            if(parse_int_range(v,0,1,&n)==0) cfg->allow_http_200_tunnel=n; else log_yellow("HTTP_200_TUNNEL harus 0 atau 1");
+            if(parse_int_range(v,0,1,&n)==0) cfg->allow_http_200_tunnel=n; else log_yellow("HTTP_200_TUNNEL must be 0 or 1");
         } else if (!strcmp(k,"IDLE_TIMEOUT")) {
-            if(parse_int_range(v,0,86400,&n)==0) cfg->idle_timeout_sec=n; else log_yellow("IDLE_TIMEOUT harus 0..86400");
+            if(parse_int_range(v,0,86400,&n)==0) cfg->idle_timeout_sec=n; else log_yellow("IDLE_TIMEOUT must be between 0 and 86400");
         } else if (!strcmp(k,"MAX_CLIENTS")) {
             if(parse_int_range(v,1,MAX_CLIENTS_LIMIT,&n)==0) cfg->max_clients=n;
-            else log_yellow("MAX_CLIENTS harus 1..%d",MAX_CLIENTS_LIMIT);
+            else log_yellow("MAX_CLIENTS must be between 1 and %d",MAX_CLIENTS_LIMIT);
         } else if (!strcmp(k,"CHACHA_WORKERS")) {
             if(passwall_chacha_parse_workers(v, &cfg->chacha_workers) < 0) {
-                log_red("CHACHA_WORKERS harus auto, 0, 1, 2, atau 3");
+                log_red("CHACHA_WORKERS must be auto, 0, 1, 2, or 3");
                 fclose(f);
                 return -1;
             }
         } else if (!strcmp(k,"CHACHA_THRESHOLD_KIB")) {
             if(passwall_chacha_parse_threshold_kib(v, &cfg->chacha_threshold_kib) < 0) {
-                log_red("CHACHA_THRESHOLD_KIB harus 4, 8, 16, 24, atau 32 KiB");
+                log_red("CHACHA_THRESHOLD_KIB must be 4, 8, 16, 24, or 32 KiB");
                 fclose(f);
                 return -1;
             }
         } else if (!strcmp(k,"LOG_BACKPRESSURE")) {
             if(parse_int_range(v,0,1,&n)==0) cfg->log_backpressure=n;
-            else log_yellow("LOG_BACKPRESSURE harus 0 atau 1; diagnostik dinonaktifkan");
+            else log_yellow("LOG_BACKPRESSURE must be 0 or 1; diagnostics disabled");
         } else if (!strcmp(k,"LOG_PERF")) {
             if(parse_int_range(v,0,1,&n)==0) cfg->log_perf=n;
-            else log_yellow("LOG_PERF harus 0 atau 1; diagnostik performa dinonaktifkan");
+            else log_yellow("LOG_PERF must be 0 or 1; performance diagnostics disabled");
         }
     }
     fclose(f);
@@ -1254,7 +1495,7 @@ static char *translate_payload(const char *raw, const app_cfg_t *cfg, int is_tls
         char *hit;
         while ((hit = strstr(cur, ws_tags[t])) != NULL) {
             char key[32];
-            if(gen_ws_key(key)<0){log_red("RAND_bytes gagal saat membuat WebSocket key");free(cur);return NULL;}
+            if(gen_ws_key(key)<0){log_red("RAND_bytes failed while creating the WebSocket key");free(cur);return NULL;}
             sbuf_t sb = {0};
             sbuf_append(&sb, cur, (size_t)(hit - cur));
             sbuf_append(&sb, key, strlen(key));
@@ -1284,7 +1525,7 @@ static char *translate_payload(const char *raw, const app_cfg_t *cfg, int is_tls
             size_t list_len = (size_t)(endb - (hit + strlen(tag)));
             char *list = malloc(list_len + 1U);
             if (!list) {
-                log_red("Memori tidak cukup saat memproses payload %s", tag);
+                log_red("Insufficient memory while processing payload %s", tag);
                 free(cur);
                 return NULL;
             }
@@ -1325,7 +1566,7 @@ static char *translate_payload(const char *raw, const app_cfg_t *cfg, int is_tls
                 } else {
                     int idx = rand_idx(nitems);
                     if (idx < 0) {
-                        log_red("RAND_bytes gagal saat memilih payload random");
+                        log_red("RAND_bytes failed while selecting a random payload");
                         free(list);
                         free(cur);
                         return NULL;
@@ -1455,7 +1696,7 @@ static int verify_ssh_hostkey(LIBSSH2_SESSION *session, const app_cfg_t *cfg) {
     int hk_type = LIBSSH2_HOSTKEY_TYPE_UNKNOWN;
     const char *hk = libssh2_session_hostkey(session, &hk_len, &hk_type);
     if (!hk || hk_len == 0) {
-        log_red("SSH Host Key tidak tersedia dari server");
+        log_red("SSH host key is unavailable from the server");
         write_marker(KEX_FAILED_FILE, "missing hostkey");
         return -1;
     }
@@ -1463,7 +1704,7 @@ static int verify_ssh_hostkey(LIBSSH2_SESSION *session, const app_cfg_t *cfg) {
     uint8_t digest[32];
     unsigned int dlen = 0;
     if (EVP_Digest(hk, hk_len, digest, &dlen, EVP_sha256(), NULL) != 1 || dlen != 32) {
-        log_red("Gagal menghitung SHA-256 host key SSH");
+        log_red("Failed to calculate the SSH host key SHA-256 fingerprint");
         write_marker(KEX_FAILED_FILE, "hostkey hash error");
         return -1;
     }
@@ -1490,7 +1731,7 @@ static int verify_ssh_hostkey(LIBSSH2_SESSION *session, const app_cfg_t *cfg) {
     if (cfg->hostkey_fp[0]) {
         uint8_t expected[32];
         if (parse_sha256_fp(cfg->hostkey_fp, expected) < 0) {
-            log_red("Format HOSTKEY tidak valid: %s (gunakan SHA256:<base64> atau 64-hex)", cfg->hostkey_fp);
+            log_red("Invalid HOSTKEY format: %s (use SHA256:<base64> or 64 hexadecimal characters)", cfg->hostkey_fp);
             write_marker(KEX_FAILED_FILE, "invalid hostkey config");
             return -1;
         }
@@ -1501,7 +1742,7 @@ static int verify_ssh_hostkey(LIBSSH2_SESSION *session, const app_cfg_t *cfg) {
         }
         log_blue("SSH Host Key terverifikasi (SHA-256 pin)");
     } else {
-        log_yellow("SSH Host Key tidak dipin (opsional: set HOSTKEY=%s untuk anti-MITM)", fp_str);
+        log_yellow("SSH host key is not pinned (optional: set HOSTKEY=%s for MITM protection)", fp_str);
     }
     return 0;
 }
@@ -5164,13 +5405,13 @@ static int core_worker_run(int argc, char **argv) {
         else if (strcmp(argv[i], "-workers") == 0 && i + 1 < argc) { i++; }
         else if (strcmp(argv[i], "-chacha-workers") == 0 && i + 1 < argc) {
             if(passwall_chacha_parse_workers(argv[++i], &cfg.chacha_workers) < 0) {
-                log_red("-chacha-workers harus auto, 0, 1, 2, atau 3");
+                log_red("-chacha-workers must be auto, 0, 1, 2, or 3");
                 return 1;
             }
         }
         else if (strcmp(argv[i], "-chacha-threshold-kib") == 0 && i + 1 < argc) {
             if(passwall_chacha_parse_threshold_kib(argv[++i], &cfg.chacha_threshold_kib) < 0) {
-                log_red("-chacha-threshold-kib harus 4, 8, 16, 24, atau 32");
+                log_red("-chacha-threshold-kib must be 4, 8, 16, 24, or 32");
                 return 1;
             }
         }
@@ -5182,14 +5423,14 @@ static int core_worker_run(int argc, char **argv) {
         else if (strcmp(argv[i], "-user") == 0 && i + 1 < argc) {
             const char *value = argv[++i];
             if (strlen(value) >= sizeof(cfg.username)) {
-                log_red("-user melebihi batas %zu byte", sizeof(cfg.username) - 1U);
+                log_red("-user exceeds the %zu-byte limit", sizeof(cfg.username) - 1U);
                 return 1;
             }
             snprintf(cfg.username, sizeof(cfg.username), "%s", value);
         } else if (strcmp(argv[i], "-pass") == 0 && i + 1 < argc) {
             const char *value = argv[++i];
             if (strlen(value) >= sizeof(cfg.password)) {
-                log_red("-pass melebihi batas %zu byte", sizeof(cfg.password) - 1U);
+                log_red("-pass exceeds the %zu-byte limit", sizeof(cfg.password) - 1U);
                 return 1;
             }
             snprintf(cfg.password, sizeof(cfg.password), "%s", value);
@@ -5198,29 +5439,29 @@ static int core_worker_run(int argc, char **argv) {
         else if (strcmp(argv[i], "-proxy-port") == 0 && i + 1 < argc) snprintf(cfg.proxy_port, sizeof(cfg.proxy_port), "%s", argv[++i]);
         else if (strcmp(argv[i], "-sni") == 0 && i + 1 < argc) snprintf(cfg.sni, sizeof(cfg.sni), "%s", argv[++i]);
         else if (strcmp(argv[i], "-socks") == 0 && i + 1 < argc) snprintf(cfg.socks_addr, sizeof(cfg.socks_addr), "%s", argv[++i]);
-        else if (strcmp(argv[i], "-delay") == 0 && i + 1 < argc) { if(parse_int_range(argv[++i],0,600000,&cfg.delay_ms)<0){log_red("Nilai -delay tidak valid");return 1;} }
-        else if (strcmp(argv[i], "-keepalive") == 0 && i + 1 < argc) { if(parse_int_range(argv[++i],0,3600,&cfg.keepalive_sec)<0){log_red("Nilai -keepalive tidak valid");return 1;} }
-        else if (strcmp(argv[i], "-fix-crlf") == 0 && i + 1 < argc) { if(parse_int_range(argv[++i],0,1,&cfg.fix_crlf)<0){log_red("Nilai -fix-crlf tidak valid");return 1;} }
-        else if (strcmp(argv[i], "-verify-tls") == 0 && i + 1 < argc) { if(parse_int_range(argv[++i],0,1,&cfg.verify_tls)<0){log_red("Nilai -verify-tls tidak valid");return 1;} }
-        else if (strcmp(argv[i], "-tls-diag") == 0 && i + 1 < argc) { if(parse_int_range(argv[++i],0,1,&cfg.tls_diag)<0){log_red("Nilai -tls-diag tidak valid");return 1;} }
-        else if (strcmp(argv[i], "-allow-remote-socks") == 0 && i + 1 < argc) { if(parse_int_range(argv[++i],0,1,&cfg.allow_remote_socks)<0){log_red("Nilai -allow-remote-socks tidak valid");return 1;} }
-        else if (strcmp(argv[i], "-http-200-tunnel") == 0 && i + 1 < argc) { if(parse_int_range(argv[++i],0,1,&cfg.allow_http_200_tunnel)<0){log_red("Nilai -http-200-tunnel tidak valid");return 1;} }
-        else if (strcmp(argv[i], "-idle-timeout") == 0 && i + 1 < argc) { if(parse_int_range(argv[++i],0,86400,&cfg.idle_timeout_sec)<0){log_red("Nilai -idle-timeout tidak valid");return 1;} }
+        else if (strcmp(argv[i], "-delay") == 0 && i + 1 < argc) { if(parse_int_range(argv[++i],0,600000,&cfg.delay_ms)<0){log_red("Invalid -delay value");return 1;} }
+        else if (strcmp(argv[i], "-keepalive") == 0 && i + 1 < argc) { if(parse_int_range(argv[++i],0,3600,&cfg.keepalive_sec)<0){log_red("Invalid -keepalive value");return 1;} }
+        else if (strcmp(argv[i], "-fix-crlf") == 0 && i + 1 < argc) { if(parse_int_range(argv[++i],0,1,&cfg.fix_crlf)<0){log_red("Invalid -fix-crlf value");return 1;} }
+        else if (strcmp(argv[i], "-verify-tls") == 0 && i + 1 < argc) { if(parse_int_range(argv[++i],0,1,&cfg.verify_tls)<0){log_red("Invalid -verify-tls value");return 1;} }
+        else if (strcmp(argv[i], "-tls-diag") == 0 && i + 1 < argc) { if(parse_int_range(argv[++i],0,1,&cfg.tls_diag)<0){log_red("Invalid -tls-diag value");return 1;} }
+        else if (strcmp(argv[i], "-allow-remote-socks") == 0 && i + 1 < argc) { if(parse_int_range(argv[++i],0,1,&cfg.allow_remote_socks)<0){log_red("Invalid -allow-remote-socks value");return 1;} }
+        else if (strcmp(argv[i], "-http-200-tunnel") == 0 && i + 1 < argc) { if(parse_int_range(argv[++i],0,1,&cfg.allow_http_200_tunnel)<0){log_red("Invalid -http-200-tunnel value");return 1;} }
+        else if (strcmp(argv[i], "-idle-timeout") == 0 && i + 1 < argc) { if(parse_int_range(argv[++i],0,86400,&cfg.idle_timeout_sec)<0){log_red("Invalid -idle-timeout value");return 1;} }
         else if (strcmp(argv[i], "-hostkey") == 0 && i + 1 < argc) snprintf(cfg.hostkey_fp,sizeof(cfg.hostkey_fp),"%s",argv[++i]);
-        else if (strcmp(argv[i], "-max-clients") == 0 && i + 1 < argc) { if(parse_int_range(argv[++i],1,MAX_CLIENTS_LIMIT,&cfg.max_clients)<0){log_red("MAX_CLIENTS harus 1..%d",MAX_CLIENTS_LIMIT);return 1;} }
-        else if (strcmp(argv[i], "-log-backpressure") == 0 && i + 1 < argc) { if(parse_int_range(argv[++i],0,1,&cfg.log_backpressure)<0){log_red("LOG_BACKPRESSURE harus 0 atau 1");return 1;} }
-        else if (strcmp(argv[i], "-log-perf") == 0 && i + 1 < argc) { if(parse_int_range(argv[++i],0,1,&cfg.log_perf)<0){log_red("LOG_PERF harus 0 atau 1");return 1;} }
+        else if (strcmp(argv[i], "-max-clients") == 0 && i + 1 < argc) { if(parse_int_range(argv[++i],1,MAX_CLIENTS_LIMIT,&cfg.max_clients)<0){log_red("MAX_CLIENTS must be between 1 and %d",MAX_CLIENTS_LIMIT);return 1;} }
+        else if (strcmp(argv[i], "-log-backpressure") == 0 && i + 1 < argc) { if(parse_int_range(argv[++i],0,1,&cfg.log_backpressure)<0){log_red("LOG_BACKPRESSURE must be 0 or 1");return 1;} }
+        else if (strcmp(argv[i], "-log-perf") == 0 && i + 1 < argc) { if(parse_int_range(argv[++i],0,1,&cfg.log_perf)<0){log_red("LOG_PERF must be 0 or 1");return 1;} }
     }
 
     g_log_backpressure = cfg.log_backpressure;
     g_log_perf = cfg.log_perf;
     if (g_log_perf)
-        log_blue("Diagnostik performa per interval aktif (LOG_PERF=1)");
+        log_blue("Per-interval performance diagnostics enabled (LOG_PERF=1)");
     if (g_log_backpressure)
-        log_blue("Diagnostik backpressure aktif (LOG_BACKPRESSURE=1)");
+        log_blue("Backpressure diagnostics enabled (LOG_BACKPRESSURE=1)");
 
     if (!cfg.host[0] || !cfg.username[0]) {
-        fprintf(stderr, "Host dan Username wajib diisi\n");
+        fprintf(stderr, "Host and username are required\n");
         return 1;
     }
 
@@ -5231,15 +5472,15 @@ static int core_worker_run(int argc, char **argv) {
     if (parse_socks_listen_addr(cfg.socks_addr, &listen_addr, &listen_addr_len,
                                 listen_ip, sizeof(listen_ip), &listen_port,
                                 &listen_loopback) < 0) {
-        log_red("Alamat SOCKS5 tidak valid: %s (gunakan IPv4:port atau [IPv6]:port)", cfg.socks_addr);
+        log_red("Invalid SOCKS5 address: %s (use IPv4:port or [IPv6]:port)", cfg.socks_addr);
         return 1;
     }
     if (!listen_loopback) {
         if (!cfg.allow_remote_socks) {
-            log_red("Bind SOCKS5 non-loopback ditolak; set ALLOW_REMOTE_SOCKS=1 hanya jika firewall membatasi akses");
+            log_red("Non-loopback SOCKS5 binding is disabled; set ALLOW_REMOTE_SOCKS=1 only when firewall access is restricted");
             return 1;
         }
-        log_yellow("PERINGATAN: SOCKS5 tanpa autentikasi di-bind ke %s:%d; lindungi dengan firewall",
+        log_yellow("WARNING: unauthenticated SOCKS5 is bound to %s:%d; protect it with a firewall",
                    listen_ip, listen_port);
     }
 
@@ -5248,7 +5489,7 @@ static int core_worker_run(int argc, char **argv) {
         raw_payload = strdup(payload_str);
     } else if (payload_file) {
         raw_payload = read_entire_file(payload_file);
-        if (!raw_payload) log_yellow("Peringatan: gagal membaca payload file %s", payload_file);
+        if (!raw_payload) log_yellow("Warning: unable to read payload file %s", payload_file);
     }
     if (!raw_payload) raw_payload = strdup("");
 
@@ -5282,7 +5523,7 @@ static int core_worker_run(int argc, char **argv) {
     int upstream_fd = tcp_connect_host_excluding(
         dial_host, dial_port, NULL, 0, upstream_address, sizeof(upstream_address));
     if (upstream_fd < 0) {
-        log_red("Koneksi TCP upstream gagal ke %s:%s", dial_host, dial_port);
+        log_red("Upstream TCP connection failed to %s:%s", dial_host, dial_port);
         write_marker(NEED_RESTART_FILE, "TCP connect failed");
         free(raw_payload);
         return 1;
@@ -5311,7 +5552,7 @@ static int core_worker_run(int argc, char **argv) {
         static const unsigned char alpn_http11[] = { 8, 'h', 't', 't', 'p', '/', '1', '.', '1' };
         ssl_ctx = SSL_CTX_new(TLS_client_method());
         if (!ssl_ctx) {
-            log_red("SSL_CTX_new gagal");
+            log_red("SSL_CTX_new failed");
             write_marker(NEED_RESTART_FILE, "SSL_CTX_new failed");
             goto fail_cleanup;
         }
@@ -5346,7 +5587,7 @@ static int core_worker_run(int argc, char **argv) {
         }
         if (cfg.verify_tls) {
             if (SSL_CTX_set_default_verify_paths(ssl_ctx) != 1) {
-                log_red("SSL_CTX_set_default_verify_paths gagal");
+                log_red("SSL_CTX_set_default_verify_paths failed");
                 write_marker(NEED_RESTART_FILE, "TLS CA store failed");
                 goto fail_cleanup;
             }
@@ -5433,7 +5674,7 @@ static int core_worker_run(int argc, char **argv) {
     free(raw_payload);
     raw_payload = NULL;
     if (!translated) {
-        log_red("Gagal membangun payload (alokasi atau generator random gagal)");
+        log_red("Failed to build payload (allocation or random generator failure)");
         write_marker(NEED_RESTART_FILE,"payload translation failed");
         goto fail_cleanup;
     }
@@ -5449,14 +5690,14 @@ static int core_worker_run(int argc, char **argv) {
         if (split_ds > translated) {
             uctx.expect_connect_resp = starts_with_connect_request(translated);
             if (raw_write_all_nb(&uctx, translated, (size_t)(split_ds - translated), 10000) < 0) {
-                log_red("Gagal mengirim payload part 1"); write_marker(NEED_RESTART_FILE, "payload write"); free(translated); goto fail_cleanup;
+                log_red("Failed to send payload part 1"); write_marker(NEED_RESTART_FILE, "payload write"); free(translated); goto fail_cleanup;
             }
         } else {
             uctx.expect_connect_resp = starts_with_connect_request(p2);
         }
         delay_wait_and_drain(&uctx, cfg.delay_ms);
         if (*p2 && raw_write_all_nb(&uctx, p2, strlen(p2), 10000) < 0) {
-            log_red("Gagal mengirim payload part 2"); write_marker(NEED_RESTART_FILE, "payload write"); free(translated); goto fail_cleanup;
+            log_red("Failed to send payload part 2"); write_marker(NEED_RESTART_FILE, "payload write"); free(translated); goto fail_cleanup;
         }
     } else if (split_s) {
         log_blue("Sending HTTP Payload (split)...");
@@ -5464,7 +5705,7 @@ static int core_worker_run(int argc, char **argv) {
         if (split_s > translated) {
             uctx.expect_connect_resp = starts_with_connect_request(translated);
             if (raw_write_all_nb(&uctx, translated, (size_t)(split_s - translated), 10000) < 0) {
-                log_red("Gagal mengirim payload part 1"); write_marker(NEED_RESTART_FILE, "payload write"); free(translated); goto fail_cleanup;
+                log_red("Failed to send payload part 1"); write_marker(NEED_RESTART_FILE, "payload write"); free(translated); goto fail_cleanup;
             }
             long long deadline = now_ms() + HANDSHAKE_TIMEOUT_MS;
             int split_rc = 0;
@@ -5479,7 +5720,7 @@ static int core_worker_run(int argc, char **argv) {
             } while (split_rc == 0 && !uctx.tunnel_established &&
                      uctx.last_http_code >= 100 && uctx.last_http_code < 200);
             if (split_rc < 0) {
-                log_red("Gagal menerima respons HTTP split"); write_marker(NEED_RESTART_FILE, "split wait"); free(translated); goto fail_cleanup;
+                log_red("Failed to receive the split HTTP response"); write_marker(NEED_RESTART_FILE, "split wait"); free(translated); goto fail_cleanup;
             }
         }
         if (*p2) {
@@ -5489,21 +5730,21 @@ static int core_worker_run(int argc, char **argv) {
                 uctx.expect_connect_resp = starts_with_connect_request(p2);
             }
             if (raw_write_all_nb(&uctx, p2, strlen(p2), 10000) < 0) {
-                log_red("Gagal mengirim payload part 2"); write_marker(NEED_RESTART_FILE, "payload write"); free(translated); goto fail_cleanup;
+                log_red("Failed to send payload part 2"); write_marker(NEED_RESTART_FILE, "payload write"); free(translated); goto fail_cleanup;
             }
         }
     } else if (*translated) {
         log_blue("Sending HTTP Payload...");
         uctx.expect_connect_resp = starts_with_connect_request(translated);
         if (raw_write_all_nb(&uctx, translated, strlen(translated), 10000) < 0) {
-            log_red("Gagal mengirim payload"); write_marker(NEED_RESTART_FILE, "payload write"); free(translated); goto fail_cleanup;
+            log_red("Failed to send payload"); write_marker(NEED_RESTART_FILE, "payload write"); free(translated); goto fail_cleanup;
         }
     }
     free(translated);
 
     session = libssh2_session_init_ex(NULL, NULL, NULL, &uctx);
     if (!session) {
-        log_red("libssh2_session_init gagal");
+        log_red("libssh2_session_init failed");
         goto fail_cleanup;
     }
     unsigned int chacha_workers =
@@ -5513,7 +5754,7 @@ static int core_worker_run(int argc, char **argv) {
     unsigned int chacha_threshold_bytes = cfg.chacha_threshold_kib * 1024U;
     libssh2_session_set_chacha_workers(session, chacha_workers);
     if(libssh2_session_set_chacha_threshold(session, chacha_threshold_bytes) != 0) {
-        log_red("CHACHA_THRESHOLD_KIB tidak valid after byte conversion");
+        log_red("Invalid CHACHA_THRESHOLD_KIB after byte conversion");
         goto fail_cleanup;
     }
 #if LIBSSH2_VERSION_NUM >= 0x010b01
@@ -5534,18 +5775,10 @@ static int core_worker_run(int argc, char **argv) {
 
     const char *ssh_cipher_pref =
         "chacha20-poly1305@openssh.com,aes128-gcm@openssh.com,aes128-ctr,aes256-ctr";
-    int cipher_cs_rc = libssh2_session_method_pref(
+    (void)libssh2_session_method_pref(
         session, LIBSSH2_METHOD_CRYPT_CS, ssh_cipher_pref);
-    int cipher_sc_rc = libssh2_session_method_pref(
+    (void)libssh2_session_method_pref(
         session, LIBSSH2_METHOD_CRYPT_SC, ssh_cipher_pref);
-    if (cipher_cs_rc == 0 && cipher_sc_rc == 0) {
-        log_blue("SSH cipher preference: chacha20-poly1305@openssh.com first; AES fallback enabled");
-    } else {
-        log_yellow("SSH cipher preference could not be applied (cs=%d sc=%d); using libssh2 defaults",
-                   cipher_cs_rc, cipher_sc_rc);
-    }
-    (void)cipher_cs_rc;
-    (void)cipher_sc_rc;
 
     {
         long long deadline = now_ms() + HANDSHAKE_TIMEOUT_MS;
@@ -5595,6 +5828,9 @@ static int core_worker_run(int argc, char **argv) {
             goto fail_cleanup;
         }
     }
+
+    /* RFC 4252 server notice, captured during the userauth-none request. */
+    log_ssh_userauth_banner(session);
 
     int auth_ok = 0;
     if (!authlist) {
@@ -5664,7 +5900,7 @@ static int core_worker_run(int argc, char **argv) {
 
     listen_fd = socket(listen_addr.ss_family, SOCK_STREAM, 0);
     if (listen_fd < 0) {
-        log_red("Gagal membuat socket SOCKS5: %s", strerror(errno));
+        log_red("Failed to create the SOCKS5 socket: %s", strerror(errno));
         write_marker(NEED_RESTART_FILE, "SOCKS5 socket failed");
         goto fail_cleanup;
     }
@@ -5673,26 +5909,26 @@ static int core_worker_run(int argc, char **argv) {
     if (g_worker_count > 1) {
 #ifdef SO_REUSEPORT
         if (setsockopt(listen_fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one)) < 0) {
-            log_red("SO_REUSEPORT gagal untuk worker %d/%d: %s",
+            log_red("SO_REUSEPORT failed for worker %d/%d: %s",
                     g_worker_id + 1, g_worker_count, strerror(errno));
             goto fail_cleanup;
         }
 #else
-        log_red("Build target tidak menyediakan SO_REUSEPORT; multi-worker tidak didukung");
+        log_red("The build target does not provide SO_REUSEPORT; multiple workers are unsupported");
         goto fail_cleanup;
 #endif
     }
     if (listen_addr.ss_family == AF_INET6) {
         int v6_only = 1;
         if (setsockopt(listen_fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6_only, sizeof(v6_only)) < 0) {
-            log_red("Gagal mengatur IPv6-only SOCKS listener: %s", strerror(errno));
+            log_red("Failed to configure the IPv6-only SOCKS listener: %s", strerror(errno));
             goto fail_cleanup;
         }
     }
     if (set_nonblock(listen_fd, 1) < 0 ||
         bind(listen_fd, (struct sockaddr *)&listen_addr, listen_addr_len) < 0 ||
         listen(listen_fd, 128) < 0) {
-        log_red("Gagal membuka SOCKS5 di %s:%d (%s)", listen_ip, listen_port, strerror(errno));
+        log_red("Failed to open SOCKS5 on %s:%d (%s)", listen_ip, listen_port, strerror(errno));
         write_marker(NEED_RESTART_FILE, "SOCKS5 bind failed");
         goto fail_cleanup;
     }
@@ -5700,7 +5936,7 @@ static int core_worker_run(int argc, char **argv) {
 
     epfd = epoll_create1(0);
     if (epfd < 0) {
-        log_red("epoll_create1 gagal: %s", strerror(errno));
+        log_red("epoll_create1 failed: %s", strerror(errno));
         write_marker(NEED_RESTART_FILE, "epoll_create1 failed");
         goto fail_cleanup;
     }
@@ -5741,13 +5977,13 @@ static int core_worker_run(int argc, char **argv) {
     uint32_t upstream_ev = uctx.tls ? EPOLLIN : (EPOLLIN | EPOLLRDHUP);
     struct epoll_event ev = { .events = EPOLLIN, .data.ptr = &g_listen_tag };
     if (epoll_ctl(epfd, EPOLL_CTL_ADD, listen_fd, &ev) < 0) {
-        log_red("epoll_ctl ADD listen_fd gagal: %s", strerror(errno));
+        log_red("epoll_ctl ADD listen_fd failed: %s", strerror(errno));
         goto fail_cleanup;
     }
     ev.events = upstream_ev;
     ev.data.ptr = &g_upstream_tag;
     if (epoll_ctl(epfd, EPOLL_CTL_ADD, upstream_watch_fd, &ev) < 0) {
-        log_red("epoll_ctl ADD upstream_fd gagal: %s", strerror(errno));
+        log_red("epoll_ctl ADD upstream_fd failed: %s", strerror(errno));
         goto fail_cleanup;
     }
 
@@ -5845,7 +6081,7 @@ static int core_worker_run(int argc, char **argv) {
                         if (errno == EMFILE || errno == ENFILE) {
                             long long now_err_ms = now_ms();
                             if (now_err_ms - last_emfile_log_ms >= 5000LL) {
-                                log_yellow("Batas FD tercapai (%s), menolak koneksi baru sementara", strerror(errno));
+                                log_yellow("File descriptor limit reached (%s); temporarily rejecting new connections", strerror(errno));
                                 last_emfile_log_ms = now_err_ms;
                             }
                             usleep(5000);
@@ -6003,7 +6239,7 @@ static int core_worker_run(int argc, char **argv) {
             } else if (c->state == ST_SSH_OPENING && c == g_opening_client && c->open_started_ms > 0) {
                 long long elapsed = now_msec - c->open_started_ms;
                 if (!uctx.hup_seen && elapsed >= SSH_OPEN_HARD_TO_MS) {
-                    log_red("Pembukaan channel SSH macet >%d detik (%s:%u), memicu restart sesi",
+                    log_red("SSH channel open stalled for >%d seconds (%s:%u); requesting a session restart",
                             SSH_OPEN_HARD_TO_MS / 1000, c->target_host, (unsigned)c->target_port);
                     write_marker(NEED_RESTART_FILE, "channel open hard timeout");
                     exit_code = 1;
@@ -6031,7 +6267,7 @@ static int core_worker_run(int argc, char **argv) {
             agg_dirs |= round_dirs;
             did_ssh_read |= round_read;
             if (pump_rc < 0) {
-                log_red("Sesi SSH terputus");
+                log_red("SSH session disconnected");
                 write_marker(NEED_RESTART_FILE, "ssh session lost");
                 exit_code = 1;
                 request_stop();
@@ -6113,7 +6349,7 @@ static int core_worker_run(int argc, char **argv) {
                 agg_dirs |= ka_dirs;
                 set_pending_operation(NULL, PENDING_KEEPALIVE);
             } else {
-                log_red("Keepalive SSH gagal");
+                log_red("SSH keepalive failed");
                 write_marker(NEED_RESTART_FILE, "keepalive failed");
                 exit_code = 1;
                 request_stop();
@@ -6280,7 +6516,7 @@ static int resolve_worker_count(int argc, char **argv, int *out_count) {
         } else if (strcmp(argv[i], "-workers") == 0) {
             if (i + 1 >= argc ||
                 parse_int_range(argv[++i], 1, MAX_WORKERS, &requested_workers) < 0) {
-                fprintf(stderr, "-workers harus 1..%d\n", MAX_WORKERS);
+                fprintf(stderr, "-workers must be between 1 and %d\n", MAX_WORKERS);
                 return -1;
             }
             manual_workers = 1;
@@ -6311,7 +6547,7 @@ static int resolve_worker_count(int argc, char **argv, int *out_count) {
                 if (strcmp(key, "WORKERS") == 0) {
                     if (parse_int_range(value, 1, MAX_WORKERS, &requested_workers) < 0) {
                         fclose(f);
-                        fprintf(stderr, "WORKERS harus 1..%d\n", MAX_WORKERS);
+                        fprintf(stderr, "WORKERS must be between 1 and %d\n", MAX_WORKERS);
                         return -1;
                     }
                     manual_workers = 1;
@@ -6369,7 +6605,7 @@ int main(int argc, char **argv) {
     unlink(NEED_RESTART_FILE);
 
     if (libssh2_init(0) != 0) {
-        fprintf(stderr, "libssh2_init gagal\n");
+        fprintf(stderr, "libssh2_init failed\n");
         return 1;
     }
 
@@ -6392,7 +6628,7 @@ int main(int argc, char **argv) {
             launches[i].worker_count = worker_count;
             int rc = pthread_create(&threads[i], NULL, worker_thread_main, &launches[i]);
             if (rc != 0) {
-                fprintf(stderr, "pthread_create worker %d/%d gagal: %s\n",
+                fprintf(stderr, "pthread_create for worker %d/%d failed: %s\n",
                         i + 1, worker_count, strerror(rc));
                 request_stop();
                 result = 1;
@@ -6403,7 +6639,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < created; i++) {
             int rc = pthread_join(threads[i], NULL);
             if (rc != 0) {
-                fprintf(stderr, "pthread_join worker %d gagal: %s\n", i + 1, strerror(rc));
+                fprintf(stderr, "pthread_join for worker %d failed: %s\n", i + 1, strerror(rc));
                 result = 1;
                 safe_to_call_libssh2_exit = 0;
             }

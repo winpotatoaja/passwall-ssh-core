@@ -17,7 +17,7 @@ log_error() {
 
 SELECTED="$(get_uci passwall-ssh.main.selected_profile)"
 if [ -z "$SELECTED" ]; then
-    log_error "FAILED: belum ada profil SSH yang dipilih."
+    log_error "FAILED: no SSH profile is selected."
     exit 1
 fi
 
@@ -34,8 +34,8 @@ SNI="$(get_uci "$SECTION.sni")"
 PAYLOAD_RAW="$(get_uci "$SECTION.payload")"
 UDPGW_PORT="$(get_uci "$SECTION.udpgw_port")"
 
-[ -n "$HOST" ] || { log_error "FAILED: SSH Host wajib diisi."; exit 1; }
-[ -n "$USERNAME" ] || { log_error "FAILED: SSH Username wajib diisi."; exit 1; }
+[ -n "$HOST" ] || { log_error "FAILED: SSH host is required."; exit 1; }
+[ -n "$USERNAME" ] || { log_error "FAILED: SSH username is required."; exit 1; }
 [ -n "$HOST_PORT" ] || HOST_PORT="443"
 [ -n "$PROXY_PORT" ] || PROXY_PORT="80"
 [ -n "$SNI" ] || SNI="$HOST"
@@ -82,7 +82,7 @@ CR="$(printf '\r')"
 check_line_value() {
     case "$2" in
         *"$NL"*|*"$CR"*)
-            log_error "FAILED: nilai $1 mengandung karakter baris baru."
+            log_error "FAILED: $1 contains a newline character."
             exit 1
             ;;
     esac
@@ -128,5 +128,3 @@ mv -f "$TMP_ENV" "$ENV_FILE"
 mv -f "$TMP_PAYLOAD" "$PAYLOAD_FILE"
 
 mkdir -p /tmp/etc
-printf '<font color="#00FF00">[%s] Runtime config prepared for passwall-ssh-core (%s).</font>\n' \
-    "$(date '+%Y-%m-%d %H:%M:%S')" "$TRANSPORT" >> "$LOG_FILE"

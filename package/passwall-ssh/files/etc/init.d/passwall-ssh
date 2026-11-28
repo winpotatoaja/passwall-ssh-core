@@ -162,7 +162,7 @@ _start() {
     fi
 
     if ! sh /usr/share/passwall-ssh/passwall-ssh-apply.sh; then
-        write_log "FAILED: konfigurasi SSH tidak valid."
+        write_log "FAILED: invalid SSH configuration."
         echo "ERROR" > "$STATE_FILE"
         return 1
     fi
@@ -184,7 +184,7 @@ _start() {
     sleep 1
     if ! kill -0 "$WATCHDOG_PID" 2>/dev/null; then
         rm -f "$WATCHDOG_PID_FILE"
-        write_log "FAILED: watchdog berhenti saat startup."
+        write_log "FAILED: watchdog exited during startup."
         echo "ERROR" > "$STATE_FILE"
         return 1
     fi

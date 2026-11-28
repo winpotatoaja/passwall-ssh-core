@@ -167,10 +167,10 @@ INITIAL_UPSTREAM_IF=$(get_upstream_if)
 check_ipv6
 
 if [ ! -x "$CORE_BIN" ]; then
-    trigger_restart "Binary passwall-ssh-core tidak ditemukan."
+    trigger_restart "passwall-ssh-core binary was not found."
 fi
 if [ ! -r "$ENV_FILE" ] || [ ! -r "$PAYLOAD_FILE" ]; then
-    trigger_restart "File konfigurasi runtime passwall-ssh-core tidak tersedia."
+    trigger_restart "passwall-ssh-core runtime configuration files are unavailable."
 fi
 
 rm -f /tmp/etc/passwall-ssh.auth_failed
@@ -193,7 +193,7 @@ if [ -z "$CORE_PID" ] || ! kill -0 "$CORE_PID" 2>/dev/null; then
     trigger_restart "passwall-ssh-core exited after opening the SOCKS5 listener."
 fi
 
-log "passwall-ssh-core SOCKS5 listener is ready; preparing TUN routing."
+
 /usr/share/passwall-ssh/passwall-ssh.sh start &
 
 _TUN_WAIT=0
