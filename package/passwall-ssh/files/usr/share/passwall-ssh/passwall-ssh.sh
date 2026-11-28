@@ -363,7 +363,7 @@ stop() {
 
 case "$1" in
 start)
-    echo "$" > "$ROUTE_START_PID"
+    echo "$$" > "$ROUTE_START_PID"
     trap 'rm -f "$ROUTE_START_PID"' 0
     trap 'exit 143' TERM INT HUP
     start
