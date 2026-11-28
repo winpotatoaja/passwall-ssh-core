@@ -10,6 +10,7 @@ PAYLOAD_FILE="/usr/share/passwall-ssh/passwall-ssh.payload"
 CORE_PID_FILE="/var/run/passwall-ssh-core.pid"
 HOSTKEY_PIN_FILE="/tmp/etc/passwall-ssh.hostkey"
 WATCHDOG_PID_FILE="/var/run/passwall-ssh-watchdog.pid"
+LOG_MONITOR_PID_FILE="/var/run/passwall-ssh-client.pid"
 SLOWDNS_SUPERVISOR_PID="/var/run/passwall-ssh-slowdns.pid"
 LOCK="/var/run/passwall-ssh.control.lock"
 
@@ -101,6 +102,7 @@ _stop() {
 
     stop_slowdns_supervisor
     stop_pid_file "$WATCHDOG_PID_FILE"
+    stop_pid_file "$LOG_MONITOR_PID_FILE"
 
     if [ -f /tmp/state/passwall-ssh/current_rx ]; then
         mkdir -p /usr/share/passwall-ssh
@@ -228,6 +230,11 @@ restart_keep_hostkey() {
     release_lock
     return "$start_rc"
 }
+
+# Register these custom actions with OpenWrt rc.common. Without registration,
+# rc.common prints help instead of dispatching the watchdog's restart request.
+extra_command "restart_keep_hostkey" "Restart without clearing the pinned SSH host key"
+extra_command "stop_keep_hostkey" "Stop without clearing the pinned SSH host key"
 
 # A normal restart/reload applies user configuration (including a new
 # selected profile), so discard the previous profile's TOFU pin first.
