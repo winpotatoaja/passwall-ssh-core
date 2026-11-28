@@ -6024,7 +6024,6 @@ static int core_worker_run(int argc, char **argv) {
 
     if (!auth_ok) {
         log_red("Authentication Failed: Authentication failed (username/password) ");
-        log_raw("check again your username or password.");
         write_marker(AUTH_FAILED_FILE, "Authentication failed (username/password)");
         goto fail_cleanup;
     }

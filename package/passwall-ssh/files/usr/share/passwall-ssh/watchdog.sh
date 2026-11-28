@@ -30,10 +30,10 @@ log() {
 }
 
 trigger_stop() {
-    log "Service stopped by Watchdog."
-    write_state "STOPPED"
     rm -f "$RETRY_FILE"
-    /etc/init.d/passwall-ssh stop_keep_hostkey &
+    # Delegate all shutdown work and user-facing stop logs to the normal
+    # init service stop handler.
+    /etc/init.d/passwall-ssh stop &
     exit 0
 }
 
