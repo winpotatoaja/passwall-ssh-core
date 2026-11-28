@@ -89,7 +89,7 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Validate packaging scripts
+      - name: Validate core-owned watchdog events and packaging scripts
         shell: bash
         run: |
           set -euo pipefail
@@ -98,27 +98,31 @@ jobs:
           sh -n tools/build-app-apk.sh
           sh -n tools/merge-apk.sh
           sh -n package/passwall-ssh/files/etc/init.d/passwall-ssh
-          # Keep authentication logs user-facing and make sure auth failures
-          # are not downgraded into generic startup/retry diagnostics.
-          ! grep -Fq '[AUTH-DIAG]' ssh-core.c
-          ! grep -Fq 'Startup failed; skipping further libssh2 I/O before process teardown' ssh-core.c
-          ! grep -Fq 'passwall-ssh-core exited during startup.' package/passwall-ssh/files/usr/share/passwall-ssh/watchdog.sh
-          ! grep -Fq 'check again your username or password.' ssh-core.c
-          ! grep -Fq 'Service stopped by Watchdog.' package/passwall-ssh/files/usr/share/passwall-ssh/watchdog.sh
-          grep -Fq '/etc/init.d/passwall-ssh stop' package/passwall-ssh/files/usr/share/passwall-ssh/watchdog.sh
-          grep -Fq 'handle_auth_failure' package/passwall-ssh/files/usr/share/passwall-ssh/watchdog.sh
-          grep -Fq 'restart_keep_hostkey' package/passwall-ssh/files/usr/share/passwall-ssh/watchdog.sh
-          grep -Fq 'passwall-ssh-client.sh' package/passwall-ssh/files/usr/share/passwall-ssh/watchdog.sh
-          grep -Fq 'extra_command "restart_keep_hostkey"' package/passwall-ssh/files/etc/init.d/passwall-ssh
-          grep -Fq 'LOG_MONITOR_PID_FILE' package/passwall-ssh/files/etc/init.d/passwall-ssh
-          test -f tools/test-watchdog-ssh-log-parser.sh
-          bash tools/test-watchdog-ssh-log-parser.sh
-          grep -Fq '_stop 1' package/passwall-ssh/files/etc/init.d/passwall-ssh
-          grep -Fq 'return "$start_rc"' package/passwall-ssh/files/etc/init.d/passwall-ssh
+          sh -n package/passwall-ssh/files/usr/share/passwall-ssh/watchdog.sh
+          sh -n package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh.sh
+          test ! -e package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-client.sh
+          ! grep -Fq 'passwall-ssh-client.sh' package/passwall-ssh/files/usr/share/passwall-ssh/watchdog.sh
+          ! grep -Fq 'LOG_MONITOR' package/passwall-ssh/files/usr/share/passwall-ssh/watchdog.sh
+          ! grep -Fq 'restart_keep_hostkey' package/passwall-ssh/files/usr/share/passwall-ssh/watchdog.sh
+          grep -Fq '/etc/init.d/passwall-ssh restart &' package/passwall-ssh/files/usr/share/passwall-ssh/watchdog.sh
+          grep -Fq 'classify_watchdog_log_event(msg);' ssh-core.c
+          grep -Fq 'retryable=1' ssh-core.c
+          grep -Fq ' candidates for ' ssh-core.c
+          grep -Fq 'write_marker(AUTH_FAILED_FILE, message)' ssh-core.c
+          grep -Fq 'write_marker(KEX_FAILED_FILE, message)' ssh-core.c
+          grep -Fq 'write_marker(NEED_RESTART_FILE, message)' ssh-core.c
+          grep -Fq 'handle_startup_events' package/passwall-ssh/files/usr/share/passwall-ssh/watchdog.sh
+          ! grep -Fq 'Starting rollback...' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh.sh
+          ! grep -Fq 'exit 1' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh.sh
+          grep -Fq 'need_restart' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh.sh
+          grep -Fq 'pid_is_running' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh.sh
+          grep -Fq '_start 1' package/passwall-ssh/files/etc/init.d/passwall-ssh
+          grep -Fq 'is_retry' package/passwall-ssh/files/etc/init.d/passwall-ssh
           ! grep -Fq 'killall dnsproxy' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh.sh
           ! grep -Fq 'killall badvpn-tun2socks' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh.sh
           grep -Fq 'PKG_RELEASE:=10' package/passwall-ssh/Makefile
           grep -Fq 'Authentication Failed: Authentication failed (username/password)' ssh-core.c
+          bash tools/test-watchdog-core-event-bridge.sh
           while IFS= read -r -d '' script; do
             echo "Checking shell syntax: $script"
             sh -n "$script"
