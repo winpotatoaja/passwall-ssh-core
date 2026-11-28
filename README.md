@@ -10,7 +10,7 @@ Repository produksi untuk aplikasi OpenWrt Passwall-SSH, menggunakan branch upst
 
 ## Komponen yang diganti
 
-`passwall-ssh-http.lua`, `passwall-ssh-client.sh`, stunnel, sshpass, OpenSSH client, dan netcat tidak lagi dipakai untuk membangun koneksi SSH. HTTP payload mentah tetap disimpan sebagai profil; translasi placeholder dan pengirimannya dilakukan oleh passwall-ssh-core.
+`passwall-ssh-http.lua`, stunnel, sshpass, OpenSSH client, dan netcat tidak lagi dipakai untuk membangun koneksi SSH. HTTP payload mentah tetap disimpan sebagai profil; translasi placeholder dan pengirimannya dilakukan oleh passwall-ssh-core. Klasifikasi error SSH yang sebelumnya dilakukan parser shell kini berjalan langsung di `ssh-core.c`; core menerbitkan marker `auth_failed`, `kex_failed`, atau `need_restart` dan watchdog hanya mengonsumsi marker tersebut.
 
 SlowDNS masih membutuhkan `dnstt-client` karena komponen itu adalah transport DNS tersendiri. Yang diganti di mode SlowDNS hanyalah bagian SSH dari sshpass + OpenSSH menjadi passwall-ssh-core.
 
