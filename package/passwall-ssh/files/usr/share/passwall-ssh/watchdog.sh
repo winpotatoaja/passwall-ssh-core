@@ -216,7 +216,7 @@ sh "$LOG_MONITOR_BIN" --watch "$LOG_START_LINES" "$LOG_SESSION_START" &
 LOG_MONITOR_PID=$!
 echo "$LOG_MONITOR_PID" > "$LOG_MONITOR_PID_FILE"
 
-"$CORE_BIN" -env "$ENV_FILE" -payload-file "$PAYLOAD_FILE" -log "$LOG" >/dev/null 2>&1 &
+"$CORE_BIN" -env "$ENV_FILE" -payload-file "$PAYLOAD_FILE" -log "$LOG" >/dev/null 2>>"$LOG" &
 CORE_PID=$!
 echo "$CORE_PID" > "$CORE_PID_FILE"
 # Let wait_port process startup markers before checking the core PID. In
