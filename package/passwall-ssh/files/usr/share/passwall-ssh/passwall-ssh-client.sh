@@ -41,7 +41,7 @@ event_already_published() {
 session_line_is_current() {
     raw="$1"
     [ -z "$SESSION_START" ] && return 0
-    timestamp="$(printf '%s\n' "$raw" | sed -n 's/.*\\[\\([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]\\)\\].*/\\1/p' | head -n 1)"
+    timestamp="$(printf '%s\n' "$raw" | sed -n 's/.*\[\([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]\)\].*/\1/p' | head -n 1)"
     [ -z "$timestamp" ] && return 0
     awk -v current="$timestamp" -v start="$SESSION_START" 'BEGIN { exit !(current >= start) }'
 }
