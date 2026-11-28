@@ -8,6 +8,9 @@ CORE_PID_FILE="/var/run/passwall-ssh-core.pid"
 TUN2SOCKS_PID="/var/run/passwall-ssh-tun2socks.pid"
 RETRY_FILE="/tmp/etc/passwall-ssh.retry"
 STATE_FILE="/tmp/etc/passwall-ssh.state"
+AUTH_FAILED_FILE="/tmp/etc/passwall-ssh.auth_failed"
+KEX_FAILED_FILE="/tmp/etc/passwall-ssh.kex_failed"
+NEED_RESTART_FILE="/tmp/etc/passwall-ssh.need_restart"
 
 write_state() {
     printf '%s\n' "$1" > "$STATE_FILE.tmp"
@@ -29,11 +32,25 @@ log() {
     echo "<span color=\"#3C86AB\">[$(date '+%Y-%m-%d %H:%M:%S')] $*</span>" >> "$LOG"
 }
 
+handle_auth_failure() {
+    [ -f "$AUTH_FAILED_FILE" ] || return 0
+
+    echo "<font color=\"#FF0000\">[$(date '+%Y-%m-%d %H:%M:%S')] FAILED: Check Username/Password</font>" >> "$LOG"
+    rm -f "$AUTH_FAILED_FILE"
+    trigger_stop
+}
+
 trigger_stop() {
     rm -f "$RETRY_FILE"
     # Delegate all shutdown work and user-facing stop logs to the normal
     # init service stop handler.
-    /etc/init.d/passwall-ssh stop &
+    (
+        /etc/init.d/passwall-ssh stop
+        STOP_RC=$?
+        if [ "$STOP_RC" -ne 0 ]; then
+            log "Watchdog stop command failed (exit $STOP_RC)."
+        fi
+    ) </dev/null >/dev/null 2>&1 &
     exit 0
 }
 
@@ -72,6 +89,9 @@ trigger_restart() {
     if [ "$ENABLE" = "1" ]; then
         local RETRY_COUNT=0
         [ -f "$RETRY_FILE" ] && RETRY_COUNT=$(cat "$RETRY_FILE")
+        case "$RETRY_COUNT" in
+            ""|*[!0-9]*) RETRY_COUNT=0 ;;
+        esac
         
         if [ "$RETRY_COUNT" -ge 30 ]; then
             log "$REASON"
@@ -89,7 +109,13 @@ trigger_restart() {
 
         write_state "STARTING"
         touch /tmp/etc/passwall-ssh.is_retry
-        /etc/init.d/passwall-ssh restart_keep_hostkey &
+        (
+            /etc/init.d/passwall-ssh restart_keep_hostkey
+            RESTART_RC=$?
+            if [ "$RESTART_RC" -ne 0 ]; then
+                log "Watchdog restart command failed (exit $RESTART_RC)."
+            fi
+        ) </dev/null >/dev/null 2>&1 &
     else
         log "$REASON"
         log "Service Disabled | Stopping Service"
@@ -120,27 +146,18 @@ wait_port() {
     local i=0
     
     while ! netstat -tln 2>/dev/null | grep -q ":$PORT "; do
+        handle_auth_failure
 
-        # Match the upstream Passwall-SSH order: authentication failure is
-        # terminal and must be handled before checking whether core has exited.
-        if [ -f /tmp/etc/passwall-ssh.need_restart ]; then
-            rm -f /tmp/etc/passwall-ssh.need_restart
-            trigger_restart "Restarting Service..."
-        fi
-    
-        if [ -f /tmp/etc/passwall-ssh.auth_failed ]; then
-            local SRV_LOG=$(head -n 1 /tmp/etc/passwall-ssh.auth_failed 2>/dev/null)
-            [ -n "$SRV_LOG" ]
-            echo "<font color=\"#FF0000\">[$(date '+%Y-%m-%d %H:%M:%S')] FAILED: Check Username/Password</font>" >> "$LOG"
-            rm -f /tmp/etc/passwall-ssh.auth_failed
-            trigger_stop
-        fi
-        
-        if [ -f /tmp/etc/passwall-ssh.kex_failed ]; then
-            local SRV_LOG=$(head -n 1 /tmp/etc/passwall-ssh.kex_failed 2>/dev/null)
-            [ -n "$SRV_LOG" ]
-            rm -f /tmp/etc/passwall-ssh.kex_failed
+        if [ -f "$KEX_FAILED_FILE" ]; then
+            local SRV_LOG=$(head -n 1 "$KEX_FAILED_FILE" 2>/dev/null)
+            [ -n "$SRV_LOG" ] && log "[SERVER LOG] $SRV_LOG"
+            rm -f "$KEX_FAILED_FILE"
             trigger_restart "Connection closed by server (KEX Failed) during initialization!"
+        fi
+
+        if [ -f "$NEED_RESTART_FILE" ]; then
+            rm -f "$NEED_RESTART_FILE"
+            trigger_restart "Restarting Service..."
         fi
 
         # Only non-authentication early exits are handled as reconnects.
@@ -187,6 +204,7 @@ echo "$CORE_PID" > "$CORE_PID_FILE"
 # particular, auth_failed must stop the service rather than enter the retry loop.
 sleep 1
 wait_port 1080 60
+handle_auth_failure
 
 CORE_PID="$(cat "$CORE_PID_FILE" 2>/dev/null)"
 if [ -z "$CORE_PID" ] || ! kill -0 "$CORE_PID" 2>/dev/null; then
@@ -199,6 +217,13 @@ fi
 _TUN_WAIT=0
 _TUN_READY=0
 while [ "$_TUN_WAIT" -lt 30 ]; do
+    handle_auth_failure
+    if [ -f "$KEX_FAILED_FILE" ]; then
+        SRV_LOG=$(head -n 1 "$KEX_FAILED_FILE" 2>/dev/null)
+        [ -n "$SRV_LOG" ] && log "[SERVER LOG] $SRV_LOG"
+        rm -f "$KEX_FAILED_FILE"
+        trigger_restart "Connection Lost while preparing TUN (KEX Failed)!"
+    fi
     if [ -f "$TUN2SOCKS_PID" ]; then
         TUN_PID="$(cat "$TUN2SOCKS_PID" 2>/dev/null)"
         if [ -n "$TUN_PID" ] && kill -0 "$TUN_PID" 2>/dev/null &&
@@ -207,8 +232,8 @@ while [ "$_TUN_WAIT" -lt 30 ]; do
             break
         fi
     fi
-    if [ -f /tmp/etc/passwall-ssh.need_restart ]; then
-        rm -f /tmp/etc/passwall-ssh.need_restart
+    if [ -f "$NEED_RESTART_FILE" ]; then
+        rm -f "$NEED_RESTART_FILE"
         trigger_restart "TUN routing setup failed."
     fi
     sleep 1
@@ -233,11 +258,18 @@ while true; do
         rm -f "$RETRY_FILE"
     fi
 
-    if [ -f /tmp/etc/passwall-ssh.kex_failed ]; then
-        SRV_LOG=$(head -n 1 /tmp/etc/passwall-ssh.kex_failed 2>/dev/null)
+    handle_auth_failure
+
+    if [ -f "$KEX_FAILED_FILE" ]; then
+        SRV_LOG=$(head -n 1 "$KEX_FAILED_FILE" 2>/dev/null)
         [ -n "$SRV_LOG" ] && log "[SERVER LOG] $SRV_LOG"
-        rm -f /tmp/etc/passwall-ssh.kex_failed
+        rm -f "$KEX_FAILED_FILE"
         trigger_restart "Connection Lost (Signal caught from SSH Client)!"
+    fi
+
+    if [ -f "$NEED_RESTART_FILE" ]; then
+        rm -f "$NEED_RESTART_FILE"
+        trigger_restart "Restarting Service..."
     fi
 
     CURRENT_UPSTREAM_IF=$(get_upstream_if)
@@ -259,15 +291,6 @@ while true; do
         if [ -n "$TUN_PID" ] && ! kill -0 "$TUN_PID" 2>/dev/null; then
             trigger_restart "FATAL: badvpn-tun2socks crashed or died!"
         fi
-    fi
-
-    if [ -f /tmp/etc/passwall-ssh.need_restart ]; then
-        rm -f /tmp/etc/passwall-ssh.need_restart
-        trigger_restart "Restarting Service..."
-    fi
-
-    if [ -f /tmp/etc/passwall-ssh.kex_failed ]; then
-        trigger_restart "SSH key exchange failed or connection was closed."
     fi
 
     if [ $((LOOP_COUNTER % 150)) -eq 0 ]; then

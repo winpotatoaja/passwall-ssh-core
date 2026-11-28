@@ -96,6 +96,7 @@ stop_legacy_processes() {
 }
 
 _stop() {
+    local FORCE_CLEANUP="$1"
     echo "STOPPING" > "$STATE_FILE"
 
     stop_slowdns_supervisor
@@ -108,7 +109,11 @@ _stop() {
         mv /tmp/state/passwall-ssh/current_conn /usr/share/passwall-ssh/last_conn 2>/dev/null || true
     fi
 
-    if [ -f /var/run/passwall-ssh-tun2socks.pid ] || [ -f /var/run/pw_dnsproxy.pid ]; then
+    # A user-requested stop must run the normal routing/DNS cleanup even
+    # when SSH authentication failed before TUN and DNSProxy were launched.
+    if [ "$FORCE_CLEANUP" = "1" ] ||
+       [ -f /var/run/passwall-ssh-tun2socks.pid ] ||
+       [ -f /var/run/pw_dnsproxy.pid ]; then
         sh /usr/share/passwall-ssh/passwall-ssh.sh stop >/dev/null 2>&1 || true
     fi
 
@@ -203,7 +208,7 @@ start() {
 
 stop() {
     acquire_lock
-    _stop
+    _stop 1
     rm -f "$HOSTKEY_PIN_FILE"
     release_lock
 }
@@ -212,14 +217,16 @@ stop() {
 # SSH host key across reconnects so a changed server key stays fail-closed.
 stop_keep_hostkey() {
     acquire_lock
-    _stop
+    _stop 1
     release_lock
 }
 
 restart_keep_hostkey() {
     acquire_lock
     _start
+    local start_rc=$?
     release_lock
+    return "$start_rc"
 }
 
 # A normal restart/reload applies user configuration (including a new

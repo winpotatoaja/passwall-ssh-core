@@ -301,8 +301,8 @@ stop() {
         rm -f "$DNSPROXY_PID"
     fi
 
-    killall dnsproxy 2>/dev/null
-    killall badvpn-tun2socks 2>/dev/null
+    # Only terminate processes tracked by this service's PID files above.
+    # Avoid killing unrelated DNSProxy or BadVPN instances by process name.
 
     uci del_list dhcp.@dnsmasq[0].server='127.0.0.1#5335' 2>/dev/null
     uci delete dhcp.@dnsmasq[0].noresolv 2>/dev/null
