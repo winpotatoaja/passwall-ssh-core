@@ -99,8 +99,8 @@ log_server_banner() {
             next
         }
         in_banner {
+            if (/^<(span|font)[^>]*>\\[[0-9][0-9][0-9][0-9]-/) exit
             print
-            if (/End Server Message/) exit
         }
     ' "$SSH_LOG" >> "$LOG" 2>/dev/null
 

@@ -917,7 +917,7 @@ static void log_server_message_line(const char *line, size_t line_len) {
             }
         }
         escaped[escaped_len] = '\0';
-        log_blue("%s", escaped);
+        log_raw("%s", escaped);
         offset += chunk;
     }
 }
@@ -926,7 +926,6 @@ static void log_ssh_userauth_banner(LIBSSH2_SESSION *session) {
     char *server_message = NULL;
     char plain[SSH_USERAUTH_BANNER_MAX + 1U];
     size_t source_len, used = 0, i = 0, start;
-    int have_text = 0;
 
     if (!session ||
         libssh2_userauth_banner(session, &server_message) != 0 ||
@@ -984,13 +983,11 @@ static void log_ssh_userauth_banner(LIBSSH2_SESSION *session) {
         while (end > i && plain[end - 1U] == ' ') end--;
         if (end > i) {
             log_server_message_line(plain + i, end - i);
-            have_text = 1;
         }
         i = end;
         while (i < used && plain[i] != '\n') i++;
         if (i < used && plain[i] == '\n') i++;
     }
-    if (have_text) log_blue("End Server Message");
 }
 
 static void note_c2s_buffer_peak(client_conn_t *c) {
