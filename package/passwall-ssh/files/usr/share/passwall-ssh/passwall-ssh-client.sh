@@ -40,9 +40,15 @@ event_already_published() {
 
 session_line_is_current() {
     raw="$1"
+    replay="${2:-0}"
     [ -z "$SESSION_START" ] && return 0
     timestamp="$(printf '%s\n' "$raw" | sed -n 's/.*\[\([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]\)\].*/\1/p' | head -n 1)"
-    [ -z "$timestamp" ] && return 0
+    if [ -z "$timestamp" ]; then
+        # stderr diagnostics have no timestamp. They are valid on first read,
+        # but stale ones retained by log compaction must not retrigger recovery.
+        [ "$replay" = "1" ] && return 1
+        return 0
+    fi
     awk -v current="$timestamp" -v start="$SESSION_START" 'BEGIN { exit !(current >= start) }'
 }
 
@@ -166,6 +172,7 @@ classify_line() {
 process_lines() {
     first_line="$1"
     last_line="$2"
+    replay="${3:-0}"
     [ "$last_line" -ge "$first_line" ] || return 0
     [ -r "$LOG_FILE" ] || return 0
 
@@ -173,7 +180,7 @@ process_lines() {
     sed -n "${first_line},${last_line}p" "$LOG_FILE" > "$batch_file" 2>/dev/null
 
     while IFS= read -r raw_line || [ -n "$raw_line" ]; do
-        session_line_is_current "$raw_line" || continue
+        session_line_is_current "$raw_line" "$replay" || continue
         if classify_line "$raw_line"; then
             break
         fi
@@ -213,14 +220,16 @@ case "$MODE" in
                 # The UI log is periodically compacted by watchdog.sh. On
                 # replacement/truncation, rescan its retained lines but filter
                 # out entries older than this service-start timestamp.
+                replay=0
                 if [ "$current_inode" != "$last_inode" ] ||
                    [ "$current_lines" -lt "$LAST_LINES" ]; then
                     LAST_LINES=0
                     last_inode="$current_inode"
+                    replay=1
                 fi
 
                 if [ "$current_lines" -gt "$LAST_LINES" ]; then
-                    process_lines "$((LAST_LINES + 1))" "$current_lines"
+                    process_lines "$((LAST_LINES + 1))" "$current_lines" "$replay"
                     LAST_LINES="$current_lines"
                 fi
             fi
