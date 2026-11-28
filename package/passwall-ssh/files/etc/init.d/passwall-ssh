@@ -224,7 +224,9 @@ stop_keep_hostkey() {
 restart_keep_hostkey() {
     acquire_lock
     _start
+    local start_rc=$?
     release_lock
+    return "$start_rc"
 }
 
 # A normal restart/reload applies user configuration (including a new
