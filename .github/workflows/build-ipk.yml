@@ -116,6 +116,8 @@ jobs:
           ! grep -Fq 'exit 1' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh.sh
           grep -Fq 'need_restart' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh.sh
           grep -Fq 'pid_is_running' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh.sh
+          grep -Fq 'passwall-ssh-route-start.pid' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh.sh
+          grep -Fq 'stop_pid_file "$ROUTE_START_PID_FILE"' package/passwall-ssh/files/etc/init.d/passwall-ssh
           grep -Fq '_start 1' package/passwall-ssh/files/etc/init.d/passwall-ssh
           grep -Fq 'is_retry' package/passwall-ssh/files/etc/init.d/passwall-ssh
           ! grep -Fq 'killall dnsproxy' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh.sh
