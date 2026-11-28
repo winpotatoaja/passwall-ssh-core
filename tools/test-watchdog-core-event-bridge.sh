@@ -22,8 +22,9 @@ test ! -e "$OLD_CLIENT"
 grep -Fq '/etc/init.d/passwall-ssh restart &' "$WATCHDOG"
 grep -Fq 'handle_startup_events' "$WATCHDOG"
 
+FATAL_HANDLER="$(sed -n '/^fatal() {/,/^}/p' "$ROUTES")"
+! printf '%s\\n' "$FATAL_HANDLER" | grep -Eq '(^|[;&[:space:]])stop([[:space:]]|$)'
 ! grep -Fq 'Starting rollback...' "$ROUTES"
-! grep -Fq 'stop' "$ROUTES" # the route start failure handler must not initiate its own rollback
 ! grep -Fq 'exit 1' "$ROUTES"
 grep -Fq 'need_restart' "$ROUTES"
 grep -Fq 'pid_is_running' "$ROUTES"
