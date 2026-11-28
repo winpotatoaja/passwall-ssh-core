@@ -6,6 +6,7 @@ on:
   push:
     branches:
       - main
+      - fix/watchdog-ssh-log-driven-recovery
     paths:
       - '.github/workflows/build-ipk.yml'
       - 'Makefile'
