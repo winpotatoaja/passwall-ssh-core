@@ -128,7 +128,7 @@ start_tun2socks() {
         --netif-netmask 255.255.255.252 \
         --socks-server-addr 127.0.0.1:1080 \
         --udpgw-remote-server-addr 127.0.0.1:$UDPGW_PORT \
-        >>"$LOG" 2>&1 &
+        >/dev/null 2>&1 &
 
     echo $! > "$TUN2SOCKS_PID"
 
@@ -238,7 +238,7 @@ start_dnsproxy() {
     fi
 
     rm -f "$DNSPROXY_PID"
-    dnsproxy $DNS_OPTS >>"$LOG" 2>&1 &
+    dnsproxy $DNS_OPTS >/dev/null 2>&1 &
     echo $! > "$DNSPROXY_PID"
 
     local DNS_READY=0

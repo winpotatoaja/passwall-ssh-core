@@ -36,6 +36,16 @@ grep -Fq 'passwall-ssh-route-start.pid' "$INIT"
 grep -Fq 'stop_pid_file "$ROUTE_START_PID_FILE"' "$INIT"
 grep -Fq 'ROUTE_START_ACTIVE' "$INIT"
 
+# Daemon chatter must not flood the main Passwall log.
+TUN_START="$(sed -n '/^start_tun2socks() {/,/^}/p' "$ROUTES")"
+DNS_START="$(sed -n '/^start_dnsproxy() {/,/^}/p' "$ROUTES")"
+printf '%s\n' "$TUN_START" | grep -Fq '>/dev/null 2>&1 &'
+printf '%s\n' "$DNS_START" | grep -Fq '>/dev/null 2>&1 &'
+! printf '%s\n' "$TUN_START" | grep -Fq '>>"$LOG"'
+! printf '%s\n' "$DNS_START" | grep -Fq '>>"$LOG"'
+! grep -Fq '"[CPU] detected=' "$CORE"
+! grep -Fq '"[IO worker] CPU topology selected=' "$CORE"
+
 ! grep -Fq 'LOG_MONITOR_PID_FILE' "$INIT"
 ! grep -Fq 'restart_keep_hostkey' "$INIT"
 grep -Fq '_start 1' "$INIT"
