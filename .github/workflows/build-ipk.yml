@@ -105,7 +105,11 @@ jobs:
           ! grep -Fq 'passwall-ssh-core exited during startup.' package/passwall-ssh/files/usr/share/passwall-ssh/watchdog.sh
           ! grep -Fq 'check again your username or password.' ssh-core.c
           ! grep -Fq 'Service stopped by Watchdog.' package/passwall-ssh/files/usr/share/passwall-ssh/watchdog.sh
-          grep -Fq '/etc/init.d/passwall-ssh stop &' package/passwall-ssh/files/usr/share/passwall-ssh/watchdog.sh
+          grep -Fq '/etc/init.d/passwall-ssh stop' package/passwall-ssh/files/usr/share/passwall-ssh/watchdog.sh
+          grep -Fq 'handle_auth_failure' package/passwall-ssh/files/usr/share/passwall-ssh/watchdog.sh
+          grep -Fq 'restart_keep_hostkey' package/passwall-ssh/files/usr/share/passwall-ssh/watchdog.sh
+          grep -Fq '_stop 1' package/passwall-ssh/files/etc/init.d/passwall-ssh
+          grep -Fq 'PKG_RELEASE:=10' package/passwall-ssh/Makefile
           grep -Fq 'Authentication Failed: Authentication failed (username/password)' ssh-core.c
           while IFS= read -r -d '' script; do
             echo "Checking shell syntax: $script"
