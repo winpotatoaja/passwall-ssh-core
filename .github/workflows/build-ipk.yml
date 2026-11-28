@@ -108,6 +108,11 @@ jobs:
           grep -Fq '/etc/init.d/passwall-ssh stop' package/passwall-ssh/files/usr/share/passwall-ssh/watchdog.sh
           grep -Fq 'handle_auth_failure' package/passwall-ssh/files/usr/share/passwall-ssh/watchdog.sh
           grep -Fq 'restart_keep_hostkey' package/passwall-ssh/files/usr/share/passwall-ssh/watchdog.sh
+          grep -Fq 'passwall-ssh-client.sh' package/passwall-ssh/files/usr/share/passwall-ssh/watchdog.sh
+          grep -Fq 'extra_command "restart_keep_hostkey"' package/passwall-ssh/files/etc/init.d/passwall-ssh
+          grep -Fq 'LOG_MONITOR_PID_FILE' package/passwall-ssh/files/etc/init.d/passwall-ssh
+          test -x tools/test-watchdog-ssh-log-parser.sh
+          bash tools/test-watchdog-ssh-log-parser.sh
           grep -Fq '_stop 1' package/passwall-ssh/files/etc/init.d/passwall-ssh
           grep -Fq 'return "$start_rc"' package/passwall-ssh/files/etc/init.d/passwall-ssh
           ! grep -Fq 'killall dnsproxy' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh.sh
