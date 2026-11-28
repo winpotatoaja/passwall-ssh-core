@@ -81,7 +81,16 @@ APP_CONTROL="$TMP/app/control/control"
 CORE_CONTROL="$TMP/core/control/control"
 LIBSSH2_CONTROL="$TMP/libssh2/control/control"
 BADVPN_CONTROL="$TMP/badvpn/control/control"
-check_meta "$APP_CONTROL" passwall-ssh 6.2.1-r8
+
+# The application package version is computed from PKG_VERSION/PKG_RELEASE
+# by build-app-ipk.sh. Read it from the package metadata instead of freezing
+# the merge script to one release number (which broke the r9 IPK builds).
+APP_VERSION="$(control_field "$APP_CONTROL" Version)"
+[ -n "$APP_VERSION" ] || {
+    echo "The application IPK has no Version field." >&2
+    exit 1
+}
+check_meta "$APP_CONTROL" passwall-ssh "$APP_VERSION"
 check_meta "$CORE_CONTROL" passwall-ssh-core 1.0.1-r3
 check_meta "$LIBSSH2_CONTROL" libssh2-1 1.11.1-r1
 check_meta "$BADVPN_CONTROL" badvpn-tun2socks 1.999.130-r5
@@ -195,7 +204,7 @@ tar -xzf "$OUTPUT_IPK" -C "$FINAL_OUTER"
 test "$(cat "$FINAL_OUTER/debian-binary")" = "2.0"
 tar -xOf "$FINAL_OUTER/control.tar.gz" ./control > "$TMP/final-check.control"
 [ "$(control_field "$TMP/final-check.control" Package)" = "passwall-ssh" ]
-[ "$(control_field "$TMP/final-check.control" Version)" = "6.2.1-r8" ]
+[ "$(control_field "$TMP/final-check.control" Version)" = "$APP_VERSION" ]
 [ "$(control_field "$TMP/final-check.control" Architecture)" = "$EXPECTED_ARCH" ]
 FINAL_DEPENDS=$(control_field "$TMP/final-check.control" Depends || true)
 if printf '%s\n' "$FINAL_DEPENDS" | grep -Eiq '(^|[,[:space:]])(passwall-ssh-core|libssh2|libssh2-1|badvpn-tun2socks)([,[:space:]]|$)'; then
@@ -218,7 +227,7 @@ done
 
 printf '%s\n' "PASS: created one OpenWrt IPK: $OUTPUT_IPK" \
     "Package: passwall-ssh" \
-    "Version: 6.2.1-r8" \
+    "Version: $APP_VERSION" \
     "Architecture: $EXPECTED_ARCH" \
     "Installed-Size: ${INSTALLED_SIZE} KiB" \
     "Dependencies: ${FINAL_DEPENDS:-none}"
