@@ -26,7 +26,8 @@ get_gateway_ip() {
 }
 
 pid_is_running() {
-    PID="$1"
+    local PID="$1"
+    local PID_STATE
     case "$PID" in
         ""|*[!0-9]*) return 1 ;;
     esac
