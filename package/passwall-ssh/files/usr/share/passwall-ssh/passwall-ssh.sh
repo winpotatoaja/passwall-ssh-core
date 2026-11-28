@@ -138,7 +138,7 @@ start_tun2socks() {
         return 1
     fi
     sleep 2
-    if ! kill -0 "$PID" 2>/dev/null; then
+    if ! pid_is_running "$PID"; then
         fatal "badvpn-tun2socks exited during startup!"
         return 1
     fi
@@ -251,7 +251,7 @@ start_dnsproxy() {
             DNS_READY=1
             break
         fi
-        if [ -n "$DNS_PID" ] && ! kill -0 "$DNS_PID" 2>/dev/null; then
+        if [ -n "$DNS_PID" ] && ! pid_is_running "$DNS_PID"; then
             break
         fi
         sleep 1
