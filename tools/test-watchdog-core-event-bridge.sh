@@ -23,7 +23,7 @@ grep -Fq '/etc/init.d/passwall-ssh restart &' "$WATCHDOG"
 grep -Fq 'handle_startup_events' "$WATCHDOG"
 
 FATAL_HANDLER="$(sed -n '/^fatal() {/,/^}/p' "$ROUTES")"
-! printf '%s\\n' "$FATAL_HANDLER" | grep -Eq '(^|[;&[:space:]])stop([[:space:]]|$)'
+! printf '%s\n' "$FATAL_HANDLER" | grep -Eq '(^|[;&[:space:]])stop([[:space:]]|$)'
 ! grep -Fq 'Starting rollback...' "$ROUTES"
 ! grep -Fq 'exit 1' "$ROUTES"
 grep -Fq 'need_restart' "$ROUTES"
