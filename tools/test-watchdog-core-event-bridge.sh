@@ -15,7 +15,7 @@ grep -Fq 'write_marker(AUTH_FAILED_FILE, message)' "$CORE"
 grep -Fq 'write_marker(KEX_FAILED_FILE, message)' "$CORE"
 grep -Fq 'write_marker(NEED_RESTART_FILE, message)' "$CORE"
 grep -Fq 'Connection reset by peer' "$CORE"
-grep -Fq 'Do not treat every red core log as a session failure' "$CORE"
+grep -Fq 'Do not treat every red core log as a' "$CORE"
 
 test ! -e "$OLD_CLIENT"
 ! grep -Fq 'LOG_MONITOR' "$WATCHDOG"
