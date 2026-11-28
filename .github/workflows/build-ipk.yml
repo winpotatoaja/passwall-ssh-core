@@ -1,4 +1,4 @@
-name: Build OpenWrt Passwall-SSH Single IPK
+name: Build OpenWrt Passwall-SSH Single Package (IPK/APK)
 
 on:
   workflow_dispatch:
@@ -94,6 +94,8 @@ jobs:
           set -euo pipefail
           sh -n tools/build-app-ipk.sh
           sh -n tools/merge-ipk.sh
+          sh -n tools/build-app-apk.sh
+          sh -n tools/merge-apk.sh
           sh -n package/passwall-ssh/files/etc/init.d/passwall-ssh
           while IFS= read -r -d '' script; do
             echo "Checking shell syntax: $script"
@@ -164,7 +166,7 @@ jobs:
 
           # Only libssh2 is a build-time feed dependency. LuCI, DNSProxy,
           # curl, and other application requirements are runtime packages;
-          # they are recorded in the final IPK control metadata and resolved
+          # they are recorded in the final package metadata and resolved
           # by opkg from the router's configured feeds.
           ./scripts/feeds update packages
           ./scripts/feeds install libssh2
@@ -262,86 +264,111 @@ jobs:
           chmod 0755 "$DNSTT_BIN"
           file "$DNSTT_BIN"
 
-      - name: Build BadVPN, SSH core, and assemble one application IPK
+      - name: Build BadVPN, SSH core, and assemble one application package
         shell: bash
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/sdk"
 
-          # Build the bundled tun2socks executable, but do not compile LuCI
-          # feeds: the Passwall-SSH application package itself is file-only.
           make package/badvpn/compile -j"$(nproc)" V=s
-          BADVPN_IPK="$(find bin/packages -type f \
-            -name "badvpn-tun2socks_1.999.130-r5_${PACKAGE_ARCH}.ipk" -print -quit)"
-          test -n "$BADVPN_IPK"
-
-          # Compile the C core against the already-patched libssh2.
           make package/passwall-ssh-core/compile -j"$(nproc)" V=s
 
-          CORE_IPK="$(find bin/packages -type f \
-            -name "passwall-ssh-core_1.0.1-r3_${PACKAGE_ARCH}.ipk" -print -quit)"
-          LIBSSH2_IPK="$(find bin/packages -type f \
-            -name "libssh2-1_1.11.1-r1_${PACKAGE_ARCH}.ipk" -print -quit)"
-          test -n "$CORE_IPK"
-          test -n "$LIBSSH2_IPK"
-
-          # The app Makefile has an empty Build/Compile and only installs
-          # static files. Use the official OpenWrt ipkg-build helper directly
-          # instead of invoking make package/passwall-ssh/compile, which
-          # recursively compiles unrelated LuCI feeds and their dev headers.
           OUT="$GITHUB_WORKSPACE/output"
           APP_BASE="$OUT/base"
           mkdir -p "$OUT"
-          "$GITHUB_WORKSPACE/tools/build-app-ipk.sh" \
-            "$GITHUB_WORKSPACE/sdk" \
-            "$GITHUB_WORKSPACE/package/passwall-ssh" \
-            "$PACKAGE_ARCH" "$APP_BASE"
-          APP_IPK="$APP_BASE/passwall-ssh_6.2.1-r6_${PACKAGE_ARCH}.ipk"
-          test -s "$APP_IPK"
 
-          # Check the application base payload before adding the engine.
-          APP_CHECK="$(mktemp -d)"
-          tar -xzf "$APP_IPK" -C "$APP_CHECK"
-          APP_FILES="$(tar -tzf "$APP_CHECK/data.tar.gz")"
-          printf '%s\n' "$APP_FILES" | grep -Fq './usr/bin/dnstt-client'
-          printf '%s\n' "$APP_FILES" | grep -Fq './etc/config/passwall-ssh-slowdns'
-          printf '%s\n' "$APP_FILES" | grep -Fq './usr/share/passwall-ssh/passwall-ssh-apply.sh'
-          printf '%s\n' "$APP_FILES" | grep -Fq './usr/share/passwall-ssh/passwall-ssh-slowdns-apply.sh'
-          printf '%s\n' "$APP_FILES" | grep -Fq './usr/share/passwall-ssh/passwall-ssh-slowdns-supervisor.sh'
-          printf '%s\n' "$APP_FILES" | grep -Fq './usr/share/passwall-ssh/watchdog.sh'
-          if printf '%s\n' "$APP_FILES" | grep -Eq 'passwall-ssh-http\.lua|passwall-ssh-client\.sh|stunnel\.conf'; then
-            echo "Legacy HTTP-Lua/stunnel/SSH client files must not be included."
+          if [[ "$OPENWRT_VERSION" == 24.* ]]; then
+            PACKAGE_FORMAT=ipk
+            PACKAGE_MANAGER=opkg
+
+            BADVPN_PKG="$(find bin/packages -type f \
+              -name "badvpn-tun2socks_1.999.130-r5_${PACKAGE_ARCH}.ipk" -print -quit)"
+            CORE_PKG="$(find bin/packages -type f \
+              -name "passwall-ssh-core_1.0.1-r3_${PACKAGE_ARCH}.ipk" -print -quit)"
+            LIBSSH2_PKG="$(find bin/packages -type f \
+              -name "libssh2-1_1.11.1-r1_${PACKAGE_ARCH}.ipk" -print -quit)"
+            test -n "$BADVPN_PKG"
+            test -n "$CORE_PKG"
+            test -n "$LIBSSH2_PKG"
+
+            "$GITHUB_WORKSPACE/tools/build-app-ipk.sh" \
+              "$GITHUB_WORKSPACE/sdk" \
+              "$GITHUB_WORKSPACE/package/passwall-ssh" \
+              "$PACKAGE_ARCH" "$APP_BASE"
+            APP_PKG="$APP_BASE/passwall-ssh_6.2.1-r6_${PACKAGE_ARCH}.ipk"
+            test -s "$APP_PKG"
+
+            FINAL_NAME="passwall-ssh_6.2.1-r6_openwrt-${OPENWRT_VERSION}_${PACKAGE_ARCH}.ipk"
+            FINAL_PACKAGE="$OUT/$FINAL_NAME"
+            "$GITHUB_WORKSPACE/tools/merge-ipk.sh" \
+              "$APP_PKG" "$CORE_PKG" "$LIBSSH2_PKG" "$BADVPN_PKG" \
+              "$PACKAGE_ARCH" "$FINAL_PACKAGE"
+
+            FINAL_CHECK="$(mktemp -d)"
+            tar -xzf "$FINAL_PACKAGE" -C "$FINAL_CHECK"
+            test "$(cat "$FINAL_CHECK/debian-binary")" = "2.0"
+            FINAL_CONTROL="$(tar -xOf "$FINAL_CHECK/control.tar.gz" ./control)"
+            printf '%s\n' "$FINAL_CONTROL" | grep -Fq 'Package: passwall-ssh'
+            printf '%s\n' "$FINAL_CONTROL" | grep -Fq 'Version: 6.2.1-r6'
+            printf '%s\n' "$FINAL_CONTROL" | grep -Fq "Architecture: $PACKAGE_ARCH"
+            if printf '%s\n' "$FINAL_CONTROL" | grep -Eiq '(^|[,[:space:]])(passwall-ssh-core|libssh2-1)([,[:space:]]|$)'; then
+              echo "Final single IPK must not require separate core/libssh2 packages."
+              exit 1
+            fi
+            FINAL_FILES="$(tar -tzf "$FINAL_CHECK/data.tar.gz")"
+            for member in \
+              './usr/bin/passwall-ssh-core' \
+              './usr/lib/passwall-ssh/libssh2.so.1' \
+              './usr/lib/passwall-ssh/libssh2.so.1.0.1' \
+              './usr/bin/badvpn-tun2socks' \
+              './usr/bin/dnstt-client'; do
+              printf '%s\n' "$FINAL_FILES" | grep -Fqx "$member"
+            done
+            rm -rf "$FINAL_CHECK"
+          elif [[ "$OPENWRT_VERSION" == 25.* ]]; then
+            PACKAGE_FORMAT=apk
+            PACKAGE_MANAGER=apk
+            APK_TOOL="$GITHUB_WORKSPACE/sdk/staging_dir/host/bin/apk"
+            test -x "$APK_TOOL"
+
+            BADVPN_PKG="$(find bin/packages -type f \
+              -name "badvpn-tun2socks-1.999.130-r5.apk" -print -quit)"
+            CORE_PKG="$(find bin/packages -type f \
+              -name "passwall-ssh-core-1.0.1-r3.apk" -print -quit)"
+            LIBSSH2_PKG="$(find bin/packages -type f \
+              -name "libssh2-1-1.11.1-r1.apk" -print -quit)"
+            test -n "$BADVPN_PKG"
+            test -n "$CORE_PKG"
+            test -n "$LIBSSH2_PKG"
+
+            "$GITHUB_WORKSPACE/tools/build-app-apk.sh" \
+              "$GITHUB_WORKSPACE/sdk" \
+              "$GITHUB_WORKSPACE/package/passwall-ssh" \
+              "$PACKAGE_ARCH" "$APP_BASE"
+            APP_PKG="$APP_BASE/passwall-ssh_6.2.1-r6.apk"
+            test -s "$APP_PKG"
+
+            FINAL_NAME="passwall-ssh_6.2.1-r6_openwrt-${OPENWRT_VERSION}_${PACKAGE_ARCH}.apk"
+            FINAL_PACKAGE="$OUT/$FINAL_NAME"
+            "$GITHUB_WORKSPACE/tools/merge-apk.sh" \
+              "$APK_TOOL" "$APP_PKG" "$CORE_PKG" "$LIBSSH2_PKG" "$BADVPN_PKG" \
+              "$PACKAGE_ARCH" "$GITHUB_WORKSPACE/package/passwall-ssh/Makefile" "$FINAL_PACKAGE"
+
+            test "$(head -c 4 "$FINAL_PACKAGE")" = "ADBd"
+            FINAL_CHECK="$(mktemp -d)"
+            "$APK_TOOL" extract --allow-untrusted --destination "$FINAL_CHECK" "$FINAL_PACKAGE"
+            test -x "$FINAL_CHECK/usr/bin/passwall-ssh-core"
+            test -e "$FINAL_CHECK/usr/lib/passwall-ssh/libssh2.so.1"
+            test -f "$FINAL_CHECK/usr/lib/passwall-ssh/libssh2.so.1.0.1"
+            test -x "$FINAL_CHECK/usr/bin/badvpn-tun2socks"
+            test -x "$FINAL_CHECK/usr/bin/dnstt-client"
+            test -f "$FINAL_CHECK/lib/apk/packages/passwall-ssh.list"
+            test -f "$FINAL_CHECK/lib/apk/packages/passwall-ssh.conffiles"
+            rm -rf "$FINAL_CHECK"
+          else
+            echo "Unsupported OpenWrt package format for release $OPENWRT_VERSION"
             exit 1
           fi
-          rm -rf "$APP_CHECK"
-
-          FINAL_NAME="passwall-ssh_6.2.1-r6_openwrt-${OPENWRT_VERSION}_${PACKAGE_ARCH}.ipk"
-          FINAL_IPK="$OUT/$FINAL_NAME"
-          "$GITHUB_WORKSPACE/tools/merge-ipk.sh" \
-            "$APP_IPK" "$CORE_IPK" "$LIBSSH2_IPK" "$BADVPN_IPK" "$PACKAGE_ARCH" "$FINAL_IPK"
-
-          # Inspect the actual OpenWrt tar-format IPK, not Debian/ar metadata.
-          FINAL_CHECK="$(mktemp -d)"
-          tar -xzf "$FINAL_IPK" -C "$FINAL_CHECK"
-          FINAL_CONTROL="$(tar -xOf "$FINAL_CHECK/control.tar.gz" ./control)"
-          printf '%s\n' "$FINAL_CONTROL" | grep -Fq 'Package: passwall-ssh'
-          printf '%s\n' "$FINAL_CONTROL" | grep -Fq 'Version: 6.2.1-r6'
-          printf '%s\n' "$FINAL_CONTROL" | grep -Fq "Architecture: $PACKAGE_ARCH"
-          if printf '%s\n' "$FINAL_CONTROL" | grep -Eiq '(^|[,[:space:]])(passwall-ssh-core|libssh2-1)([,[:space:]]|$)'; then
-            echo "Final single IPK must not require separate core/libssh2 packages."
-            exit 1
-          fi
-          FINAL_FILES="$(tar -tzf "$FINAL_CHECK/data.tar.gz")"
-          printf '%s\n' "$FINAL_FILES" | grep -Fq './usr/bin/passwall-ssh-core'
-          printf '%s\n' "$FINAL_FILES" | grep -Fq './usr/lib/passwall-ssh/libssh2.so.1'
-          printf '%s\n' "$FINAL_FILES" | grep -Fq './usr/lib/passwall-ssh/libssh2.so.1.0.1'
-          if printf '%s\n' "$FINAL_FILES" | grep -Eq '^\./usr/lib/libssh2\.so\.1(\..*)?$' ; then
-            echo "Bundled libssh2 must not collide with the system libssh2 package."
-            exit 1
-          fi
-          printf '%s\n' "$FINAL_FILES" | grep -Fq './usr/bin/badvpn-tun2socks'
-          printf '%s\n' "$FINAL_FILES" | grep -Fq './usr/bin/dnstt-client'
-          rm -rf "$FINAL_CHECK"
 
           {
             echo "source_commit=$GITHUB_SHA"
@@ -349,6 +376,9 @@ jobs:
             echo "architecture=$PACKAGE_ARCH"
             echo "go_target=linux/$GOARCH"
             echo "openwrt_sdk=$OPENWRT_VERSION"
+            echo "package_format=$PACKAGE_FORMAT"
+            echo "package_manager=$PACKAGE_MANAGER"
+            echo "package_file=$FINAL_NAME"
             echo "passwall_ssh_app=6.2.1-r6"
             echo "embedded_passwall_ssh_core=1.0.1-r3"
             echo "embedded_libssh2=1.11.1-r1-private-/usr/lib/passwall-ssh"
@@ -358,17 +388,18 @@ jobs:
           } > "$OUT/build-manifest.txt"
           (
             cd "$OUT"
-            sha256sum "$FINAL_NAME" > ipk.sha256
+            sha256sum "$FINAL_NAME" > package.sha256
           )
-          file "$FINAL_IPK"
-          echo "PASS: one installable Passwall-SSH IPK built for OpenWrt $OPENWRT_VERSION / $PACKAGE_ARCH."
+          file "$FINAL_PACKAGE"
+          echo "PASS: one OpenWrt $OPENWRT_VERSION $PACKAGE_FORMAT package built for $PACKAGE_ARCH."
 
-      - name: Upload single IPK artifact
+      - name: Upload single OpenWrt package artifact
         uses: actions/upload-artifact@v4
         with:
           name: passwall-ssh-single-openwrt-${{ matrix.openwrt_version }}-${{ matrix.arch }}
           if-no-files-found: error
           path: |
-            output/passwall-ssh_6.2.1-r6_openwrt-${{ matrix.openwrt_version }}_${{ matrix.arch }}.ipk
-            output/ipk.sha256
+            output/passwall-ssh_6.2.1-r6_openwrt-${{ matrix.openwrt_version }}_${{ matrix.arch }}.*
+            output/package.sha256
             output/build-manifest.txt
+

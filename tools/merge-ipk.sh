@@ -82,7 +82,7 @@ CORE_CONTROL="$TMP/core/control/control"
 LIBSSH2_CONTROL="$TMP/libssh2/control/control"
 BADVPN_CONTROL="$TMP/badvpn/control/control"
 check_meta "$APP_CONTROL" passwall-ssh 6.2.1-r6
-check_meta "$CORE_CONTROL" passwall-ssh-core 1.0.1-r2
+check_meta "$CORE_CONTROL" passwall-ssh-core 1.0.1-r3
 check_meta "$LIBSSH2_CONTROL" libssh2-1 1.11.1-r1
 check_meta "$BADVPN_CONTROL" badvpn-tun2socks 1.999.130-r5
 

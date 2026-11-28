@@ -16,7 +16,7 @@ define Package/passwall-ssh
 endef
 
 define Package/passwall-ssh/description
- LuCI application with regular SSH and SlowDNS transport modes. This single IPK
+ LuCI application with regular SSH and SlowDNS transport modes. This single package
  bundles passwall-ssh-core and the libssh2 runtime library. OpenSSL and zlib
  remain normal OpenWrt runtime dependencies. SlowDNS uses the bundled DNSTT
  client; BadVPN tun2socks and DNSProxy provide router routing.
