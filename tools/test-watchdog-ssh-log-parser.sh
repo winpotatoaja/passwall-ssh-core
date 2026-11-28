@@ -38,5 +38,7 @@ run_parser '<font color="#FF0000">[2026-11-28 00:00:01] no alternate upstream ad
 run_parser '<font color="#FF0000">[2026-11-28 00:00:01] [TLS-DIAG] TLS Engine handshake failed error=Operation timed out retryable=1 address=104.17.74.206:443</font>' none tls-retry
 run_parser '<font color="#FF0000">[2026-11-28 00:00:01] Connection reset by peer</font>' restart openssh-reset
 run_parser '<font color="#FF0000">[2026-11-28 00:00:01] SSH session disconnected</font>' restart ssh-disconnect
+run_parser 'libssh2_init failed' restart core-stderr
+run_parser 'Host and username are required' restart missing-config
 
 echo "PASS: watchdog SSH log parser classification fixtures"
