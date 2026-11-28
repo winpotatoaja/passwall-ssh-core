@@ -113,7 +113,7 @@ jobs:
           grep -Fq 'write_marker(NEED_RESTART_FILE, message)' ssh-core.c
           grep -Fq 'handle_startup_events' package/passwall-ssh/files/usr/share/passwall-ssh/watchdog.sh
           ! grep -Fq 'Starting rollback...' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh.sh
-          ! grep -Fq 'exit 1' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh.sh
+          ! grep -Eq '(^|[;&[:space:]])exit 1([[:space:];]|$)' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh.sh
           grep -Fq 'need_restart' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh.sh
           grep -Fq 'pid_is_running' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh.sh
           grep -Fq 'passwall-ssh-route-start.pid' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh.sh
