@@ -10,7 +10,6 @@ PAYLOAD_FILE="/usr/share/passwall-ssh/passwall-ssh.payload"
 CORE_PID_FILE="/var/run/passwall-ssh-core.pid"
 HOSTKEY_PIN_FILE="/tmp/etc/passwall-ssh.hostkey"
 WATCHDOG_PID_FILE="/var/run/passwall-ssh-watchdog.pid"
-LOG_MONITOR_PID_FILE="/var/run/passwall-ssh-client.pid"
 SLOWDNS_SUPERVISOR_PID="/var/run/passwall-ssh-slowdns.pid"
 LOCK="/var/run/passwall-ssh.control.lock"
 
@@ -102,7 +101,6 @@ _stop() {
 
     stop_slowdns_supervisor
     stop_pid_file "$WATCHDOG_PID_FILE"
-    stop_pid_file "$LOG_MONITOR_PID_FILE"
 
     if [ -f /tmp/state/passwall-ssh/current_rx ]; then
         mkdir -p /usr/share/passwall-ssh
@@ -129,6 +127,7 @@ _stop() {
 }
 
 _start() {
+    local FORCE_CLEANUP="${1:-0}"
     MODE="$(uci -q get passwall-ssh.main.transport_mode 2>/dev/null)"
     [ -n "$MODE" ] || MODE="ssh"
 
@@ -139,7 +138,7 @@ _start() {
     fi
 
     if [ "$ENABLE" != "1" ]; then
-        _stop
+        _stop "$FORCE_CLEANUP"
         rm -f "$HOSTKEY_PIN_FILE"
         return 0
     fi
@@ -147,7 +146,7 @@ _start() {
     HOSTKEY_PIN_ENABLED="$(uci -q get passwall-ssh.main.hostkey_pin 2>/dev/null)"
     [ "$HOSTKEY_PIN_ENABLED" = "1" ] || rm -f "$HOSTKEY_PIN_FILE"
 
-    _stop
+    _stop "$FORCE_CLEANUP"
     mkdir -p /tmp/etc
     touch "$LOG"
     echo "STARTING" > "$STATE_FILE"
@@ -211,38 +210,21 @@ start() {
 stop() {
     acquire_lock
     _stop 1
-    rm -f "$HOSTKEY_PIN_FILE"
+    rm -f "$HOSTKEY_PIN_FILE" /tmp/etc/passwall-ssh.retry /tmp/etc/passwall-ssh.is_retry
     release_lock
 }
 
-# Used only by the watchdog for automatic recovery. Keep the trusted
-# SSH host key across reconnects so a changed server key stays fail-closed.
-stop_keep_hostkey() {
+# Standard rc.common restart remains the watchdog entry point. Preserve the
+# TOFU pin and retry counter only for an automatic watchdog recovery.
+restart() {
     acquire_lock
-    _stop 1
-    release_lock
-}
-
-restart_keep_hostkey() {
-    acquire_lock
-    _start
+    if [ ! -f /tmp/etc/passwall-ssh.is_retry ]; then
+        rm -f "$HOSTKEY_PIN_FILE"
+    fi
+    _start 1
     local start_rc=$?
     release_lock
     return "$start_rc"
-}
-
-# Register these custom actions with OpenWrt rc.common. Without registration,
-# rc.common prints help instead of dispatching the watchdog's restart request.
-extra_command "restart_keep_hostkey" "Restart without clearing the pinned SSH host key"
-extra_command "stop_keep_hostkey" "Stop without clearing the pinned SSH host key"
-
-# A normal restart/reload applies user configuration (including a new
-# selected profile), so discard the previous profile's TOFU pin first.
-restart() {
-    acquire_lock
-    rm -f "$HOSTKEY_PIN_FILE"
-    _start
-    release_lock
 }
 
 reload() {
