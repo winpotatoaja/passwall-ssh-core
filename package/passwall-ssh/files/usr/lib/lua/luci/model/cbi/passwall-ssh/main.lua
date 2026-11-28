@@ -7,6 +7,7 @@ m = Map("passwall-ssh")
 if not m.uci:get("passwall-ssh", "main") then
     m.uci:section("passwall-ssh", "sshtls", "main", {
         enabled = "0",
+        hostkey_pin = "0",
         dns_proto = "UDP",
         dns_ip = "1.1.1.1"
     })
@@ -1202,7 +1203,7 @@ m.uci:foreach("passwall-ssh", "profile", function(p)
 end)
 
 hostkey_pin = s:option(Flag, "hostkey_pin", translate("SSH Host Pinned"),
-    translate("Automatically trust the first SSH server fingerprint and verify it on subsequent connections until the service is stopped."))
+    translate("Trust the first SSH server fingerprint and verify later connections. The pin survives automatic reconnects and is cleared by Stop; stop the service before switching to a different SSH server."))
 hostkey_pin.default = "0"
 hostkey_pin.rmempty = false
 
