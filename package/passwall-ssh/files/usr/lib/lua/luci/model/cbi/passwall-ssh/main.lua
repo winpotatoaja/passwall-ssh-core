@@ -341,7 +341,8 @@ header_ui.cfgvalue = function()
     .btn-disabled { background: rgba(128,128,128,0.3) !important; color: #999 !important; cursor: not-allowed !important; }
 
     .hide-main-fields #cbi-passwall-ssh-main-enabled,
-    .hide-main-fields #cbi-passwall-ssh-main-selected_profile { display: none !important; }
+    .hide-main-fields #cbi-passwall-ssh-main-selected_profile,
+    .hide-main-fields #cbi-passwall-ssh-main-hostkey_pin { display: none !important; }
 
     .hide-dns-fields #cbi-passwall-ssh-main-dns_proto,
     .hide-dns-fields #cbi-passwall-ssh-main-dns_ip,
@@ -1200,6 +1201,11 @@ m.uci:foreach("passwall-ssh", "profile", function(p)
     end
 end)
 
+hostkey_pin = s:option(Flag, "hostkey_pin", translate("SSH Host Pinned"),
+    translate("Automatically trust the first SSH server fingerprint and verify it on subsequent connections until the service is stopped."))
+hostkey_pin.default = "0"
+hostkey_pin.rmempty = false
+
 -- --- OPSI UNTUK TAB DNS ---
 dns_proto = s:option(ListValue, "dns_proto", translate("DNS Protocol"))
 dns_proto:value("UDP", "UDP")
@@ -1261,6 +1267,7 @@ end
 
 write_ssh_option_only(enabled)
 write_ssh_option_only(sel)
+write_ssh_option_only(hostkey_pin)
 write_ssh_option_only(dns_proto)
 write_ssh_option_only(dns_ip)
 write_ssh_option_only(dns_url)

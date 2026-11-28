@@ -8,6 +8,7 @@ STATE_FILE="/tmp/etc/passwall-ssh.state"
 ENV_FILE="/usr/share/passwall-ssh/passwall-ssh.env"
 PAYLOAD_FILE="/usr/share/passwall-ssh/passwall-ssh.payload"
 CORE_PID_FILE="/var/run/passwall-ssh-core.pid"
+HOSTKEY_PIN_FILE="/tmp/etc/passwall-ssh.hostkey"
 WATCHDOG_PID_FILE="/var/run/passwall-ssh-watchdog.pid"
 SLOWDNS_SUPERVISOR_PID="/var/run/passwall-ssh-slowdns.pid"
 LOCK="/var/run/passwall-ssh.control.lock"
@@ -132,8 +133,12 @@ _start() {
 
     if [ "$ENABLE" != "1" ]; then
         _stop
+        rm -f "$HOSTKEY_PIN_FILE"
         return 0
     fi
+
+    HOSTKEY_PIN_ENABLED="$(uci -q get passwall-ssh.main.hostkey_pin 2>/dev/null)"
+    [ "$HOSTKEY_PIN_ENABLED" = "1" ] || rm -f "$HOSTKEY_PIN_FILE"
 
     _stop
     mkdir -p /tmp/etc
@@ -199,6 +204,7 @@ start() {
 stop() {
     acquire_lock
     _stop
+    rm -f "$HOSTKEY_PIN_FILE"
     release_lock
 }
 

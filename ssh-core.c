@@ -28,6 +28,7 @@
 #include <sys/epoll.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <linux/sockios.h>
 #include <sys/time.h>
 #include <sys/uio.h>
@@ -1110,7 +1111,9 @@ typedef struct {
     int  allow_remote_socks;
     int  allow_http_200_tunnel;
     int  idle_timeout_sec;
-    char hostkey_fp[128]; /* Opsional: SHA256:<base64> atau 64-hex untuk pin host key */
+    char hostkey_fp[128]; /* Optional static SHA-256 host key pin */
+    char hostkey_file[256]; /* Runtime TOFU pin file */
+    int  hostkey_auto_pin;
     int  max_clients;
     int  log_backpressure;
     int  log_perf;
@@ -1209,7 +1212,22 @@ static int load_env(const char *path, app_cfg_t *cfg) {
         else if (!strcmp(k,"SNI")) snprintf(cfg->sni,sizeof(cfg->sni),"%s",v);
         else if (!strcmp(k,"SOCKS_ADDR")) snprintf(cfg->socks_addr,sizeof(cfg->socks_addr),"%s",v);
         else if (!strcmp(k,"HOSTKEY")) snprintf(cfg->hostkey_fp,sizeof(cfg->hostkey_fp),"%s",v);
-        else if (!strcmp(k,"DELAY")) {
+        else if (!strcmp(k,"HOSTKEY_FILE")) {
+            if (strlen(v) >= sizeof(cfg->hostkey_file)) {
+                log_red("HOSTKEY_FILE exceeds the %zu-byte limit",
+                        sizeof(cfg->hostkey_file) - 1U);
+                fclose(f);
+                return -1;
+            }
+            snprintf(cfg->hostkey_file, sizeof(cfg->hostkey_file), "%s", v);
+        } else if (!strcmp(k,"HOSTKEY_AUTO_PIN")) {
+            if (parse_int_range(v, 0, 1, &n) == 0) cfg->hostkey_auto_pin = n;
+            else {
+                log_red("HOSTKEY_AUTO_PIN must be 0 or 1");
+                fclose(f);
+                return -1;
+            }
+        } else if (!strcmp(k,"DELAY")) {
             if(parse_int_range(v,0,600000,&n)==0) cfg->delay_ms=n; else log_yellow("Invalid DELAY value; ignoring it");
         } else if (!strcmp(k,"KEEPALIVE")) {
             if(parse_int_range(v,0,3600,&n)==0) cfg->keepalive_sec=n; else log_yellow("Invalid KEEPALIVE value; ignoring it");
@@ -1688,6 +1706,106 @@ static void format_sha256_fp(const uint8_t digest[32], char *out, size_t out_sz)
     snprintf(out, out_sz, "SHA256:%s", b64);
 }
 
+static int read_hostkey_pin_file(const char *path, char *out, size_t out_sz) {
+    char data[160];
+    size_t used = 0;
+    ssize_t n;
+    struct stat st;
+    int fd;
+
+    if (!path || !*path || !out || out_sz == 0U) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    fd = open(path, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) return errno == ENOENT ? 0 : -1;
+
+    if (fstat(fd, &st) < 0) {
+        int saved_errno = errno;
+        close(fd);
+        errno = saved_errno;
+        return -1;
+    }
+    if (!S_ISREG(st.st_mode) || st.st_size <= 0 ||
+        st.st_size >= (off_t)sizeof(data)) {
+        close(fd);
+        errno = EINVAL;
+        return -1;
+    }
+
+    while (used < sizeof(data) - 1U) {
+        n = read(fd, data + used, sizeof(data) - 1U - used);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) {
+            int saved_errno = errno;
+            close(fd);
+            errno = saved_errno;
+            return -1;
+        }
+        if (n == 0) break;
+        used += (size_t)n;
+    }
+    if (close(fd) < 0) return -1;
+
+    if ((off_t)used != st.st_size) {
+        errno = EINVAL;
+        return -1;
+    }
+    data[used] = '\0';
+    trim_ws(data);
+    if (!data[0] || strlen(data) >= out_sz) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    snprintf(out, out_sz, "%s", data);
+    return 1;
+}
+
+/* Returns 1 when created, 0 when another process already created the file. */
+static int create_hostkey_pin_file(const char *path, const char *fingerprint) {
+    char data[128];
+    size_t len, written = 0;
+    ssize_t n;
+    int fd, saved_errno = 0;
+
+    if (!path || !*path || !fingerprint || !*fingerprint) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    int data_len = snprintf(data, sizeof(data), "%s\n", fingerprint);
+    if (data_len <= 0 || (size_t)data_len >= sizeof(data)) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, S_IRUSR | S_IWUSR);
+    if (fd < 0) return errno == EEXIST ? 0 : -1;
+
+    len = (size_t)data_len;
+    while (written < len) {
+        n = write(fd, data + written, len - written);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            saved_errno = n < 0 ? errno : EIO;
+            break;
+        }
+        written += (size_t)n;
+    }
+
+    if (saved_errno == 0 && fsync(fd) < 0) saved_errno = errno;
+    if (close(fd) < 0 && saved_errno == 0) saved_errno = errno;
+
+    if (saved_errno != 0) {
+        unlink(path);
+        errno = saved_errno;
+        return -1;
+    }
+    return 1;
+}
+
 static int verify_ssh_hostkey(LIBSSH2_SESSION *session, const app_cfg_t *cfg) {
     size_t hk_len = 0;
     int hk_type = LIBSSH2_HOSTKEY_TYPE_UNKNOWN;
@@ -1725,25 +1843,70 @@ static int verify_ssh_hostkey(LIBSSH2_SESSION *session, const app_cfg_t *cfg) {
     }
     log_blue("SSH Host Key (%s): %s", tname, fp_str);
 
-    if (cfg->hostkey_fp[0]) {
+    const char *expected_fp = cfg->hostkey_fp;
+    char auto_pin_fp[128] = "";
+    int automatic_pin = 0;
+
+    if (!expected_fp[0] && cfg->hostkey_auto_pin) {
+        if (!cfg->hostkey_file[0]) {
+            log_red("SSH host key pinning is enabled but HOSTKEY_FILE is not configured");
+            write_marker(KEX_FAILED_FILE, "hostkey pin file not configured");
+            return -1;
+        }
+
+        int pin_state = read_hostkey_pin_file(
+            cfg->hostkey_file, auto_pin_fp, sizeof(auto_pin_fp));
+
+        if (pin_state == 0) {
+            int create_state = create_hostkey_pin_file(cfg->hostkey_file, fp_str);
+            if (create_state == 1) {
+                log_blue("SSH Host Key pinned automatically (TOFU): %s", fp_str);
+                return 0;
+            }
+            if (create_state < 0) {
+                log_red("Failed to save SSH host key pin file: %s (%s)",
+                        cfg->hostkey_file, strerror(errno));
+                write_marker(KEX_FAILED_FILE, "hostkey pin save failed");
+                return -1;
+            }
+
+            /* A concurrent creator won the race; read and verify its value. */
+            pin_state = read_hostkey_pin_file(
+                cfg->hostkey_file, auto_pin_fp, sizeof(auto_pin_fp));
+        }
+
+        if (pin_state != 1) {
+            log_red("Failed to read a valid SSH host key pin file: %s (%s)",
+                    cfg->hostkey_file, strerror(errno));
+            write_marker(KEX_FAILED_FILE, "hostkey pin read failed");
+            return -1;
+        }
+
+        expected_fp = auto_pin_fp;
+        automatic_pin = 1;
+    }
+
+    if (expected_fp[0]) {
         uint8_t expected[32];
-        if (parse_sha256_fp(cfg->hostkey_fp, expected) < 0) {
-            log_red("Invalid HOSTKEY format: %s (use SHA256:<base64> or 64 hexadecimal characters)", cfg->hostkey_fp);
+        if (parse_sha256_fp(expected_fp, expected) < 0) {
+            log_red("Invalid HOSTKEY format: %s (use SHA256:<base64> or 64 hexadecimal characters)", expected_fp);
             write_marker(KEX_FAILED_FILE, "invalid hostkey config");
             return -1;
         }
         if (CRYPTO_memcmp(digest, expected, 32) != 0) {
-            log_red("SSH Host Key MISMATCH! Server=%s, Diharapkan=%s", fp_str, cfg->hostkey_fp);
+            log_red("SSH Host Key MISMATCH! Server=%s, Expected=%s", fp_str, expected_fp);
             write_marker(KEX_FAILED_FILE, "hostkey mismatch");
             return -1;
         }
-        log_blue("SSH Host Key terverifikasi (SHA-256 pin)");
+        if (automatic_pin)
+            log_blue("SSH Host Key verified (automatic SHA-256 pin)");
+        else
+            log_blue("SSH Host Key verified (configured SHA-256 pin)");
     } else {
         log_yellow("SSH host key is not pinned (optional: set HOSTKEY=%s for MITM protection)", fp_str);
     }
     return 0;
 }
-
 /* ============================================================
  * SOCKET, POLL & RESUMABLE HTTP RESPONSE STRIPPER (NON-BLOCKING)
  * ============================================================ */

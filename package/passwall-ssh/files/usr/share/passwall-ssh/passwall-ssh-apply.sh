@@ -33,6 +33,9 @@ TLS_TYPE="$(get_uci "$SECTION.tls_type")"
 SNI="$(get_uci "$SECTION.sni")"
 PAYLOAD_RAW="$(get_uci "$SECTION.payload")"
 UDPGW_PORT="$(get_uci "$SECTION.udpgw_port")"
+HOSTKEY_PIN_ENABLED="$(get_uci passwall-ssh.main.hostkey_pin)"
+[ "$HOSTKEY_PIN_ENABLED" = "1" ] || HOSTKEY_PIN_ENABLED="0"
+HOSTKEY_PIN_FILE="/tmp/etc/passwall-ssh.hostkey"
 
 [ -n "$HOST" ] || { log_error "FAILED: SSH host is required."; exit 1; }
 [ -n "$USERNAME" ] || { log_error "FAILED: SSH username is required."; exit 1; }
@@ -106,6 +109,12 @@ write_env PASSWORD "$PASSWORD"
 write_env PROXY "$PROXY"
 write_env PROXY_PORT "$PROXY_PORT"
 write_env SNI "$SNI"
+write_env HOSTKEY_AUTO_PIN "$HOSTKEY_PIN_ENABLED"
+if [ "$HOSTKEY_PIN_ENABLED" = "1" ]; then
+    write_env HOSTKEY_FILE "$HOSTKEY_PIN_FILE"
+else
+    rm -f "$HOSTKEY_PIN_FILE"
+fi
 write_env SOCKS_ADDR "127.0.0.1:1080"
 write_env UDPGW_PORT "$UDPGW_PORT"
 write_env DNS_PROTO "$DNS_PROTO"

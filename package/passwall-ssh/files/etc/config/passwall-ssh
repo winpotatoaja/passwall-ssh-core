@@ -3,6 +3,7 @@ config sshtls 'main'
 	option enabled '0'
 	option dns_proto 'TCP'
 	option selected_profile 'p_991a251a'
+	option hostkey_pin '0'
 	option dns_ip '1.1.1.1'
 
 config profile 'p_991a251a'

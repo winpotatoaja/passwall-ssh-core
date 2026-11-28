@@ -12,6 +12,7 @@ SSH_LOG="$RUN/core.log"
 CORE_ENV="$RUN/core.env"
 CORE_PID_FILE="$RUN/core.pid"
 CORE_BIN="/usr/bin/passwall-ssh-core"
+HOSTKEY_PIN_FILE="/tmp/etc/passwall-ssh.hostkey"
 DNSTT_LOG="$RUN/dnstt.log"
 
 DNSTT_BIN="/usr/bin/dnstt-client"
@@ -867,6 +868,14 @@ start_core() {
         printf 'HTTP_200_TUNNEL=0\n'
         printf 'LOG_BACKPRESSURE=0\n'
         printf 'LOG_PERF=0\n'
+        HOSTKEY_PIN_ENABLED="$(uci -q get passwall-ssh.main.hostkey_pin 2>/dev/null || true)"
+        [ "$HOSTKEY_PIN_ENABLED" = "1" ] || HOSTKEY_PIN_ENABLED="0"
+        printf 'HOSTKEY_AUTO_PIN=%s\n' "$HOSTKEY_PIN_ENABLED"
+        if [ "$HOSTKEY_PIN_ENABLED" = "1" ]; then
+            printf 'HOSTKEY_FILE=%s\n' "$HOSTKEY_PIN_FILE"
+        else
+            rm -f "$HOSTKEY_PIN_FILE"
+        fi
         printf 'CHACHA_WORKERS=auto\n'
         printf 'CHACHA_THRESHOLD_KIB=16\n'
     } > "$CORE_ENV" || {
@@ -1086,6 +1095,9 @@ elif [ "$AUTO_STOP" = "1" ]; then
 fi
 
 stop_children
+if [ "$AUTO_STOP" = "1" ]; then
+    rm -f "$HOSTKEY_PIN_FILE"
+fi
 write_status "$END_STATUS"
 if [ "$END_STATUS" = "ERROR" ]; then
     log_error "Service stopped because the SlowDNS configuration or startup process failed."
