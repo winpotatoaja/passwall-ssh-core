@@ -25,25 +25,25 @@ SlowDNS masih membutuhkan `dnstt-client` karena komponen itu adalah transport DN
 
 Nama paket yang dihasilkan:
 
-- `passwall-ssh_6.2.1-r6_openwrt-24.10.7_mipsel_24kc.ipk`
-- `passwall-ssh_6.2.1-r6_openwrt-24.10.7_x86_64.ipk`
-- `passwall-ssh_6.2.1-r6_openwrt-25.12.6_mipsel_24kc.apk`
-- `passwall-ssh_6.2.1-r6_openwrt-25.12.6_x86_64.apk`
+- `passwall-ssh_6.2.1-r7_openwrt-24.10.7_mipsel_24kc.ipk`
+- `passwall-ssh_6.2.1-r7_openwrt-24.10.7_x86_64.ipk`
+- `passwall-ssh_6.2.1-r7_openwrt-25.12.6_mipsel_24kc.apk`
+- `passwall-ssh_6.2.1-r7_openwrt-25.12.6_x86_64.apk`
 
 Pilih satu file sesuai **versi OpenWrt dan arsitektur** perangkat.
 
 ```sh
 # OpenWrt 24.10.7 — MT7621
-opkg install ./passwall-ssh_6.2.1-r6_openwrt-24.10.7_mipsel_24kc.ipk
+opkg install ./passwall-ssh_6.2.1-r7_openwrt-24.10.7_mipsel_24kc.ipk
 
 # OpenWrt 24.10.7 — x86/64
-opkg install ./passwall-ssh_6.2.1-r6_openwrt-24.10.7_x86_64.ipk
+opkg install ./passwall-ssh_6.2.1-r7_openwrt-24.10.7_x86_64.ipk
 
 # OpenWrt 25.12.6 — MT7621
-apk add --allow-untrusted ./passwall-ssh_6.2.1-r6_openwrt-25.12.6_mipsel_24kc.apk
+apk add --allow-untrusted ./passwall-ssh_6.2.1-r7_openwrt-25.12.6_mipsel_24kc.apk
 
 # OpenWrt 25.12.6 — x86/64
-apk add --allow-untrusted ./passwall-ssh_6.2.1-r6_openwrt-25.12.6_x86_64.apk
+apk add --allow-untrusted ./passwall-ssh_6.2.1-r7_openwrt-25.12.6_x86_64.apk
 ```
 
 Satu paket berisi aplikasi Passwall-SSH/LuCI, konfigurasi SSH dan SlowDNS, init service, watchdog, skrip routing, `passwall-ssh-core`, runtime `libssh2.so.1` privat di `/usr/lib/passwall-ssh/`, DNSTT client, dan BadVPN tun2socks. Salinan libssh2 privat ini tidak menimpa `/usr/lib/libssh2.so.1` milik paket sistem `libssh2-1`. Core menggunakan RUNPATH ke direktori privat; OpenSSL dan zlib tetap memakai library sistem.

@@ -296,10 +296,10 @@ jobs:
               "$GITHUB_WORKSPACE/sdk" \
               "$GITHUB_WORKSPACE/package/passwall-ssh" \
               "$PACKAGE_ARCH" "$APP_BASE"
-            APP_PKG="$APP_BASE/passwall-ssh_6.2.1-r6_${PACKAGE_ARCH}.ipk"
+            APP_PKG="$APP_BASE/passwall-ssh_6.2.1-r7_${PACKAGE_ARCH}.ipk"
             test -s "$APP_PKG"
 
-            FINAL_NAME="passwall-ssh_6.2.1-r6_openwrt-${OPENWRT_VERSION}_${PACKAGE_ARCH}.ipk"
+            FINAL_NAME="passwall-ssh_6.2.1-r7_openwrt-${OPENWRT_VERSION}_${PACKAGE_ARCH}.ipk"
             FINAL_PACKAGE="$OUT/$FINAL_NAME"
             sh "$GITHUB_WORKSPACE/tools/merge-ipk.sh" \
               "$APP_PKG" "$CORE_PKG" "$LIBSSH2_PKG" "$BADVPN_PKG" \
@@ -310,7 +310,7 @@ jobs:
             test "$(cat "$FINAL_CHECK/debian-binary")" = "2.0"
             FINAL_CONTROL="$(tar -xOf "$FINAL_CHECK/control.tar.gz" ./control)"
             printf '%s\n' "$FINAL_CONTROL" | grep -Fq 'Package: passwall-ssh'
-            printf '%s\n' "$FINAL_CONTROL" | grep -Fq 'Version: 6.2.1-r6'
+            printf '%s\n' "$FINAL_CONTROL" | grep -Fq 'Version: 6.2.1-r7'
             printf '%s\n' "$FINAL_CONTROL" | grep -Fq "Architecture: $PACKAGE_ARCH"
             if printf '%s\n' "$FINAL_CONTROL" | grep -Eiq '(^|[,[:space:]])(passwall-ssh-core|libssh2-1)([,[:space:]]|$)'; then
               echo "Final single IPK must not require separate core/libssh2 packages."
@@ -346,10 +346,10 @@ jobs:
               "$GITHUB_WORKSPACE/sdk" \
               "$GITHUB_WORKSPACE/package/passwall-ssh" \
               "$PACKAGE_ARCH" "$APP_BASE"
-            APP_PKG="$APP_BASE/passwall-ssh_6.2.1-r6.apk"
+            APP_PKG="$APP_BASE/passwall-ssh_6.2.1-r7.apk"
             test -s "$APP_PKG"
 
-            FINAL_NAME="passwall-ssh_6.2.1-r6_openwrt-${OPENWRT_VERSION}_${PACKAGE_ARCH}.apk"
+            FINAL_NAME="passwall-ssh_6.2.1-r7_openwrt-${OPENWRT_VERSION}_${PACKAGE_ARCH}.apk"
             FINAL_PACKAGE="$OUT/$FINAL_NAME"
             "$GITHUB_WORKSPACE/tools/merge-apk.sh" \
               "$APK_TOOL" "$GITHUB_WORKSPACE/sdk" "$APP_PKG" "$CORE_PKG" "$LIBSSH2_PKG" "$BADVPN_PKG" \
@@ -380,7 +380,7 @@ jobs:
             echo "package_format=$PACKAGE_FORMAT"
             echo "package_manager=$PACKAGE_MANAGER"
             echo "package_file=$FINAL_NAME"
-            echo "passwall_ssh_app=6.2.1-r6"
+            echo "passwall_ssh_app=6.2.1-r7"
             echo "embedded_passwall_ssh_core=1.0.1-r3"
             echo "embedded_libssh2=1.11.1-r1-private-/usr/lib/passwall-ssh"
             echo "embedded_dnstt_client=linux-$GOARCH"
@@ -397,10 +397,10 @@ jobs:
       - name: Upload single OpenWrt package artifact
         uses: actions/upload-artifact@v4
         with:
-          name: passwall-ssh-single-openwrt-${{ matrix.openwrt_version }}-${{ matrix.arch }}
+          name: passwall-ssh-r7-single-openwrt-${{ matrix.openwrt_version }}-${{ matrix.arch }}
           if-no-files-found: error
           path: |
-            output/passwall-ssh_6.2.1-r6_openwrt-${{ matrix.openwrt_version }}_${{ matrix.arch }}.*
+            output/passwall-ssh_6.2.1-r7_openwrt-${{ matrix.openwrt_version }}_${{ matrix.arch }}.*
             output/package.sha256
             output/build-manifest.txt
 
