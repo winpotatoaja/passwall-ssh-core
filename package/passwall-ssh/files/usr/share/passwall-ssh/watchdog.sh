@@ -11,6 +11,8 @@ STATE_FILE="/tmp/etc/passwall-ssh.state"
 AUTH_FAILED_FILE="/tmp/etc/passwall-ssh.auth_failed"
 KEX_FAILED_FILE="/tmp/etc/passwall-ssh.kex_failed"
 NEED_RESTART_FILE="/tmp/etc/passwall-ssh.need_restart"
+LOG_MONITOR_BIN="/usr/share/passwall-ssh/passwall-ssh-client.sh"
+LOG_MONITOR_PID_FILE="/var/run/passwall-ssh-client.pid"
 
 write_state() {
     printf '%s\n' "$1" > "$STATE_FILE.tmp"
@@ -197,6 +199,18 @@ rm -f /tmp/etc/passwall-ssh.auth_failed
 rm -f /tmp/etc/passwall-ssh.kex_failed
 rm -f /tmp/etc/passwall-ssh.need_restart
 
+# Start the legacy client-side log parser role before the core. The replacement
+# parser watches libssh2/core diagnostics; it does not spawn a second SSH login.
+if [ ! -r "$LOG_MONITOR_BIN" ]; then
+    trigger_restart "SSH diagnostic log parser is missing."
+fi
+LOG_START_LINES="$(wc -l < "$LOG" 2>/dev/null)"
+case "$LOG_START_LINES" in ""|*[!0-9]*) LOG_START_LINES=0 ;; esac
+LOG_SESSION_START="$(date '+%Y-%m-%d %H:%M:%S')"
+sh "$LOG_MONITOR_BIN" --watch "$LOG_START_LINES" "$LOG_SESSION_START" &
+LOG_MONITOR_PID=$!
+echo "$LOG_MONITOR_PID" > "$LOG_MONITOR_PID_FILE"
+
 "$CORE_BIN" -env "$ENV_FILE" -payload-file "$PAYLOAD_FILE" -log "$LOG" >/dev/null 2>&1 &
 CORE_PID=$!
 echo "$CORE_PID" > "$CORE_PID_FILE"
@@ -279,6 +293,11 @@ while true; do
         trigger_restart "Upstream Interface/Gateway Disconnected!"
     elif [ -n "$INITIAL_UPSTREAM_IF" ] && [ "$INITIAL_UPSTREAM_IF" != "$CURRENT_UPSTREAM_IF" ]; then
         trigger_restart "Upstream Interface Changed ($INITIAL_UPSTREAM_IF -> $CURRENT_UPSTREAM_IF)!"
+    fi
+
+    LOG_MONITOR_PID="$(cat "$LOG_MONITOR_PID_FILE" 2>/dev/null)"
+    if [ -z "$LOG_MONITOR_PID" ] || ! kill -0 "$LOG_MONITOR_PID" 2>/dev/null; then
+        trigger_restart "FATAL: SSH diagnostic log parser stopped unexpectedly!"
     fi
 
     CORE_PID="$(cat "$CORE_PID_FILE" 2>/dev/null)"
