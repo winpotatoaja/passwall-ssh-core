@@ -208,12 +208,17 @@ wait_port 1080 60
 /usr/share/passwall-ssh/passwall-ssh.sh start &
 
 LOOP_COUNTER=0
+STABLE_RESET_DONE=0
 while true; do
     sleep 2
     LOOP_COUNTER=$((LOOP_COUNTER + 1))
 
-    if [ "$LOOP_COUNTER" -eq 2 ]; then
+    # Do not reset retry count merely because SOCKS is ready. Routing and
+    # DNSProxy must both finish; passwall-ssh.sh writes CONNECTED only then.
+    if [ "$STABLE_RESET_DONE" = "0" ] &&
+       [ "$(cat "$STATE_FILE" 2>/dev/null)" = "CONNECTED" ]; then
         rm -f "$RETRY_FILE"
+        STABLE_RESET_DONE=1
     fi
 
     handle_startup_events
