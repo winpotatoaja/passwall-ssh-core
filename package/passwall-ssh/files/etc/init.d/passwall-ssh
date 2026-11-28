@@ -208,8 +208,25 @@ stop() {
     release_lock
 }
 
+# Used only by the watchdog for automatic recovery. Keep the trusted
+# SSH host key across reconnects so a changed server key stays fail-closed.
+stop_keep_hostkey() {
+    acquire_lock
+    _stop
+    release_lock
+}
+
+restart_keep_hostkey() {
+    acquire_lock
+    _start
+    release_lock
+}
+
+# A normal restart/reload applies user configuration (including a new
+# selected profile), so discard the previous profile's TOFU pin first.
 restart() {
     acquire_lock
+    rm -f "$HOSTKEY_PIN_FILE"
     _start
     release_lock
 }

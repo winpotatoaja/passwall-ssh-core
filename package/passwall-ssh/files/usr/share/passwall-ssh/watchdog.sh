@@ -33,7 +33,7 @@ trigger_stop() {
     log "Service stopped by Watchdog."
     write_state "STOPPED"
     rm -f "$RETRY_FILE"
-    /etc/init.d/passwall-ssh stop &
+    /etc/init.d/passwall-ssh stop_keep_hostkey &
     exit 0
 }
 
@@ -89,7 +89,7 @@ trigger_restart() {
 
         write_state "STARTING"
         touch /tmp/etc/passwall-ssh.is_retry
-        /etc/init.d/passwall-ssh restart &
+        /etc/init.d/passwall-ssh restart_keep_hostkey &
     else
         log "$REASON"
         log "Service Disabled | Stopping Service"
