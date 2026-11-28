@@ -301,7 +301,7 @@ jobs:
 
             FINAL_NAME="passwall-ssh_6.2.1-r6_openwrt-${OPENWRT_VERSION}_${PACKAGE_ARCH}.ipk"
             FINAL_PACKAGE="$OUT/$FINAL_NAME"
-            "$GITHUB_WORKSPACE/tools/merge-ipk.sh" \
+            sh "$GITHUB_WORKSPACE/tools/merge-ipk.sh" \
               "$APP_PKG" "$CORE_PKG" "$LIBSSH2_PKG" "$BADVPN_PKG" \
               "$PACKAGE_ARCH" "$FINAL_PACKAGE"
 
