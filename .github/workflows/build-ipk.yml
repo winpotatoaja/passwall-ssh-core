@@ -351,7 +351,7 @@ jobs:
             FINAL_NAME="passwall-ssh_6.2.1-r6_openwrt-${OPENWRT_VERSION}_${PACKAGE_ARCH}.apk"
             FINAL_PACKAGE="$OUT/$FINAL_NAME"
             "$GITHUB_WORKSPACE/tools/merge-apk.sh" \
-              "$APK_TOOL" "$APP_PKG" "$CORE_PKG" "$LIBSSH2_PKG" "$BADVPN_PKG" \
+              "$APK_TOOL" "$GITHUB_WORKSPACE/sdk" "$APP_PKG" "$CORE_PKG" "$LIBSSH2_PKG" "$BADVPN_PKG" \
               "$PACKAGE_ARCH" "$GITHUB_WORKSPACE/package/passwall-ssh/Makefile" "$FINAL_PACKAGE"
 
             test "$(head -c 4 "$FINAL_PACKAGE")" = "ADBd"

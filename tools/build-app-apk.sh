@@ -30,7 +30,38 @@ PKG_MAINTAINER=$(get_make_var PKG_MAINTAINER)
 PKG_LICENSE=$(get_make_var PKG_LICENSE)
 DEPENDS_RAW=$(sed -n 's/^[[:space:]]*DEPENDS:=[[:space:]]*//p' "$MAKEFILE" | head -n 1)
 [ -n "$DEPENDS_RAW" ] || { echo "Missing DEPENDS in Package/passwall-ssh." >&2; exit 1; }
-DEPENDS=$(printf '%s\n' "$DEPENDS_RAW" | tr '+' ' ' | sed 's/[(),]/ /g' | xargs)
+TARGET_STAGING=$(find "$SDK_DIR/staging_dir" -mindepth 1 -maxdepth 1 -type d -name 'target-*' -print -quit)
+[ -n "$TARGET_STAGING" ] || { echo "Target staging directory is missing in SDK." >&2; exit 1; }
+PKG_INFO_DIR="$TARGET_STAGING/pkginfo"
+
+# Match OpenWrt 25 package-pack.mk: append ABI versions from staging pkginfo,
+# except for kmod-* packages, which intentionally do not get ABI suffixes.
+format_apk_depends() {
+    raw=$1
+    result=
+    normalized=$(printf '%s\n' "$raw" | tr '+' ' ' | sed 's/[(),]/ /g')
+    for dep in $normalized; do
+        case "$dep" in
+            @*|'') continue ;;
+        esac
+        case "$dep" in
+            kmod-*) ;;
+            *)
+                version_file="$PKG_INFO_DIR/$dep.version"
+                if [ -s "$version_file" ]; then
+                    abi=$(tr -d '\r\n' < "$version_file")
+                    case "$dep" in
+                        *[0-9]) dep="$dep-$abi" ;;
+                        *) dep="$dep$abi" ;;
+                    esac
+                fi
+                ;;
+        esac
+        result="${result:+$result }$dep"
+    done
+    printf '%s' "$result"
+}
+DEPENDS=$(format_apk_depends "$DEPENDS_RAW")
 VERSION="${PKG_VERSION}-r${PKG_RELEASE}"
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/passwall-ssh-app-apk.XXXXXX")
