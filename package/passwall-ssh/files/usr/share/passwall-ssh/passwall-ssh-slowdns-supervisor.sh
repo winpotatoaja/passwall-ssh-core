@@ -98,16 +98,9 @@ log_server_banner() {
             print
             next
         }
-        in_banner && /\[SERVER MESSAGE\]/ {
-            print
-            next
-        }
-        in_banner && /End Server Message/ {
-            print
-            exit
-        }
         in_banner {
-            exit
+            print
+            if (/End Server Message/) exit
         }
     ' "$SSH_LOG" >> "$LOG" 2>/dev/null
 

@@ -917,7 +917,7 @@ static void log_server_message_line(const char *line, size_t line_len) {
             }
         }
         escaped[escaped_len] = '\0';
-        log_blue("[SERVER MESSAGE] %s", escaped);
+        log_blue("%s", escaped);
         offset += chunk;
     }
 }
