@@ -30,32 +30,30 @@ endef
 
 define Build/Prepare
 	test -s ./ssh-core.c
-	test -s ./tls_engine.c
-	test -s ./tls_engine.h
-	test -s ./libssh2_diag.h
-	test -s ./chacha_runtime_config.h
-	test -s ./client_event_token.h
-	test -s ./client_lifetime.c
-	test -s ./client_lifetime.h
-	test -s ./io_worker_completion_tracker.c
-	test -s ./io_worker_completion_tracker.h
-	test -s ./spsc_rb.h
-	test -s ./io_worker_pool.c
-	test -s ./io_worker_pool.h
-	mkdir -p $(PKG_BUILD_DIR)
-	$(CP) ./ssh-core.c ./tls_engine.c ./tls_engine.h ./libssh2_diag.h ./chacha_runtime_config.h $(PKG_BUILD_DIR)/
-	$(CP) ./client_event_token.h ./client_lifetime.c ./client_lifetime.h $(PKG_BUILD_DIR)/
-	$(CP) ./io_worker_completion_tracker.c ./io_worker_completion_tracker.h ./spsc_rb.h $(PKG_BUILD_DIR)/
-	$(CP) ./io_worker_pool.c ./io_worker_pool.h $(PKG_BUILD_DIR)/
+	test -s ./src/chacha_runtime_config.h
+	test -s ./src/client_event_token.h
+	test -s ./src/client_lifetime.c
+	test -s ./src/client_lifetime.h
+	test -s ./src/io_worker_completion_tracker.c
+	test -s ./src/io_worker_completion_tracker.h
+	test -s ./src/io_worker_pool.c
+	test -s ./src/io_worker_pool.h
+	test -s ./src/libssh2_diag.h
+	test -s ./src/spsc_rb.h
+	test -s ./src/tls_engine.c
+	test -s ./src/tls_engine.h
+	mkdir -p $(PKG_BUILD_DIR)/src
+	$(CP) ./ssh-core.c $(PKG_BUILD_DIR)/
+	$(CP) ./src/* $(PKG_BUILD_DIR)/src/
 endef
 
 define Build/Compile
-	$(TARGET_CC) $(TARGET_CPPFLAGS) $(CORE_ARCH_CPPFLAGS) $(TARGET_CFLAGS) -std=gnu11 -pthread \
+	$(TARGET_CC) $(TARGET_CPPFLAGS) -I$(PKG_BUILD_DIR)/src $(CORE_ARCH_CPPFLAGS) $(TARGET_CFLAGS) -std=gnu11 -pthread \
 		-Wall -Wextra \
 		-o $(PKG_BUILD_DIR)/passwall-ssh-core \
-		$(PKG_BUILD_DIR)/ssh-core.c $(PKG_BUILD_DIR)/tls_engine.c \
-		$(PKG_BUILD_DIR)/io_worker_pool.c $(PKG_BUILD_DIR)/client_lifetime.c \
-		$(PKG_BUILD_DIR)/io_worker_completion_tracker.c \
+		$(PKG_BUILD_DIR)/ssh-core.c $(PKG_BUILD_DIR)/src/tls_engine.c \
+		$(PKG_BUILD_DIR)/src/io_worker_pool.c $(PKG_BUILD_DIR)/src/client_lifetime.c \
+		$(PKG_BUILD_DIR)/src/io_worker_completion_tracker.c \
 		-L$(STAGING_DIR)/usr/lib $(TARGET_LDFLAGS) \
 		-Wl,-rpath-link,$(STAGING_DIR)/usr/lib \
 		-Wl,-rpath,/usr/lib/passwall-ssh \
