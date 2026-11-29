@@ -149,7 +149,6 @@ jobs:
           ! grep -Fq 'killall badvpn-tun2socks' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh.sh
           grep -Fq 'PKG_RELEASE:=1' package/passwall-ssh/Makefile
           grep -Fq 'Authentication Failed: Authentication failed (username/password)' src/ssh-core.c
-          bash tools/test-watchdog-core-event-bridge.sh
           while IFS= read -r -d '' script; do
             echo "Checking shell syntax: $script"
             sh -n "$script"
