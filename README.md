@@ -73,7 +73,7 @@ Paket core, libssh2, dan BadVPN hanya dibuat sebagai paket sementara di dalam SD
 
 ## Struktur produksi
 
-- Source C dan header SSH core berada di root.
+- Source C SSH core dan header pendukung berada di `src/`; `src/ssh-core.c` adalah file utama.
 - `package/passwall-ssh/files/` berisi UI LuCI, konfigurasi UCI SSH/SlowDNS, init service, watchdog, routing, serta binary DNSTT yang ditambahkan saat build.
 - `package/passwall-ssh/Makefile` adalah sumber metadata aplikasi dan dependensi runtime.
 - `package/badvpn/` berisi recipe BadVPN tun2socks.
