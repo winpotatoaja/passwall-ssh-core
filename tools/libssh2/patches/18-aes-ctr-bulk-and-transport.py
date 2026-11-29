@@ -636,7 +636,7 @@ def patch_transport_bulk_and_diag(root: Path, project_root: Path) -> None:
 
 
 def patch_core(project_root: Path) -> None:
-    core = project_root / "ssh-core.c"
+    core = project_root / "src/ssh-core.c"
     source = core.read_text()
     source = once(
         source,
