@@ -444,7 +444,7 @@ jobs:
           name: passwall-ssh-single-openwrt-${{ matrix.openwrt_version }}-${{ matrix.arch }}
           if-no-files-found: error
           path: |
-            output/passwall-ssh_${{ matrix.openwrt_version }}_${{ needs.setup.outputs.version }}_${{ matrix.arch }}.*
+            output/passwall-ssh_*_${{ needs.setup.outputs.version }}_${{ matrix.arch }}.*
             output/package.sha256
             output/build-manifest.txt
 
