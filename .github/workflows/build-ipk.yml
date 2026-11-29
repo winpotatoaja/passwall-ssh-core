@@ -373,7 +373,7 @@ jobs:
               './usr/lib/passwall-ssh/libssh2.so.1' \
               './usr/lib/passwall-ssh/libssh2.so.1.0.1' \
               './usr/bin/badvpn-tun2socks' \
-              './usr/bin/dnstt-client' \\
+              './usr/bin/dnstt-client' \
               './usr/share/licenses/passwall-ssh/LICENSE'; do
               printf '%s\n' "$FINAL_FILES" | grep -Fqx "$member"
             done
