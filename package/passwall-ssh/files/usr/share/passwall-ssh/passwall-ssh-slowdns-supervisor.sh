@@ -10,7 +10,7 @@ STATUS="/tmp/etc/passwall-ssh.state"
 LOG="/tmp/etc/passwall-ssh.log"
 SSH_LOG="$RUN/core.log"
 CORE_ENV="$RUN/core.env"
-CORE_PID_FILE="$RUN/core.pid"
+CORE_PID_FILE="/var/run/passwall-ssh-core.pid"
 CORE_BIN="/usr/bin/passwall-ssh-core"
 HOSTKEY_PIN_FILE="/tmp/etc/passwall-ssh.hostkey"
 DNSTT_LOG="$RUN/dnstt.log"
@@ -29,7 +29,7 @@ TUN_GATEWAY="172.25.0.2"
 SOCKS_PORT="1080"
 SOCKS_ADDR="127.0.0.1:$SOCKS_PORT"
 TUN2SOCKS_BIN="/usr/bin/badvpn-tun2socks"
-TUN2SOCKS_PID="$RUN/tun2socks.pid"
+TUN2SOCKS_PID="/var/run/passwall-ssh-tun2socks.pid"
 TUN_CREATED="$RUN/tun.created"
 RP_FILTER_BACKUP="$RUN/rp_filter.all"
 
@@ -300,17 +300,27 @@ read_config() {
     return 0
 }
 
+pid_is_running() {
+    _pid="$1"
+    case "$_pid" in
+        ""|*[!0-9]*) return 1 ;;
+    esac
+    [ -r "/proc/$_pid/stat" ] || return 1
+    _state=$(awk '{print $3}' "/proc/$_pid/stat" 2>/dev/null)
+    [ -n "$_state" ] && [ "$_state" != "Z" ] && [ "$_state" != "X" ]
+}
+
 terminate_pid() {
     target="$1"
     [ -n "$target" ] || return 0
-    if kill -0 "$target" 2>/dev/null; then
+    if pid_is_running "$target"; then
         kill "$target" 2>/dev/null
         _n=0
-        while kill -0 "$target" 2>/dev/null && [ "$_n" -lt 5 ]; do
+        while pid_is_running "$target" && [ "$_n" -lt 5 ]; do
             sleep 1
             _n=$((_n + 1))
         done
-        if kill -0 "$target" 2>/dev/null; then
+        if pid_is_running "$target"; then
             kill -9 "$target" 2>/dev/null
         fi
     fi
@@ -333,7 +343,7 @@ pid_alive() {
     [ -f "$_file" ] || return 1
     _pid=$(cat "$_file" 2>/dev/null) || return 1
     [ -n "$_pid" ] || return 1
-    kill -0 "$_pid" 2>/dev/null
+    pid_is_running "$_pid"
 }
 
 routing_fail() {
@@ -591,7 +601,7 @@ start_routing() {
     _pid=$!
     printf '%s\n' "$_pid" > "$TUN2SOCKS_PID"
     sleep 1
-    if ! kill -0 "$_pid" 2>/dev/null; then
+    if ! pid_is_running "$_pid"; then
         routing_fail "BadVPN tun2socks gagal dijalankan."
         return 1
     fi
@@ -710,7 +720,7 @@ start_dnstt_client() {
 
     DNSTT_PID=$!
     sleep 1
-    if ! kill -0 "$DNSTT_PID" 2>/dev/null; then
+    if ! pid_is_running "$DNSTT_PID"; then
         wait "$DNSTT_PID" 2>/dev/null
         _dnstt_rc=$?
         log_error "DNSTT client berhenti saat startup (exit code $_dnstt_rc)."
@@ -722,8 +732,10 @@ start_dnstt_client() {
 }
 
 dnstt_ready() {
-    # dnstt-client opens this port only after Noise NK and smux are ready.
-    port_listening "$DNSTT_LOCAL_PORT"
+    # Match the readiness log emitted after Noise NK and smux are established.
+    pid_is_running "$DNSTT_PID" &&
+        grep -Fq "local TCP listener ready at $DNSTT_LOCAL_ADDR (Noise NK and smux established)" "$DNSTT_LOG" 2>/dev/null &&
+        port_listening "$DNSTT_LOCAL_PORT"
 }
 
 append_dnstt_client_log() {
@@ -880,6 +892,7 @@ start_core() {
         printf 'PASSWORD=%s\n' "$SSH_PASSWORD"
         printf 'SOCKS_ADDR=%s\n' "$SOCKS_ADDR"
         printf 'VERIFY_TLS=0\n'
+        printf 'TLS_DIAG=0\n'
         printf 'KEEPALIVE=15\n'
         printf 'FIX_CRLF=1\n'
         printf 'ALLOW_REMOTE_SOCKS=0\n'
@@ -916,16 +929,17 @@ start_core() {
     SOCKS_OK=0
     SSH_WAIT_TIMEOUT=0
     while [ "$count" -lt "$SSH_AUTH_TIMEOUT" ] && [ "$STOPPING" = "0" ]; do
-        if grep -q '\[AUTH-DIAG\] authentication accepted via' "$SSH_LOG" 2>/dev/null; then
-            AUTH_OK=1
-            break
-        fi
         if [ -f /tmp/etc/passwall-ssh.auth_failed ] ||
            [ -f /tmp/etc/passwall-ssh.kex_failed ] ||
            [ -f /tmp/etc/passwall-ssh.need_restart ]; then
             break
         fi
-        if ! kill -0 "$CORE_PID" 2>/dev/null || ! kill -0 "$DNSTT_PID" 2>/dev/null; then
+        # ssh-core.c emits this only after SSH user authentication succeeds.
+        if grep -Fq 'Session Keys Established' "$SSH_LOG" 2>/dev/null; then
+            AUTH_OK=1
+            break
+        fi
+        if ! pid_is_running "$CORE_PID" || ! pid_is_running "$DNSTT_PID"; then
             break
         fi
         sleep 1
@@ -934,7 +948,7 @@ start_core() {
 
     if [ "$AUTH_OK" != "1" ] &&
        [ "$count" -ge "$SSH_AUTH_TIMEOUT" ] &&
-       kill -0 "$CORE_PID" 2>/dev/null &&
+       pid_is_running "$CORE_PID" &&
        [ "$STOPPING" = "0" ]; then
         SSH_WAIT_TIMEOUT=1
     fi
@@ -948,8 +962,9 @@ start_core() {
     _socks_wait=0
     while [ "$_socks_wait" -lt 10 ] &&
           [ "$STOPPING" = "0" ] &&
-          kill -0 "$CORE_PID" 2>/dev/null; do
-        if port_listening "$SOCKS_PORT"; then
+          pid_is_running "$CORE_PID"; do
+        if grep -Fq "SOCKS5 Listening : $SOCKS_ADDR" "$SSH_LOG" 2>/dev/null &&
+           port_listening "$SOCKS_PORT"; then
             SOCKS_OK=1
             break
         fi
@@ -1018,7 +1033,7 @@ else
             if start_dnstt_client; then
                 count=0
                 while [ "$count" -lt "$DNSTT_START_TIMEOUT" ] && [ "$STOPPING" = "0" ]; do
-                    if ! kill -0 "$DNSTT_PID" 2>/dev/null; then
+                    if ! pid_is_running "$DNSTT_PID"; then
                         wait "$DNSTT_PID" 2>/dev/null
                         _dnstt_rc=$?
                         log_error "DNSTT client exited before opening the local listener (exit code $_dnstt_rc)."
@@ -1049,8 +1064,8 @@ else
                         write_status "CONNECTED"
                         _tick=0
                         while [ "$STOPPING" = "0" ] &&
-                              kill -0 "$CORE_PID" 2>/dev/null &&
-                              kill -0 "$DNSTT_PID" 2>/dev/null &&
+                              pid_is_running "$CORE_PID" &&
+                              pid_is_running "$DNSTT_PID" &&
                               pid_alive "$TUN2SOCKS_PID"
                         do
                             _tick=$((_tick + 1))
