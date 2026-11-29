@@ -23,22 +23,6 @@ Kelola koneksi SSH atau SlowDNS langsung dari router. Passwall-SSH membuat tunne
 | <img src="https://img.shields.io/badge/SSH-TCP%20%2F%20TLS-2563EB?style=for-the-badge" alt="SSH TCP TLS"> | <img src="https://img.shields.io/badge/SlowDNS-DNSTT-7C3AED?style=for-the-badge" alt="SlowDNS DNSTT"> |
 | Terhubung ke server SSH melalui koneksi langsung atau proxy HTTP. Profil mendukung TLS, SNI, dan HTTP payload. | Menggunakan DNSTT untuk membawa koneksi SSH melalui jaringan DNS. Berguna saat jalur koneksi biasa tidak dapat digunakan. |
 
-## Cara kerja
-
-Passwall-SSH tidak hanya membuat koneksi SSH untuk satu aplikasi. Tunnel dapat digunakan sebagai jalur trafik router dan perangkat yang terhubung ke jaringan lokal.
-
-```mermaid
-flowchart LR
-    A["Router & perangkat LAN"] --> B["Interface TUN"]
-    B --> C["BadVPN tun2socks"]
-    C --> D["SOCKS5 lokal<br/>127.0.0.1:1080"]
-    D --> E["passwall-ssh-core"]
-    E -->|Mode SSH| F["Server SSH"]
-    E -->|Mode SlowDNS| G["DNSTT client"]
-    G --> H["Jaringan DNS"]
-    H --> F
-```
-
 ## Fitur
 
 - **Manajemen profil SSH** — simpan beberapa profil server beserta username, password, port, proxy, TLS, SNI, dan payload.
