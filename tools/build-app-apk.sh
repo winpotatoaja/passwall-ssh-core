@@ -8,6 +8,7 @@ fi
 
 SDK_DIR=$(CDPATH= cd -- "$1" && pwd)
 PACKAGE_DIR=$(CDPATH= cd -- "$2" && pwd)
+PROJECT_ROOT=$(CDPATH= cd -- "$PACKAGE_DIR/../.." && pwd)
 ARCH=$3
 OUTPUT_DIR=$4
 MAKEFILE="$PACKAGE_DIR/Makefile"
@@ -69,6 +70,10 @@ trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 ROOT="$TMP/root"
 mkdir -p "$ROOT"
 cp -a "$PACKAGE_DIR/files/." "$ROOT/"
+[ -s "$PROJECT_ROOT/LICENSE" ] || { echo "Root MIT license is missing." >&2; exit 1; }
+mkdir -p "$ROOT/usr/share/licenses/passwall-ssh"
+cp "$PROJECT_ROOT/LICENSE" "$ROOT/usr/share/licenses/passwall-ssh/LICENSE"
+chmod 0644 "$ROOT/usr/share/licenses/passwall-ssh/LICENSE"
 
 [ -f "$ROOT/etc/init.d/passwall-ssh" ] || { echo "Missing init script in package files." >&2; exit 1; }
 [ -f "$ROOT/etc/config/passwall-ssh" ] || { echo "Missing SSH UCI config." >&2; exit 1; }
@@ -126,4 +131,5 @@ mkdir -p "$CHECK"
 "$APK_TOOL" extract --allow-untrusted --destination "$CHECK" "$OUT"
 [ -f "$CHECK/etc/config/passwall-ssh" ]
 [ -f "$CHECK/etc/config/passwall-ssh-slowdns" ]
+[ -s "$CHECK/usr/share/licenses/passwall-ssh/LICENSE" ]
 echo "PASS: created OpenWrt 25 APK base package $OUT"
