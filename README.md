@@ -5,7 +5,7 @@
 **SSH tunneling untuk OpenWrt — dua pilihan jalur, satu kontrol dari LuCI.**
 
 <p>
-  <img src="https://img.shields.io/badge/OpenWrt-24.10%20%7C%2025.12-00A6A6?logo=openwrt&logoColor=white" alt="OpenWrt 24.10 dan 25.12">
+  <img src="https://img.shields.io/badge/OpenWrt-24.10.7%20%7C%2025.12.6-00A6A6?logo=openwrt&logoColor=white" alt="OpenWrt 24.10 dan 25.12">
   <img src="https://img.shields.io/badge/Target-MT7621%20%7C%20x86__64-blue" alt="MT7621 dan x86 64-bit">
   <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License">
 </p>
@@ -50,7 +50,7 @@ flowchart LR
 
 ## Dukungan perangkat
 
-Paket disiapkan untuk OpenWrt **24.10.x** dan **25.12.x**, dengan target arsitektur berikut:
+Paket disiapkan untuk OpenWrt **24.10.7** dan **25.12.6**, dengan target arsitektur berikut:
 
 | Perangkat / target | Arsitektur |
 |---|---|
