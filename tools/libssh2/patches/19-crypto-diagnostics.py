@@ -338,7 +338,7 @@ def patch_mac(root: Path) -> None:
 
 
 def patch_core(project: Path) -> None:
-    core = project / "ssh-core.c"
+    core = project / "src/ssh-core.c"
     source = core.read_text()
     old = (
         "    log_raw(\"[PERF-CTR] span_ms=%lld \"\n"
