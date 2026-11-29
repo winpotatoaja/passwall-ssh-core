@@ -79,7 +79,7 @@ def patch_diag(root, project):
              "} LIBSSH2_DIAG_TIMING;", "private snapshot fields")
     p.write_text(s)
 
-    p = project / "libssh2_diag.h"
+    p = project / "src/libssh2_diag.h"
     s = p.read_text()
     s = once(s, "    unsigned long long mac_sha256_setup_calls;\n} LIBSSH2_DIAG_TIMING;",
              "    unsigned long long mac_sha256_setup_calls;\n" + sf +
