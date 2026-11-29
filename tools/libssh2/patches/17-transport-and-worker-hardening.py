@@ -515,7 +515,7 @@ def patch_mips_asm_guard(root: Path) -> None:
 
 
 def patch_core_error_policy(project_root: Path) -> None:
-    path = project_root / "ssh-core.c"
+    path = project_root / "src/ssh-core.c"
     source = path.read_text()
     marker = "/* R63: fatal SSH integrity/protocol errors invalidate the upstream session. */"
     if marker in source:
