@@ -1,8 +1,8 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=passwall-ssh
-PKG_VERSION:=6.2.1
-PKG_RELEASE:=10
+PKG_VERSION:=7.0.1
+PKG_RELEASE:=1
 PKG_MAINTAINER:=avidemx
 PKG_LICENSE:=MIT
 
