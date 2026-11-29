@@ -47,6 +47,6 @@ run_patch 21-crypto-error-path-hardening.py
 
 test -s "$LIBSSH2_SRC/src/transport.c"
 test -s "$LIBSSH2_SRC/src/cipher-chachapoly.c"
-test -s "$PROJECT_ROOT/libssh2_diag.h"
+test -s "$PROJECT_ROOT/src/libssh2_diag.h"
 
 echo "PASS: libssh2 production patch set prepared."
