@@ -29,7 +29,7 @@ define Package/passwall-ssh-core/description
 endef
 
 define Build/Prepare
-	test -s ./ssh-core.c
+	test -s ./src/ssh-core.c
 	test -s ./src/chacha_runtime_config.h
 	test -s ./src/client_event_token.h
 	test -s ./src/client_lifetime.c
@@ -43,7 +43,6 @@ define Build/Prepare
 	test -s ./src/tls_engine.c
 	test -s ./src/tls_engine.h
 	mkdir -p $(PKG_BUILD_DIR)/src
-	$(CP) ./ssh-core.c $(PKG_BUILD_DIR)/
 	$(CP) ./src/* $(PKG_BUILD_DIR)/src/
 endef
 
@@ -51,7 +50,7 @@ define Build/Compile
 	$(TARGET_CC) $(TARGET_CPPFLAGS) -I$(PKG_BUILD_DIR)/src $(CORE_ARCH_CPPFLAGS) $(TARGET_CFLAGS) -std=gnu11 -pthread \
 		-Wall -Wextra \
 		-o $(PKG_BUILD_DIR)/passwall-ssh-core \
-		$(PKG_BUILD_DIR)/ssh-core.c $(PKG_BUILD_DIR)/src/tls_engine.c \
+		$(PKG_BUILD_DIR)/src/ssh-core.c $(PKG_BUILD_DIR)/src/tls_engine.c \
 		$(PKG_BUILD_DIR)/src/io_worker_pool.c $(PKG_BUILD_DIR)/src/client_lifetime.c \
 		$(PKG_BUILD_DIR)/src/io_worker_completion_tracker.c \
 		-L$(STAGING_DIR)/usr/lib $(TARGET_LDFLAGS) \
