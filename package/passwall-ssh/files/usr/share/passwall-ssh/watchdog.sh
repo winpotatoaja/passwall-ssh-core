@@ -116,21 +116,6 @@ trigger_restart() {
     exit 0
 }
 
-check_ipv6() {
-    local UPSTREAM_IF
-    UPSTREAM_IF="$(get_upstream_if)"
-    [ -z "$UPSTREAM_IF" ] && return
-
-    HAS_IPV6_IP="$(ip -6 addr show dev "$UPSTREAM_IF" scope global 2>/dev/null | grep -oE 'inet6 [23][0-9a-f:]+')"
-    HAS_IPV6_ROUTE="$(ip -6 route show default dev "$UPSTREAM_IF" 2>/dev/null)"
-
-    if [ -n "$HAS_IPV6_IP" ] || [ -n "$HAS_IPV6_ROUTE" ]; then
-        echo "<font color=\"#FF0000\">[$(date '+%Y-%m-%d %H:%M:%S')] FATAL: Public IPv6 detected on ($UPSTREAM_IF)!</font>" >> "$LOG"
-        echo "<font color=\"#FF0000\">[$(date '+%Y-%m-%d %H:%M:%S')] Service stopped. Please Disable IPv6!</font>" >> "$LOG"
-        trigger_stop
-    fi
-}
-
 handle_startup_events() {
     # Keep the original marker order: generic failure, authentication,
     # then SSH KEX/host-key failure.
@@ -186,7 +171,6 @@ log "Checking Upstream interface & Gateway..."
 write_state "STARTING"
 wait_for_upstream || trigger_restart "Upstream/Gateway not ready at startup!"
 INITIAL_UPSTREAM_IF="$(get_upstream_if)"
-check_ipv6
 
 if [ ! -x "$CORE_BIN" ]; then
     trigger_restart "passwall-ssh-core binary was not found."
