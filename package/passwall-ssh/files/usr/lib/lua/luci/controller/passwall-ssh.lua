@@ -114,21 +114,231 @@ end
 -- BACA CACHE UPDATE & AUTO-CHECK DENGAN NOTIF
 -- ==========================================
 function action_get_update_status()
+    local sys = require "luci.sys"
+    local fs = require "nixio.fs"
+    local cache_file = "/etc/passwall-ssh_update.json"
+
+    local stat = fs.stat(cache_file)
+    local current_time = os.time()
+    local needs_update = false
+
+    if not stat then
+        needs_update = true
+    else
+        math.randomseed(current_time)
+
+        local base_expiry = 86400
+        local jitter = math.random(-14400, 14400)
+        local target_expiry = base_expiry + jitter
+
+        local mtime = stat.mtime or 0
+        if (current_time - mtime) > target_expiry then
+            needs_update = true
+        end
+    end
+
+    if needs_update then
+        sys.call("/usr/bin/lua -e 'require(\"luci.controller.passwall-ssh\").do_background_update_check()' >/dev/null 2>&1 &")
+    end
+
+    local f = io.open(cache_file, "r")
+
     luci.http.header("Cache-Control", "no-cache, no-store, must-revalidate")
-    luci.http.prepare_content("application/json")
-    luci.http.write_json({ has_update = false, managed_by_package_feed = true })
+    luci.http.header("Pragma", "no-cache")
+    luci.http.header("Expires", "0")
+
+    if f then
+        local content = f:read("*all") or ""
+        f:close()
+        luci.http.prepare_content("application/json")
+        if content:match("^%s*{") then
+            luci.http.write(content)
+        else
+            luci.http.write('{"has_update": false}')
+        end
+    else
+        luci.http.prepare_content("application/json")
+        luci.http.write('{"has_update": false}')
+    end
 end
 
+-- ==========================================
+-- FUNGSI CHECK UPDATE
+-- ==========================================
 function do_background_update_check()
-    -- Coordinated app/core updates will be published as package-feed releases.
+    local sys = require "luci.sys"
+    local json = require "luci.jsonc"
+    local sys_info = get_system_info()
+
+    local proxy_url = "https://passwall-ssh.avidemuxvegas.workers.dev/"
+    local cmd = string.format("curl -sIL -m 10 '%shttps://github.com/avidemx/Passwall-SSH/releases/latest' 2>/dev/null | grep -i '^location:' | tail -n 1 | awk '{print $2}'", proxy_url)
+    local loc_header = sys.exec(cmd) or ""
+    loc_header = loc_header:gsub("[\r\n%s]+", "")
+
+    local raw_tag = loc_header:match("/releases/tag/([^/?#]+)")
+    if not raw_tag or raw_tag == "" then
+        local api_cmd = "curl -skLf -m 8 -H 'User-Agent: OpenWrt' 'https://api.github.com/repos/avidemx/Passwall-SSH/releases/latest' 2>/dev/null"
+        local api_res = sys.exec(api_cmd) or ""
+        local api_json = json.parse(api_res)
+        if api_json and api_json.tag_name then
+            raw_tag = api_json.tag_name
+        end
+    end
+
+    local result = { has_update = false }
+
+    if raw_tag and raw_tag ~= "" then
+        local latest_tag = raw_tag:gsub("^v", "")
+        local target_file = string.format("passwall-ssh_%s_%s_%s.%s",
+            sys_info.os_ver, latest_tag, sys_info.arch, sys_info.pkg_ext
+        )
+        local dl_url = string.format("%shttps://github.com/avidemx/Passwall-SSH/releases/download/%s/%s",
+            proxy_url, raw_tag, target_file
+        )
+
+        local clean_cur = tostring(sys_info.cur_ver):gsub("^v", ""):gsub("%-r%d+", ""):gsub("%-%d+$", ""):gsub("%s+", "")
+        local clean_latest = tostring(latest_tag):gsub("^v", ""):gsub("%-r%d+", ""):gsub("%-%d+$", ""):gsub("%s+", "")
+
+        if clean_latest ~= clean_cur then
+            result.has_update = true
+            result.latest_version = latest_tag
+            result.download_url = dl_url
+        end
+    end
+
+    local f = io.open("/etc/passwall-ssh_update.json", "w")
+    if f then
+        f:write(json.stringify(result))
+        f:close()
+    end
 end
 
 function action_do_app_update()
+    local sys = require "luci.sys"
+    local fs = require "nixio.fs"
+    local dl_url = luci.http.formvalue("url") or ""
+
+    local is_local_file = (fs.stat(dl_url, "type") == "reg")
+    local is_valid_http = dl_url:match("^https?://") and not dl_url:match("[%s\"'`$\\;|&<>()]")
+
+    if not is_local_file and not is_valid_http then
+        luci.http.prepare_content("application/json")
+        luci.http.write_json({ status = "error", message = "URL update tidak valid" })
+        return
+    end
+
+    local sys_info = get_system_info()
+    local ext = sys_info.pkg_ext
+
+    local sh_script = string.format([[#!/bin/sh
+URL='%s'
+EXT='%s'
+PKG_FILE="/tmp/passwall_update_pkg.${EXT}"
+LOG_FILE="/tmp/etc/passwall-ssh.log"
+
+mkdir -p /tmp/etc
+echo "=== [UPDATE] Memulai Proses Update ===" > "$LOG_FILE"
+
+# 1. Download / Copy Package
+rm -f /tmp/passwall_update_pkg*
+if [ -f "$URL" ]; then
+    cp -f "$URL" "$PKG_FILE"
+else
+    echo "Downloading package..." >> "$LOG_FILE"
+    curl -skL -m 60 "$URL" -o "$PKG_FILE" >> "$LOG_FILE" 2>&1
+fi
+
+if [ ! -s "$PKG_FILE" ]; then
+    echo "ERROR: Download gagal atau file kosong" >> "$LOG_FILE"
+    exit 1
+fi
+
+# 2. Backup Config Settingan & Cek Status Aktif
+echo "Membackup konfigurasi..." >> "$LOG_FILE"
+cp -f /etc/config/passwall-ssh /tmp/passwall-ssh.bak 2>/dev/null
+cp -f /etc/config/passwall-ssh-slowdns /tmp/passwall-ssh-slowdns.bak 2>/dev/null
+ENABLED=$(uci -q get passwall-ssh.main.enabled || echo "0")
+SD_ENABLED=$(uci -q get passwall-ssh-slowdns.SlowDNS.enabled || echo "0")
+
+# 3. Stop Service Lama
+echo "Menghentikan service lama..." >> "$LOG_FILE"
+if [ -x "/etc/init.d/passwall-ssh" ]; then
+    /etc/init.d/passwall-ssh stop >/dev/null 2>&1
+    /etc/init.d/firewall restart >/dev/null 2>&1
+fi
+
+sleep 6
+
+# 4. Install Package
+echo "Mengekstrak dan Menginstal Package..." >> "$LOG_FILE"
+INSTALL_STATUS=0
+if [ "$EXT" = "apk" ] || command -v apk >/dev/null 2>&1; then
+    apk add --repositories-file /dev/null --no-network --allow-untrusted --force-overwrite "$PKG_FILE" >> "$LOG_FILE" 2>&1
+    INSTALL_STATUS=$?
+else
+    opkg install --force-overwrite "$PKG_FILE" >> "$LOG_FILE" 2>&1
+    INSTALL_STATUS=$?
+fi
+
+if [ $INSTALL_STATUS -ne 0 ]; then
+    if grep -q "Installing file to" "$LOG_FILE"; then
+        echo "Warning: Error pada script post-upgrade apk (127). Diabaikan karena file sukses terinstal." >> "$LOG_FILE"
+        INSTALL_STATUS=0
+    else
+        echo "ERROR: Install gagal dengan kode $INSTALL_STATUS" >> "$LOG_FILE"
+        [ -f /tmp/passwall-ssh.bak ] && cp -f /tmp/passwall-ssh.bak /etc/config/passwall-ssh
+        [ -f /tmp/passwall-ssh-slowdns.bak ] && cp -f /tmp/passwall-ssh-slowdns.bak /etc/config/passwall-ssh-slowdns
+        exit 1
+    fi
+fi
+
+# 5. Restore Config & Hapus Notifikasi
+echo "Mengembalikan konfigurasi..." >> "$LOG_FILE"
+if [ -f /tmp/passwall-ssh.bak ]; then
+    cp -f /tmp/passwall-ssh.bak /etc/config/passwall-ssh
+    rm -f /tmp/passwall-ssh.bak
+fi
+if [ -f /tmp/passwall-ssh-slowdns.bak ]; then
+    cp -f /tmp/passwall-ssh-slowdns.bak /etc/config/passwall-ssh-slowdns
+    rm -f /tmp/passwall-ssh-slowdns.bak
+fi
+
+# Menghapus file cache status notifikasi supaya tombol menghilang
+rm -f /etc/passwall-ssh_update.json
+
+# 6. Bersihkan cache
+rm -f "$PKG_FILE" /tmp/do_pw_update.sh /etc/config/passwall-ssh-opkg /etc/config/passwall-ssh.apk-new etc/config/passwall-ssh-slowdns.apk-new
+rm -rf /tmp/luci-indexcache /tmp/luci-modulecache /tmp/luci-indexcache.*
+
+# 7. Start kembali jika sebelumnya aktif
+if { [ "$ENABLED" = "1" ] || [ "$SD_ENABLED" = "1" ]; } && [ -x "/etc/init.d/passwall-ssh" ]; then
+    echo "Menjalankan ulang service..." >> "$LOG_FILE"
+    /etc/init.d/passwall-ssh enable >/dev/null 2>&1
+    /etc/init.d/passwall-ssh restart >/dev/null 2>&1 &
+fi
+
+echo "=== [UPDATE] Berhasil Diselesaikan ===" >> "$LOG_FILE"
+exit 0
+]], dl_url, ext)
+
+    local f = io.open("/tmp/do_pw_update.sh", "w")
+    if f then
+        f:write(sh_script)
+        f:close()
+    else
+        luci.http.prepare_content("application/json")
+        luci.http.write_json({ status = "error", message = "Gagal membuat script update" })
+        return
+    end
+
+    local ret = sys.call("sh /tmp/do_pw_update.sh")
+
     luci.http.prepare_content("application/json")
-    luci.http.write_json({
-        status = "error",
-        message = "Pembaruan otomatis belum tersedia. Pasang paket Passwall-SSH, passwall-ssh-core, dan libssh2 dari satu rilis yang sama."
-    })
+    if ret == 0 then
+        luci.http.write_json({ status = "success" })
+    else
+        luci.http.write_json({ status = "error", message = "Update gagal. Silahkan periksa Log." })
+    end
 end
 
 function action_check_services()
