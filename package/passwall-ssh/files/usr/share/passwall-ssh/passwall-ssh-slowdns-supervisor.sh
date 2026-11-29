@@ -16,8 +16,8 @@ DNSTT_LOG="$RUN/dnstt.log"
 DNSTT_BIN="/usr/bin/dnstt-client"
 DNSTT_LOCAL_PORT="2222"
 DNSTT_LOCAL_ADDR="127.0.0.1:$DNSTT_LOCAL_PORT"
-DNSTT_NOISE_TIMEOUT="60s"
-DNSTT_START_TIMEOUT=70
+DNSTT_NOISE_TIMEOUT="20s"
+DNSTT_START_TIMEOUT=25
 
 TUN_DEV="tun0"
 TUN_IP="172.25.0.1/30"
@@ -48,7 +48,7 @@ rm -f /tmp/etc/passwall-ssh-slowdns-dnstt.log /tmp/etc/passwall-ssh-slowdns-rout
 SSH_PID=""
 DNSTT_PID=""
 STOPPING=0
-SSH_AUTH_TIMEOUT=60
+SSH_AUTH_TIMEOUT=20
 SSH_TIMEOUT_LIMIT=10
 SSH_TIMEOUT_COUNT=0
 AUTO_STOP=0
@@ -1054,7 +1054,7 @@ else
                 sshpass -e ssh -l "$SSH_USERNAME" \
                     -p "$DNSTT_LOCAL_PORT" \
                     -v -E "$SSH_LOG" -N -D "$SOCKS_ADDR" \
-                    -o ConnectTimeout=30 \
+                    -o ConnectTimeout=15 \
                     -o ExitOnForwardFailure=yes \
                     -o ServerAliveInterval=15 \
                     -o ServerAliveCountMax=3 \
