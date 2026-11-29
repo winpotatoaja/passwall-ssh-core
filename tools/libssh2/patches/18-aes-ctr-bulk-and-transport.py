@@ -536,7 +536,7 @@ def patch_transport_bulk_and_diag(root: Path, project_root: Path) -> None:
     )
     priv.write_text(source)
 
-    public_header = project_root / "libssh2_diag.h"
+    public_header = project_root / "src/libssh2_diag.h"
     source = public_header.read_text()
     source = once(
         source,
