@@ -1,32 +1,37 @@
-# Production build workflow; supports native OpenWrt 24 IPK and OpenWrt 25 APK. Build r10 with optional SSH host key pinning.
-# Branch-triggered verification for the watchdog core-classification experiment.
-name: Build OpenWrt Passwall-SSH Single Package (IPK/APK)
+# Release build workflow. Version and release tag are sourced from the root VERSION file.
+name: Build and Release Passwall-SSH (OpenWrt 24 IPK / OpenWrt 25 APK)
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-      - fix/watchdog-ssh-log-driven-recovery
-    paths:
-      - 'Makefile'
-      - '*.c'
-      - '*.h'
-      - 'tools/**'
-      - 'package/**'
-      - 'go-dnstt/**'
-      - 'VERSION'
-      - 'README.md'
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-openwrt-passwall-ssh-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  setup:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.read_version.outputs.version }}
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+      - name: Read and validate VERSION
+        id: read_version
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s VERSION
+          VERSION="$(tr -d '[:space:]' < VERSION)"
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Release version: $VERSION"
+
   build:
+    needs: setup
     name: OpenWrt ${{ matrix.openwrt_version }} / ${{ matrix.target }}/${{ matrix.subtarget }} / ${{ matrix.arch }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -75,6 +80,7 @@ jobs:
             sdk_file: openwrt-sdk-25.12.6-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst
             sdk_sha256: 1864152619092e781fa36a401960c8e9ae42d6a364c44ee5f0b197ca5f3c0fcc
     env:
+      APP_VERSION: ${{ needs.setup.outputs.version }}
       OPENWRT_VERSION: ${{ matrix.openwrt_version }}
       TARGET: ${{ matrix.target }}
       SUBTARGET: ${{ matrix.subtarget }}
@@ -89,6 +95,15 @@ jobs:
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
+
+      - name: Apply release version from VERSION
+        shell: bash
+        run: |
+          set -euo pipefail
+          sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=$APP_VERSION/" package/passwall-ssh/Makefile
+          sed -i 's/^PKG_RELEASE:=.*/PKG_RELEASE:=1/' package/passwall-ssh/Makefile
+          grep -Fx "PKG_VERSION:=$APP_VERSION" package/passwall-ssh/Makefile
+          grep -Fx 'PKG_RELEASE:=1' package/passwall-ssh/Makefile
 
       - name: Validate core-owned watchdog events and packaging scripts
         shell: bash
@@ -124,7 +139,7 @@ jobs:
           grep -Fq 'is_retry' package/passwall-ssh/files/etc/init.d/passwall-ssh
           ! grep -Fq 'killall dnsproxy' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh.sh
           ! grep -Fq 'killall badvpn-tun2socks' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh.sh
-          grep -Fq 'PKG_RELEASE:=10' package/passwall-ssh/Makefile
+          grep -Fq 'PKG_RELEASE:=1' package/passwall-ssh/Makefile
           grep -Fq 'Authentication Failed: Authentication failed (username/password)' ssh-core.c
           bash tools/test-watchdog-core-event-bridge.sh
           while IFS= read -r -d '' script; do
@@ -325,10 +340,10 @@ jobs:
               "$GITHUB_WORKSPACE/sdk" \
               "$GITHUB_WORKSPACE/package/passwall-ssh" \
               "$PACKAGE_ARCH" "$APP_BASE"
-            APP_PKG="$APP_BASE/passwall-ssh_6.2.1-r10_${PACKAGE_ARCH}.ipk"
+            APP_PKG="$APP_BASE/passwall-ssh_${APP_VERSION}-r1_${PACKAGE_ARCH}.ipk"
             test -s "$APP_PKG"
 
-            FINAL_NAME="passwall-ssh_6.2.1-r10_openwrt-${OPENWRT_VERSION}_${PACKAGE_ARCH}.ipk"
+            FINAL_NAME="passwall-ssh_${OPENWRT_VERSION%%.*}_${APP_VERSION}_${PACKAGE_ARCH}.ipk"
             FINAL_PACKAGE="$OUT/$FINAL_NAME"
             sh "$GITHUB_WORKSPACE/tools/merge-ipk.sh" \
               "$APP_PKG" "$CORE_PKG" "$LIBSSH2_PKG" "$BADVPN_PKG" \
@@ -339,7 +354,7 @@ jobs:
             test "$(cat "$FINAL_CHECK/debian-binary")" = "2.0"
             FINAL_CONTROL="$(tar -xOf "$FINAL_CHECK/control.tar.gz" ./control)"
             printf '%s\n' "$FINAL_CONTROL" | grep -Fq 'Package: passwall-ssh'
-            printf '%s\n' "$FINAL_CONTROL" | grep -Fq 'Version: 6.2.1-r10'
+            printf '%s\n' "$FINAL_CONTROL" | grep -Fq "Version: ${APP_VERSION}-r1"
             printf '%s\n' "$FINAL_CONTROL" | grep -Fq "Architecture: $PACKAGE_ARCH"
             if printf '%s\n' "$FINAL_CONTROL" | grep -Eiq '(^|[,[:space:]])(passwall-ssh-core|libssh2-1)([,[:space:]]|$)'; then
               echo "Final single IPK must not require separate core/libssh2 packages."
@@ -375,10 +390,10 @@ jobs:
               "$GITHUB_WORKSPACE/sdk" \
               "$GITHUB_WORKSPACE/package/passwall-ssh" \
               "$PACKAGE_ARCH" "$APP_BASE"
-            APP_PKG="$APP_BASE/passwall-ssh_6.2.1-r10.apk"
+            APP_PKG="$APP_BASE/passwall-ssh_${APP_VERSION}-r1.apk"
             test -s "$APP_PKG"
 
-            FINAL_NAME="passwall-ssh_6.2.1-r10_openwrt-${OPENWRT_VERSION}_${PACKAGE_ARCH}.apk"
+            FINAL_NAME="passwall-ssh_${OPENWRT_VERSION%%.*}_${APP_VERSION}_${PACKAGE_ARCH}.apk"
             FINAL_PACKAGE="$OUT/$FINAL_NAME"
             "$GITHUB_WORKSPACE/tools/merge-apk.sh" \
               "$APK_TOOL" "$GITHUB_WORKSPACE/sdk" "$APP_PKG" "$CORE_PKG" "$LIBSSH2_PKG" "$BADVPN_PKG" \
@@ -409,7 +424,7 @@ jobs:
             echo "package_format=$PACKAGE_FORMAT"
             echo "package_manager=$PACKAGE_MANAGER"
             echo "package_file=$FINAL_NAME"
-            echo "passwall_ssh_app=6.2.1-r10"
+            echo "passwall_ssh_app=${APP_VERSION}-r1"
             echo "embedded_passwall_ssh_core=1.0.1-r3"
             echo "embedded_libssh2=1.11.1-r1-private-/usr/lib/passwall-ssh"
             echo "embedded_dnstt_client=linux-$GOARCH"
@@ -426,10 +441,47 @@ jobs:
       - name: Upload single OpenWrt package artifact
         uses: actions/upload-artifact@v4
         with:
-          name: passwall-ssh-r10-single-openwrt-${{ matrix.openwrt_version }}-${{ matrix.arch }}
+          name: passwall-ssh-single-openwrt-${{ matrix.openwrt_version }}-${{ matrix.arch }}
           if-no-files-found: error
           path: |
-            output/passwall-ssh_6.2.1-r10_openwrt-${{ matrix.openwrt_version }}_${{ matrix.arch }}.*
+            output/passwall-ssh_${{ matrix.openwrt_version }}_${{ needs.setup.outputs.version }}_${{ matrix.arch }}.*
             output/package.sha256
             output/build-manifest.txt
 
+
+  release:
+    needs: [setup, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Prepare release checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          find . -maxdepth 1 -type f \\( -name '*.ipk' -o -name '*.apk' \\) -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+          test -s SHA256SUMS
+          ls -lh
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.setup.outputs.version }}
+          name: Passwall-SSH v${{ needs.setup.outputs.version }}
+          body: |
+            Passwall-SSH release v${{ needs.setup.outputs.version }}.
+
+            OpenWrt 24 packages use IPK; OpenWrt 25 packages use APK.
+            Architectures: mipsel_24kc and x86_64.
+
+            See SHA256SUMS for package checksums.
+          draft: false
+          prerelease: false
+          make_latest: true
+          overwrite_files: true
+          files: release-assets/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
