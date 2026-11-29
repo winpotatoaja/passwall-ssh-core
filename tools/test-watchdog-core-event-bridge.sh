@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-CORE="$ROOT/ssh-core.c"
+CORE="$ROOT/src/ssh-core.c"
 WATCHDOG="$ROOT/package/passwall-ssh/files/usr/share/passwall-ssh/watchdog.sh"
 ROUTES="$ROOT/package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh.sh"
 INIT="$ROOT/package/passwall-ssh/files/etc/init.d/passwall-ssh"
