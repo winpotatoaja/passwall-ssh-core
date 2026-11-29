@@ -149,12 +149,25 @@ read_config() {
 
     case "$DNS_TRANSPORT" in
         UDP)
-            ipv4_ok "$DNS_RESOLVER" || {
-                CONFIG_ERROR="Resolver UDP harus berupa alamat IPv4 yang valid"
+            case "$DNS_RESOLVER" in
+                *:*)
+                    DNS_RESOLVER_HOST=${DNS_RESOLVER%:*}
+                    DNS_UDP_PORT=${DNS_RESOLVER##*:}
+                    ;;
+                *)
+                    DNS_RESOLVER_HOST="$DNS_RESOLVER"
+                    DNS_UDP_PORT="53"
+                    ;;
+            esac
+            ipv4_ok "$DNS_RESOLVER_HOST" || {
+                CONFIG_ERROR="Resolver UDP harus berupa alamat IPv4 yang valid (opsional :port)"
                 return 1
             }
-            DNS_RESOLVER_HOST="$DNS_RESOLVER"
-            DNS_UDP_PORT="53"
+            valid_port "$DNS_UDP_PORT" || {
+                CONFIG_ERROR="Port UDP harus antara 1 sampai 65535"
+                return 1
+            }
+            DNS_RESOLVER="$DNS_RESOLVER_HOST:$DNS_UDP_PORT"
             case "$DNS_QTYPE" in
                 AUTO|auto) DNS_QTYPE="auto" ;;
                 NS|ns) DNS_QTYPE="ns" ;;
@@ -673,7 +686,7 @@ start_dnstt_client() {
 
     case "$DNS_TRANSPORT" in
         UDP)
-            "$DNSTT_BIN" -noise-timeout "$DNSTT_NOISE_TIMEOUT" -httpcustom -qtype "$DNS_QTYPE" -kcp-window 512 -udp "$DNS_RESOLVER:53" "$_key_option" "$DNSTT_SERVER_PUBLIC_KEY" "$DNSTT_DOMAIN" "$DNSTT_LOCAL_ADDR" >> "$DNSTT_LOG" 2>&1 &
+            "$DNSTT_BIN" -noise-timeout "$DNSTT_NOISE_TIMEOUT" -httpcustom -qtype "$DNS_QTYPE" -kcp-window 512 -udp "$DNS_UDP_IP:$DNS_UDP_PORT" "$_key_option" "$DNSTT_SERVER_PUBLIC_KEY" "$DNSTT_DOMAIN" "$DNSTT_LOCAL_ADDR" >> "$DNSTT_LOG" 2>&1 &
             ;;
         DOH)
             "$DNSTT_BIN" -noise-timeout "$DNSTT_NOISE_TIMEOUT" -doh "$DNS_RESOLVER" "$_key_option" "$DNSTT_SERVER_PUBLIC_KEY" "$DNSTT_DOMAIN" "$DNSTT_LOCAL_ADDR" >> "$DNSTT_LOG" 2>&1 &
@@ -709,19 +722,19 @@ dnstt_ready() {
     return 0
 }
 
-append_dnstt_client_log() {
-    [ -s "$DNSTT_LOG" ] || return 0
-    log "Diagnostik DNSTT client (20 baris terakhir):"
-    tail -n 20 "$DNSTT_LOG" >> "$LOG" 2>/dev/null
-    return 0
-}
+#append_dnstt_client_log() {
+#    [ -s "$DNSTT_LOG" ] || return 0
+#    log "Diagnostik DNSTT client (20 baris terakhir):"
+#    tail -n 20 "$DNSTT_LOG" >> "$LOG" 2>/dev/null
+#    return 0
+#}
 
 diagnose_dnstt_failure() {
     _phase="${1:-timeout}"
     append_dnstt_client_log
     [ -s "$DNSTT_LOG" ] || {
         if [ "$DNS_TRANSPORT" = "UDP" ]; then
-            log_error "Tidak ada respons (RX) sama sekali dari resolver $DNS_RESOLVER:53. Kemungkinan UDP:53 diblokir atau DNS resolver sedang mati. Silakan ganti DNS resolver."
+            log_error "Tidak ada respons (RX) sama sekali dari resolver $DNS_RESOLVER. Kemungkinan UDP diblokir atau DNS resolver sedang mati. Silakan ganti DNS resolver."
         else
             log_error "Tidak ada respons (RX) dari endpoint $DNS_TRANSPORT ($DNS_RESOLVER). Periksa koneksi internet atau ganti resolver."
         fi
@@ -787,7 +800,7 @@ diagnose_dnstt_failure() {
 
     # 5. UDP HTTP Custom selalu mencatat HTTPCustom RX untuk tiap respons DNS
     if ! grep -q 'HTTPCustom RX' "$DNSTT_LOG" 2>/dev/null; then
-        log_error "Tidak ada respons DNS (HTTPCustom RX) dari $DNS_RESOLVER:53. Kemungkinan port UDP:53 diblokir oleh ISP atau DNS resolver sedang mati. Silakan ganti DNS resolver."
+        log_error "Tidak ada respons DNS (HTTPCustom RX) dari $DNS_RESOLVER. Kemungkinan port UDP diblokir oleh ISP atau DNS resolver sedang mati. Silakan ganti DNS resolver."
         return 0
     fi
 
@@ -961,9 +974,22 @@ log_ssh_failure_details() {
     else
         log_error "Handshake SSH gagal; detail diagnostik tersimpan di $SSH_LOG."
     fi
-    [ -s "$SSH_LOG" ] && tail -n 10 "$SSH_LOG" >> "$LOG" 2>/dev/null
+#    [ -s "$SSH_LOG" ] && tail -n 10 "$SSH_LOG" >> "$LOG" 2>/dev/null
     [ -s "$SSH_OUTPUT_LOG" ] && tail -n 10 "$SSH_OUTPUT_LOG" >> "$LOG" 2>/dev/null
     append_dnstt_client_log
+}
+
+ssh_auth_failed() {
+    grep -Eiq 'Permission denied|Authentication failed|Too many authentication failures' "$SSH_LOG" "$SSH_OUTPUT_LOG" 2>/dev/null
+}
+
+trigger_stop() {
+    log "Service stopped because SSH authentication failed."
+    STOPPING=1
+    stop_children
+    write_status "STOPPING"
+    /etc/init.d/passwall-ssh stop >/dev/null 2>&1 &
+    exit 0
 }
 
 stop_children() {
@@ -1171,6 +1197,10 @@ else
                             else
                                 SSH_TIMEOUT_COUNT=0
                                 log_ssh_failure_details
+                                if ssh_auth_failed; then
+                                    log_error "FAILED: Check Username/Password"
+                                    trigger_stop
+                                fi
                             fi
                         elif [ "$SOCKS_OK" != "1" ]; then
                             :
