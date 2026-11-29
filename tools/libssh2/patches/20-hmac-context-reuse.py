@@ -378,7 +378,7 @@ def patch_rx(root):
 
 
 def patch_perf(project):
-    p = project / "ssh-core.c"
+    p = project / "src/ssh-core.c"
     s = p.read_text()
     old = (
         '            "mac_sha256_setup_calls=%llu",\n'
