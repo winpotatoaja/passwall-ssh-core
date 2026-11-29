@@ -373,7 +373,8 @@ jobs:
               './usr/lib/passwall-ssh/libssh2.so.1' \
               './usr/lib/passwall-ssh/libssh2.so.1.0.1' \
               './usr/bin/badvpn-tun2socks' \
-              './usr/bin/dnstt-client'; do
+              './usr/bin/dnstt-client' \\
+              './usr/share/licenses/passwall-ssh/LICENSE'; do
               printf '%s\n' "$FINAL_FILES" | grep -Fqx "$member"
             done
             rm -rf "$FINAL_CHECK"
@@ -414,6 +415,7 @@ jobs:
             test -f "$FINAL_CHECK/usr/lib/passwall-ssh/libssh2.so.1.0.1"
             test -x "$FINAL_CHECK/usr/bin/badvpn-tun2socks"
             test -x "$FINAL_CHECK/usr/bin/dnstt-client"
+            test -s "$FINAL_CHECK/usr/share/licenses/passwall-ssh/LICENSE"
             test -f "$FINAL_CHECK/lib/apk/packages/passwall-ssh.list"
             test -f "$FINAL_CHECK/lib/apk/packages/passwall-ssh.conffiles"
             rm -rf "$FINAL_CHECK"
