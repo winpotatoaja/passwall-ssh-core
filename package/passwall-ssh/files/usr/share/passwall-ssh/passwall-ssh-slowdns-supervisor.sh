@@ -18,6 +18,9 @@ DNSTT_LOG="$RUN/dnstt.log"
 DNSTT_BIN="/usr/bin/dnstt-client"
 DNSTT_LOCAL_PORT="2222"
 DNSTT_LOCAL_ADDR="127.0.0.1:$DNSTT_LOCAL_PORT"
+# Keep startup detection longer than the dnstt-client Noise NK handshake deadline.
+DNSTT_NOISE_TIMEOUT="60s"
+DNSTT_START_TIMEOUT=70
 
 TUN_DEV="tun0"
 TUN_IP="172.25.0.1/30"
@@ -691,13 +694,13 @@ start_dnstt_client() {
 
     case "$DNS_TRANSPORT" in
         UDP)
-            "$DNSTT_BIN" -httpcustom -qtype "$DNS_QTYPE" -kcp-window 512 -udp "$DNS_RESOLVER:53" "$_key_option" "$DNSTT_SERVER_PUBLIC_KEY" "$DNSTT_DOMAIN" "$DNSTT_LOCAL_ADDR" >> "$DNSTT_LOG" 2>&1 &
+            "$DNSTT_BIN" -noise-timeout "$DNSTT_NOISE_TIMEOUT" -httpcustom -qtype "$DNS_QTYPE" -kcp-window 512 -udp "$DNS_RESOLVER:53" "$_key_option" "$DNSTT_SERVER_PUBLIC_KEY" "$DNSTT_DOMAIN" "$DNSTT_LOCAL_ADDR" >> "$DNSTT_LOG" 2>&1 &
             ;;
         DOH)
-            "$DNSTT_BIN" -doh "$DNS_RESOLVER" "$_key_option" "$DNSTT_SERVER_PUBLIC_KEY" "$DNSTT_DOMAIN" "$DNSTT_LOCAL_ADDR" >> "$DNSTT_LOG" 2>&1 &
+            "$DNSTT_BIN" -noise-timeout "$DNSTT_NOISE_TIMEOUT" -doh "$DNS_RESOLVER" "$_key_option" "$DNSTT_SERVER_PUBLIC_KEY" "$DNSTT_DOMAIN" "$DNSTT_LOCAL_ADDR" >> "$DNSTT_LOG" 2>&1 &
             ;;
         DOT)
-            "$DNSTT_BIN" -dot "$DNS_RESOLVER" "$_key_option" "$DNSTT_SERVER_PUBLIC_KEY" "$DNSTT_DOMAIN" "$DNSTT_LOCAL_ADDR" >> "$DNSTT_LOG" 2>&1 &
+            "$DNSTT_BIN" -noise-timeout "$DNSTT_NOISE_TIMEOUT" -dot "$DNS_RESOLVER" "$_key_option" "$DNSTT_SERVER_PUBLIC_KEY" "$DNSTT_DOMAIN" "$DNSTT_LOCAL_ADDR" >> "$DNSTT_LOG" 2>&1 &
             ;;
         *)
             log_error "Unsupported DNS transport: $DNS_TRANSPORT"
@@ -719,6 +722,7 @@ start_dnstt_client() {
 }
 
 dnstt_ready() {
+    # dnstt-client opens this port only after Noise NK and smux are ready.
     port_listening "$DNSTT_LOCAL_PORT"
 }
 
@@ -999,7 +1003,7 @@ else
             DNSTT_EARLY_EXIT=0
             if start_dnstt_client; then
                 count=0
-                while [ "$count" -lt 30 ] && [ "$STOPPING" = "0" ]; do
+                while [ "$count" -lt "$DNSTT_START_TIMEOUT" ] && [ "$STOPPING" = "0" ]; do
                     if ! kill -0 "$DNSTT_PID" 2>/dev/null; then
                         wait "$DNSTT_PID" 2>/dev/null
                         _dnstt_rc=$?
@@ -1021,7 +1025,7 @@ else
             fi
 
             if [ "$READY" = "1" ] && [ "$STOPPING" = "0" ]; then
-                printf '[%s] DNSTT listener siap di %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$DNSTT_LOCAL_ADDR" >> "$LOG"
+                printf '[%s] DNSTT tunnel siap (Noise NK + smux) di %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$DNSTT_LOCAL_ADDR" >> "$LOG"
 
                 if start_core; then
                     SSH_TIMEOUT_COUNT=0
@@ -1071,7 +1075,7 @@ else
 
             else
                 if [ "$STOPPING" = "0" ] && [ "$DNSTT_EARLY_EXIT" != "1" ]; then
-                    log_error "DNSTT did not open the local listener ($DNSTT_LOCAL_ADDR) within 30 seconds."
+                    log_error "DNSTT tunnel did not become ready at $DNSTT_LOCAL_ADDR within $DNSTT_START_TIMEOUT seconds."
                     diagnose_dnstt_failure "timeout"
                 fi
             fi
