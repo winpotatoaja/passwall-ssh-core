@@ -110,7 +110,7 @@ jobs:
         run: |
           set -euo pipefail
           for source in \
-            chacha_runtime_config.h client_event_token.h \
+            src/ssh-core.c chacha_runtime_config.h client_event_token.h \
             client_lifetime.c client_lifetime.h \
             io_worker_completion_tracker.c io_worker_completion_tracker.h \
             io_worker_pool.c io_worker_pool.h libssh2_diag.h spsc_rb.h \
@@ -129,12 +129,12 @@ jobs:
           ! grep -Fq 'LOG_MONITOR' package/passwall-ssh/files/usr/share/passwall-ssh/watchdog.sh
           ! grep -Fq 'restart_keep_hostkey' package/passwall-ssh/files/usr/share/passwall-ssh/watchdog.sh
           grep -Fq '/etc/init.d/passwall-ssh restart &' package/passwall-ssh/files/usr/share/passwall-ssh/watchdog.sh
-          grep -Fq 'classify_watchdog_log_event(msg);' ssh-core.c
-          grep -Fq 'retryable=1' ssh-core.c
-          grep -Fq ' candidates for ' ssh-core.c
-          grep -Fq 'write_marker(AUTH_FAILED_FILE, message)' ssh-core.c
-          grep -Fq 'write_marker(KEX_FAILED_FILE, message)' ssh-core.c
-          grep -Fq 'write_marker(NEED_RESTART_FILE, message)' ssh-core.c
+          grep -Fq 'classify_watchdog_log_event(msg);' src/ssh-core.c
+          grep -Fq 'retryable=1' src/ssh-core.c
+          grep -Fq ' candidates for ' src/ssh-core.c
+          grep -Fq 'write_marker(AUTH_FAILED_FILE, message)' src/ssh-core.c
+          grep -Fq 'write_marker(KEX_FAILED_FILE, message)' src/ssh-core.c
+          grep -Fq 'write_marker(NEED_RESTART_FILE, message)' src/ssh-core.c
           grep -Fq 'handle_startup_events' package/passwall-ssh/files/usr/share/passwall-ssh/watchdog.sh
           ! grep -Fq 'Starting rollback...' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh.sh
           ! grep -Eq '(^|[;&[:space:]])exit 1([[:space:];]|$)' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh.sh
@@ -148,7 +148,7 @@ jobs:
           ! grep -Fq 'killall dnsproxy' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh.sh
           ! grep -Fq 'killall badvpn-tun2socks' package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh.sh
           grep -Fq 'PKG_RELEASE:=1' package/passwall-ssh/Makefile
-          grep -Fq 'Authentication Failed: Authentication failed (username/password)' ssh-core.c
+          grep -Fq 'Authentication Failed: Authentication failed (username/password)' src/ssh-core.c
           bash tools/test-watchdog-core-event-bridge.sh
           while IFS= read -r -d '' script; do
             echo "Checking shell syntax: $script"
@@ -228,7 +228,6 @@ jobs:
           cp -a "$GITHUB_WORKSPACE/package/badvpn" package/badvpn
           mkdir -p package/passwall-ssh-core/src
           cp "$GITHUB_WORKSPACE/Makefile" package/passwall-ssh-core/Makefile
-          cp "$GITHUB_WORKSPACE/ssh-core.c" package/passwall-ssh-core/
           cp -a "$GITHUB_WORKSPACE/src/." package/passwall-ssh-core/src/
 
           {
