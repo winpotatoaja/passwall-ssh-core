@@ -772,10 +772,18 @@ diagnose_dnstt_failure() {
         return 0
     fi
 
-    # HTTP Custom RX logs use decoded=; payload= is emitted only by TX logs.
+    # A decoded byte count alone does not prove that the answer contains
+    # a valid KCP segment. For example, an NS target such as dnstt.invalid
+    # can decode to bytes that are not a DNSTT/KCP packet.
+    if [ "$DNS_TRANSPORT" = "UDP" ] &&
+       grep -Eq 'HTTPCustom KCP RX segment\[[0-9]+\]' "$DNSTT_LOG" 2>/dev/null; then
+        log_error "A structurally valid KCP segment was decoded from DNS, but the Noise NK handshake did not complete. Check that the client public key matches this DNSTT server and that its tunnel session is healthy."
+        return 0
+    fi
+
     if [ "$DNS_TRANSPORT" = "UDP" ] &&
        awk '/HTTPCustom RX/ && /decoded=[1-9][0-9]*B([^0-9]|$)/ { found=1; exit } END { exit !found }' "$DNSTT_LOG" 2>/dev/null; then
-        log_error "DNS responses contain decoded tunnel data, but the DNSTT Noise NK handshake did not complete. Check the server public key, server-side DNSTT session, and packet delivery."
+        log_error "DNS answers decode to bytes, but no valid KCP segment was confirmed. The decoded bytes may be a fallback DNS record, not tunnel data. Check the authoritative NS delegation and server-side HTTP Custom QTYPE carrier; try QTYPE=AUTO if the server supports multiple carriers."
         return 0
     fi
 
