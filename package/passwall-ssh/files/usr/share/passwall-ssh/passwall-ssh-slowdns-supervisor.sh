@@ -726,8 +726,16 @@ dnstt_ready() {
     port_listening "$DNSTT_LOCAL_PORT"
 }
 
+append_dnstt_client_log() {
+    [ -s "$DNSTT_LOG" ] || return 0
+    log "DNSTT client diagnostics (last 20 lines):"
+    tail -n 20 "$DNSTT_LOG" >> "$LOG" 2>/dev/null
+    return 0
+}
+
 diagnose_dnstt_failure() {
     _phase="${1:-timeout}"
+    append_dnstt_client_log
     [ -s "$DNSTT_LOG" ] || {
         if [ "$DNS_TRANSPORT" = "UDP" ]; then
             log_error "No response (RX) was received from resolver $DNS_RESOLVER:53. UDP port 53 may be blocked or the DNS resolver may be down. Try another DNS resolver."
@@ -752,15 +760,17 @@ diagnose_dnstt_failure() {
         return 0
     fi
 
-    # 1. Ada RX payload > 0B namun port lokal 127.0.0.1:2222 gagal terbuka
-    if awk '/RX/ && /payload=[1-9][0-9]*B?([^0-9]|$)/ { found=1; exit } END { exit !found }' "$DNSTT_LOG" 2>/dev/null; then
-        log_error "Payload data has been received from the server (RX payload>0B), but local port $DNSTT_LOCAL_ADDR has not opened. The public key may not match, or the Noise handshake may have experienced packet loss or a timeout."
+    # HTTP Custom RX logs use decoded=; payload= is emitted only by TX logs.
+    if [ "$DNS_TRANSPORT" = "UDP" ] &&
+       awk '/HTTPCustom RX/ && /decoded=[1-9][0-9]*B([^0-9]|$)/ { found=1; exit } END { exit !found }' "$DNSTT_LOG" 2>/dev/null; then
+        log_error "DNS responses contain decoded tunnel data, but the DNSTT Noise NK handshake did not complete. Check the server public key, server-side DNSTT session, and packet delivery."
         return 0
     fi
 
-    # 2. RX rcode=0, answers>=1, namun payload=0B -> QTYPE tidak cocok
-    if awk '/RX/ && /rcode=0([^0-9]|$)/ && /answers=[1-9][0-9]*([^0-9]|$)/ && /payload=0B?([^0-9]|$)/ { found=1; exit } END { exit !found }' "$DNSTT_LOG" 2>/dev/null; then
-        log_error "The server responded to the DNS query (rcode=0, answers>=1) but returned an empty payload (0B). QTYPE ($DNS_QTYPE) may not match the server response. Change QTYPE or use AUTO mode."
+    # A DNS answer without decoded tunnel bytes can indicate a QTYPE/carrier mismatch.
+    if [ "$DNS_TRANSPORT" = "UDP" ] &&
+       awk '/HTTPCustom RX/ && /rcode=0([^0-9]|$)/ && /answers=[1-9][0-9]*([^0-9]|$)/ && /decoded=0B([^0-9]|$)/ { found=1; exit } END { exit !found }' "$DNSTT_LOG" 2>/dev/null; then
+        log_error "The resolver returned DNS answers, but no tunnel bytes were decoded. QTYPE ($DNS_QTYPE) may not match the server response. Check the server's record carrier or try AUTO mode."
         return 0
     fi
 
@@ -786,17 +796,20 @@ diagnose_dnstt_failure() {
         return 0
     fi
 
-    # 4. Tidak ada RX sama sekali
-    if ! grep -qE '(^|[[:space:]])RX([[:space:]:=]|$)' "$DNSTT_LOG" 2>/dev/null; then
-        if [ "$DNS_TRANSPORT" = "UDP" ]; then
-            log_error "No RX was received from $DNS_RESOLVER:53. The ISP may be blocking UDP port 53, or the DNS resolver may be down. Try another DNS resolver."
-        else
-            log_error "No RX was received from endpoint $DNS_TRANSPORT ($DNS_RESOLVER). Check the Internet connection, resolver URL/port, or TLS certificate."
-        fi
+    # Standard DoH/DoT mode has no per-response RX counter. Avoid reporting
+    # "no RX" when the transport simply does not emit RX lines.
+    if [ "$DNS_TRANSPORT" != "UDP" ]; then
+        log_error "DNSTT did not complete its Noise NK handshake over $DNS_TRANSPORT. Inspect the DNSTT transport diagnostics above for resolver, HTTP, or TLS errors."
         return 0
     fi
 
-    # 5. Ada RX namun tidak ada jawaban valid (misalnya rcode=0 answers=0 atau rcode lain)
+    # UDP HTTP Custom mode emits an explicit RX record for each DNS response.
+    if ! grep -q 'HTTPCustom RX' "$DNSTT_LOG" 2>/dev/null; then
+        log_error "No DNS response was recorded from $DNS_RESOLVER:53. UDP/53 may be blocked or the resolver may be unavailable."
+        return 0
+    fi
+
+    # RX exists but no usable tunnel answer was decoded (e.g. answers=0)
     _other_rcode=$(awk '/RX/ && match($0, /rcode=[1-9][0-9]*/) {
         s = substr($0, RSTART + 6, RLENGTH - 6);
         if (s != "") { print s; exit }
@@ -816,10 +829,10 @@ core_connection_timed_out() {
 
 log_core_failure_details() {
     if [ -f /tmp/etc/passwall-ssh.auth_failed ]; then
-        log_error "SSH authentication was rejected by the SlowDNS server."
+        log_error "SSH authentication was rejected by the SSH server reached through DNSTT."
         sed -n '1,2p' /tmp/etc/passwall-ssh.auth_failed >> "$LOG"
     elif [ -f /tmp/etc/passwall-ssh.kex_failed ]; then
-        log_error "The SSH connection was closed during KEX negotiation over DNSTT."
+        log_error "SSH handshake/KEX failed while using the local DNSTT endpoint $DNSTT_LOCAL_ADDR."
         sed -n '1,2p' /tmp/etc/passwall-ssh.kex_failed >> "$LOG"
     elif grep -Eiq 'Connection refused|connect.*refused' "$SSH_LOG" 2>/dev/null; then
         log_error "The connection to the local DNSTT SSH endpoint was refused. Make sure the DNSTT listener is still running."
@@ -829,6 +842,7 @@ log_core_failure_details() {
         log_error "SSH handshake failed. Core diagnostic details are available in $SSH_LOG."
         tail -n 12 "$SSH_LOG" >> "$LOG" 2>/dev/null
     fi
+    append_dnstt_client_log
 }
 
 start_core() {
