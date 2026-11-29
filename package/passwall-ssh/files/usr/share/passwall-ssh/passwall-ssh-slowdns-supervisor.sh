@@ -142,7 +142,7 @@ read_config() {
     CONFIG_ERROR=""
 
     [ -n "$DNS_TRANSPORT" ] || DNS_TRANSPORT="UDP"
-    DNS_TRANSPORT=$(printf '%s' "$DNS_TRANSPORT" | tr '[:lower:]' '[:upper:]')
+    DNS_TRANSPORT=$(printf '%s' "$DNS_TRANSPORT" | tr 'abcdefghijklmnopqrstuvwxyz' 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')
     [ -n "$DNS_RESOLVER" ] || DNS_RESOLVER="$_legacy_dns_ip"
     [ -n "$DNS_RESOLVER" ] || DNS_RESOLVER="1.1.1.1"
     [ -n "$DNS_QTYPE" ] || DNS_QTYPE="AUTO"
@@ -1019,11 +1019,9 @@ if [ -n "$WAN_IF" ]; then
         log "Upstream Interface: $WAN_IF"
     fi
 fi
-NAME_SERVER=$(uci -q get "$UCI_PACKAGE.$UCI_SECTION.DNSTT_DOMAIN" 2>/dev/null)
-if [ -n "$NAME_SERVER" ]; then
-    log "NameServer : $NAME_SERVER"
-fi
+# NameServer and resolver details are logged after successful configuration parsing.
 
+DNS_RESOLVER_LOGGED=0
 END_STATUS="DISCONNECTED"
 if ! command -v sshpass >/dev/null 2>&1 || ! command -v ssh >/dev/null 2>&1; then
     log_error "Perintah 'sshpass' atau OpenSSH 'ssh' tidak ditemukan."
@@ -1043,6 +1041,11 @@ else
             END_STATUS="ERROR"
             break
         else
+            if [ "$DNS_RESOLVER_LOGGED" != "1" ]; then
+                log "NameServer : $DNSTT_DOMAIN"
+                log "DNS Resolver : $DNS_TRANSPORT ($DNS_RESOLVER)"
+                DNS_RESOLVER_LOGGED=1
+            fi
             READY=0
             DNSTT_EARLY_EXIT=0
             if start_dnstt_client; then
