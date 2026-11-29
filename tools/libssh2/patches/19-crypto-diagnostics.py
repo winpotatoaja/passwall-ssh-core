@@ -61,7 +61,7 @@ def patch_layout(root: Path, project: Path) -> None:
     )
     priv.write_text(source)
 
-    public_header = project / "libssh2_diag.h"
+    public_header = project / "src/libssh2_diag.h"
     source = public_header.read_text()
     source = once(
         source,
