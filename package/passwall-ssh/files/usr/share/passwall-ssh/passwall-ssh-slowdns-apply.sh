@@ -51,7 +51,7 @@ main() {
     }
 
     [ -n "$DNS_TRANSPORT" ] || DNS_TRANSPORT="UDP"
-    DNS_TRANSPORT=$(printf '%s' "$DNS_TRANSPORT" | tr '[:lower:]' '[:upper:]')
+    DNS_TRANSPORT=$(printf '%s' "$DNS_TRANSPORT" | tr 'abcdefghijklmnopqrstuvwxyz' 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')
     [ -n "$DNS_RESOLVER" ] || DNS_RESOLVER="$DNS_UDP_IP"
     [ -n "$DNS_RESOLVER" ] || DNS_RESOLVER="1.1.1.1"
 
