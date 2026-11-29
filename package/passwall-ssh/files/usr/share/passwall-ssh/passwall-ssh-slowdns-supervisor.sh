@@ -1042,8 +1042,8 @@ else
             break
         else
             if [ "$DNS_RESOLVER_LOGGED" != "1" ]; then
-                log "NameServer : $DNSTT_DOMAIN"
-                log "DNS Resolver : $DNS_TRANSPORT ($DNS_RESOLVER)"
+                log "NameServer: $DNSTT_DOMAIN"
+                log "DNS Resolver: $DNS_TRANSPORT ($DNS_RESOLVER)"
                 DNS_RESOLVER_LOGGED=1
             fi
             READY=0
@@ -1054,7 +1054,7 @@ else
                     if ! kill -0 "$DNSTT_PID" 2>/dev/null; then
                         wait "$DNSTT_PID" 2>/dev/null
                         _dnstt_rc=$?
-                        log_error "DNSTT client berhenti sebelum membuka listener lokal (exit code $_dnstt_rc)."
+                        log_error "DNSTT Timeout (exit code $_dnstt_rc)."
                         diagnose_dnstt_failure "early_exit"
                         DNSTT_PID=""
                         DNSTT_EARLY_EXIT=1
