@@ -1,0 +1,93 @@
+name: HTTP Custom UDP - FastSSH account test
+
+on:
+  workflow_dispatch:
+    inputs:
+      server:
+        description: "FastSSH UDP Custom server host or IP"
+        required: true
+        type: string
+        default: "23.158.72.132"
+      ports:
+        description: "UDP Custom port list or range"
+        required: true
+        type: string
+        default: "1-65535"
+      sni:
+        description: "Manual SNI (leave empty to use server host)"
+        required: false
+        type: string
+        default: ""
+      allow_insecure:
+        description: "Disable TLS certificate verification only if the working HTTP Custom profile does so"
+        required: false
+        type: boolean
+        default: false
+      dns_target:
+        description: "UDP DNS target used to verify the relay"
+        required: true
+        type: string
+        default: "1.1.1.1:53"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: httpcustom-udp-fastssh-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  fastssh-udp-probe:
+    name: Build and test FastSSH UDP Custom
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout selected branch
+        uses: actions/checkout@v4
+
+      - name: Set up Go 1.24
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.x"
+          cache: true
+          cache-dependency-path: experiments/httpcustom-udp-proto-stage1/go.sum
+
+      - name: Verify required repository secrets
+        shell: bash
+        env:
+          HC_UDP_USERNAME: ${{ secrets.HC_UDP_USERNAME }}
+          HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
+        run: |
+          set +x
+          if [[ -z "${HC_UDP_USERNAME}" || -z "${HC_UDP_PASSWORD}" ]]; then
+            echo "::error::Missing HC_UDP_USERNAME or HC_UDP_PASSWORD repository secret."
+            echo "Add both secrets under Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+          echo "Required credentials are configured (values hidden)."
+
+      - name: Compile and run unit tests
+        working-directory: experiments/httpcustom-udp-proto-stage1
+        run: |
+          go version
+          go mod download
+          go test -race ./...
+          go vet ./...
+          go build ./...
+
+      - name: Test FastSSH authentication and UDP relay
+        working-directory: experiments/httpcustom-udp-proto-stage1
+        shell: bash
+        env:
+          HC_UDP_SERVER: ${{ inputs.server }}
+          HC_UDP_PORTS: ${{ inputs.ports }}
+          HC_UDP_SNI: ${{ inputs.sni }}
+          HC_UDP_ALLOW_INSECURE: ${{ inputs.allow_insecure }}
+          HC_UDP_DNS_TARGET: ${{ inputs.dns_target }}
+          HC_UDP_USERNAME: ${{ secrets.HC_UDP_USERNAME }}
+          HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
+          HC_UDP_SEND_BPS: "10000000"
+          HC_UDP_RECV_BPS: "10000000"
+        run: |
+          set +x
+          go run ./cmd/udpc-probe
