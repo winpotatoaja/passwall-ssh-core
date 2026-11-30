@@ -12,6 +12,7 @@ import (
 	"time"
 
 	quic "github.com/apernet/quic-go"
+	"github.com/apernet/quic-go/qlog"
 )
 
 const (
@@ -105,6 +106,7 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
 		EnableDatagrams:      true,
 		MaxDatagramFrameSize: defaultQUICDatagramLimit,
 		DisablePathManager:   true,
+		Tracer:               qlog.DefaultConnectionTracer,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("QUIC handshake: %w (UDP packet stats: %s)", err, packetConn.Stats())
@@ -118,7 +120,8 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
 
 	control, err := qconn.OpenStreamSync(dialCtx)
 	if err != nil {
-		return nil, fmt.Errorf("open control stream: %w (UDP packet stats: %s)", err, packetConn.Stats())
+		return nil, fmt.Errorf("open control stream: %w (QUIC state: %s; local=%s remote=%s; UDP packet stats: %s)",
+			err, quicStateSummary(qconn), qconn.LocalAddr(), qconn.RemoteAddr(), packetConn.Stats())
 	}
 	if err := control.SetDeadline(time.Now().Add(handshakeTimeout)); err != nil {
 		return nil, fmt.Errorf("set control-stream deadline: %w", err)
@@ -138,7 +141,8 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
 
 	serverHello, err := ReadServerHello(control)
 	if err != nil {
-		return nil, fmt.Errorf("read ServerHello: %w (ClientHello bytes=%d; UDP packet stats: %s)", err, len(hello), packetConn.Stats())
+		return nil, fmt.Errorf("read ServerHello: %w (control_stream_id=%v; ClientHello bytes=%d; QUIC state: %s; local=%s remote=%s; UDP packet stats: %s)",
+			err, control.StreamID(), len(hello), quicStateSummary(qconn), qconn.LocalAddr(), qconn.RemoteAddr(), packetConn.Stats())
 	}
 	if !serverHello.Accepted {
 		keepQUIC = true
@@ -187,6 +191,19 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
 		}
 	}()
 	return client, nil
+}
+
+// quicStateSummary reports negotiated transport metadata only. It never
+// includes TLS secrets, certificates, stream contents, or account credentials.
+func quicStateSummary(conn *quic.Conn) string {
+	if conn == nil {
+		return "unavailable"
+	}
+	state := conn.ConnectionState()
+	return fmt.Sprintf(
+		"quic_version=%v tls_version=0x%04x alpn=%q tls_handshake_complete=%t",
+		state.Version, state.TLS.Version, state.TLS.NegotiatedProtocol, state.TLS.HandshakeComplete,
+	)
 }
 
 func writeAll(w io.Writer, p []byte) error {

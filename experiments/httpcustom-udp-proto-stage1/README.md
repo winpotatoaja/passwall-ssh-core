@@ -20,6 +20,7 @@ This isolated Go prototype is based on reverse-engineering observations from HTT
 - Bounded stream deadlines for authentication and UDP association setup.
 - Truncated UDP packets shorter than the 16-byte XPlus salt are discarded before reaching quic-go.
 - Inbound packet diagnostics inspect the post-XPlus QUIC header form, fixed bit, version, and connection-ID lengths. This is structural telemetry only, not cryptographic packet validation.
+- QUIC qlog tracing can be emitted to a GitHub Actions artifact to inspect packet acceptance, ACKs, stream events, and connection-close reasons. qlog contains transport metadata, not account credentials or stream payload contents.
 
 ## Not implemented / not proven
 
@@ -40,7 +41,7 @@ The native integer fallback multiplies UpMbps and DownMbps by 100000 to obtain B
 
 ## Current validation status
 
-The latest completed live probe passed unit tests, vet, and build, but timed out waiting for `ServerHello`. Its XPlus counter only proves that the salt/XOR transform ran; it does not prove that the resulting bytes are valid QUIC packets. This revision adds structural QUIC-header telemetry (fixed bit, long/short form, version, and connection-ID lengths) so the next live run can distinguish plausible QUIC packets from unrelated or incorrectly unwrapped data. The stable logical peer behavior remains in place. The native disassembly notes indicate per-datagram sequential port selection from a random starting index; the timer-based hopping found in the older Hysteria v1.3.5 source is not substituted for that native evidence. The DNS destination setting was removed because it is not an HTTP Custom profile field.
+The latest completed probe (run #15) passed unit tests, vet, and build but timed out waiting for `ServerHello`. Five inbound packets had QUIC-like fixed bits and structurally plausible long/short headers; this still does not prove cryptographic acceptance by the active QUIC connection. The next revision enables quic-go qlog and uploads the trace as a short-retention Actions artifact, while adding negotiated QUIC version, TLS version, ALPN, handshake-complete state, stream ID, and local/remote endpoints to the failure diagnostic. These traces should show whether quic-go accepts inbound packets, acknowledges stream data, or closes/drops the connection. The stable logical peer behavior remains in place. Native disassembly notes indicate per-datagram sequential port selection from a random starting index; the timer-based hopping found in older Hysteria v1.3.5 source is not substituted for that native evidence. The DNS destination setting was removed because it is not an HTTP Custom profile field.
 
 ## FastSSH account probe
 
