@@ -130,6 +130,10 @@ func run() error {
 		return fmt.Errorf("verify native sequential UDP port hopping: %w", err)
 	}
 	fmt.Println("PASS: outbound physical UDP ports follow the configured sequential hop order")
+	if err := runSOCKS5TCPProbe(ctx, client); err != nil {
+		return fmt.Errorf("SOCKS5 TCP CONNECT probe: %w", err)
+	}
+	fmt.Println("PASS: SOCKS5 greeting, TCP CONNECT, and HTTP HEAD relay")
 	return nil
 }
 
