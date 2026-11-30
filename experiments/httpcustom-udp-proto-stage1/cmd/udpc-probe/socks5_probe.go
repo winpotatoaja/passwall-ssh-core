@@ -105,6 +105,9 @@ func runSOCKS5TCPProbe(ctx context.Context, upstream *udp.Client) error {
 	if err := runSOCKS5DownloadProbe(ctx, listener.Addr().String()); err != nil {
 		return fmt.Errorf("SOCKS5 10 MiB download: %w", err)
 	}
+	if err := runSOCKS5UDPProbe(ctx, listener.Addr().String()); err != nil {
+		return fmt.Errorf("SOCKS5 UDP ASSOCIATE probe: %w", err)
+	}
 	return nil
 }
 
