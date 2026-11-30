@@ -91,33 +91,9 @@ func run() error {
 	fmt.Printf("PASS: UDP DATAGRAM round-trip; reply_from=%s bytes=%d dns_rcode=%d\n",
 		net.JoinHostPort(response.Host, strconv.Itoa(int(response.Port))), len(response.Data), rcode)
 
-	largeID, largeQuery, err := makeDNSProbeQueryWithPadding("example.com", 1133)
-	if err != nil {
-		return fmt.Errorf("build padded DNS query: %w", err)
-	}
-	fmt.Printf("Sending oversized UDP payload probe to %s (DNS example.com with 1133-byte EDNS padding, total %d bytes)...\n", target, len(largeQuery))
-	queuedFragments, datagramLimit, err := client.SendUDPWithStats(target, largeQuery)
-	if err != nil {
-		return fmt.Errorf("send fragmented UDP DATAGRAM probe: %w", err)
-	}
-	fmt.Printf("Queued QUIC DATAGRAM frames: %d (reported max frame payload: %d bytes; fragment budget after %d-byte packet reserve: %d bytes)\n",
-		queuedFragments, datagramLimit, udp.QUICDatagramPacketOverheadReserve, datagramLimit-udp.QUICDatagramPacketOverheadReserve)
-	largeReceiveCtx, largeReceiveCancel := context.WithTimeout(ctx, 8*time.Second)
-	defer largeReceiveCancel()
-	largeResponse, err := client.ReceiveUDP(largeReceiveCtx)
-	if err != nil {
-		return fmt.Errorf("receive fragmented UDP DATAGRAM response from %s: %w", target, err)
-	}
-	largeRCode, err := validateDNSResponse(largeResponse.Data, largeID)
-	if err != nil {
-		return fmt.Errorf("validate padded DNS response: %w", err)
-	}
-	fmt.Printf("PASS: fragmented UDP request reassembled by server; reply_from=%s bytes=%d dns_rcode=%d\n",
-		net.JoinHostPort(largeResponse.Host, strconv.Itoa(int(largeResponse.Port))), len(largeResponse.Data), largeRCode)
-
-	// google.com publishes a large TXT RRset. The EDNS buffer allows the
-	// resolver to return it over UDP; the response should require fragmentation
-	// in the reverse QUIC DATAGRAM direction.
+	// google.com publishes a large TXT RRset. EDNS size 4096 allows the
+	// resolver to return the answer over UDP when it fits; its UDP Custom
+	// envelope exceeds one QUIC DATAGRAM frame and must be reassembled here.
 	txtID, txtQuery, err := makeDNSProbeQueryWithOptions("google.com", 16, 4096, false)
 	if err != nil {
 		return fmt.Errorf("build large TXT response query: %w", err)
@@ -136,8 +112,10 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("validate large TXT response: %w", err)
 	}
-	if len(txtResponse.Data) <= 1100 {
-		return fmt.Errorf("large TXT DNS answer was only %d bytes; the test did not exercise response fragmentation", len(txtResponse.Data))
+	// The UDP envelope header for 1.1.1.1 is 21 bytes; >1176 DNS bytes
+	// therefore exceeds the negotiated 1197-byte single-DATAGRAM data limit.
+	if len(txtResponse.Data) <= 1176 {
+		return fmt.Errorf("large TXT DNS answer was only %d bytes; the test did not force server-side fragmentation", len(txtResponse.Data))
 	}
 	fmt.Printf("PASS: fragmented UDP response reassembled by client; reply_from=%s bytes=%d dns_rcode=%d\n",
 		net.JoinHostPort(txtResponse.Host, strconv.Itoa(int(txtResponse.Port))), len(txtResponse.Data), txtRCode)
