@@ -372,7 +372,9 @@ func marshalSOCKS5UDP(destination string, payload []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append([]byte{0, 0, 0}, request[3:]...), nil
+	packet := append([]byte{0, 0, 0}, request[3:]...)
+	packet = append(packet, payload...)
+	return packet, nil
 }
 
 func parseSOCKS5UDP(packet []byte) (string, []byte, error) {

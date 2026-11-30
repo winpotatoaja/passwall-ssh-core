@@ -59,7 +59,7 @@ jobs:
   fastssh-udp-probe:
     name: Build and test FastSSH UDP Custom
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
     steps:
       - name: Checkout selected branch
         uses: actions/checkout@v4
@@ -113,6 +113,128 @@ jobs:
           set +x
           mkdir -p "$QLOGDIR"
           go run ./cmd/udpc-probe
+
+      - name: Build standalone SOCKS5 service and checker
+        working-directory: experiments/httpcustom-udp-proto-stage1
+        run: |
+          mkdir -p "$RUNNER_TEMP/httpcustom-bin"
+          go build -o "$RUNNER_TEMP/httpcustom-bin/udpc-socks5" ./cmd/udpc-socks5
+          go build -o "$RUNNER_TEMP/httpcustom-bin/udpc-socks5-check" ./cmd/udpc-socks5-check
+          file "$RUNNER_TEMP/httpcustom-bin/udpc-socks5" "$RUNNER_TEMP/httpcustom-bin/udpc-socks5-check"
+
+      - name: Capture standalone SOCKS5 relay with tcpdump
+        working-directory: experiments/httpcustom-udp-proto-stage1
+        shell: bash
+        env:
+          HC_UDP_SERVER: ${{ inputs.server || '23.158.72.132' }}
+          HC_UDP_PORTS: ${{ inputs.ports || '1-65535' }}
+          HC_UDP_SNI: ${{ inputs.sni || '' }}
+          HC_UDP_ALLOW_INSECURE: ${{ github.event_name == 'push' || inputs.allow_insecure }}
+          HC_UDP_AUTH_FORMAT: ${{ inputs.auth_format || 'native' }}
+          HC_UDP_USERNAME: ${{ secrets.HC_UDP_USERNAME }}
+          HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
+          HC_UDP_SEND_BPS: "10000000"
+          HC_UDP_RECV_BPS: "10000000"
+          HC_UDP_SOCKS5_LISTEN: "127.0.0.1:1081"
+          HC_UDP_SOCKS5_TARGET: "127.0.0.1:1081"
+          QLOGDIR: ${{ runner.temp }}/httpcustom-socks5-qlog
+        run: |
+          set -Eeuo pipefail
+          CAPTURE_DIR="$RUNNER_TEMP/httpcustom-tcpdump"
+          BIN_DIR="$RUNNER_TEMP/httpcustom-bin"
+          mkdir -p "$CAPTURE_DIR" "$QLOGDIR"
+          sudo apt-get update
+          sudo apt-get install -y tcpdump
+
+          LO_PID=""
+          WAN_PID=""
+          SERVICE_PID=""
+          stop_capture() {
+            if [[ -n "$LO_PID" ]]; then sudo kill -INT "$LO_PID" 2>/dev/null || true; fi
+            if [[ -n "$WAN_PID" ]]; then sudo kill -INT "$WAN_PID" 2>/dev/null || true; fi
+            if [[ -n "$LO_PID" ]]; then wait "$LO_PID" 2>/dev/null || true; fi
+            if [[ -n "$WAN_PID" ]]; then wait "$WAN_PID" 2>/dev/null || true; fi
+            LO_PID=""
+            WAN_PID=""
+          }
+          cleanup() {
+            stop_capture
+            if [[ -n "$SERVICE_PID" ]]; then
+              kill "$SERVICE_PID" 2>/dev/null || true
+              wait "$SERVICE_PID" 2>/dev/null || true
+            fi
+          }
+          trap cleanup EXIT
+
+          sudo tcpdump -ni lo -U -s0 -w "$CAPTURE_DIR/socks5-loopback.pcap" 'udp and host 127.0.0.1' >"$CAPTURE_DIR/tcpdump-loopback-start.log" 2>&1 &
+          LO_PID=$!
+          sudo tcpdump -ni any -U -s0 -w "$CAPTURE_DIR/fastssh-udp.pcap" "udp and host $HC_UDP_SERVER" >"$CAPTURE_DIR/tcpdump-fastssh-start.log" 2>&1 &
+          WAN_PID=$!
+          sleep 1
+
+          "$BIN_DIR/udpc-socks5" >"$CAPTURE_DIR/socks5-service.log" 2>&1 &
+          SERVICE_PID=$!
+          READY=0
+          for _ in $(seq 1 100); do
+            if grep -q '^SOCKS5 listening on 127.0.0.1:1081' "$CAPTURE_DIR/socks5-service.log"; then
+              READY=1
+              break
+            fi
+            if ! kill -0 "$SERVICE_PID" 2>/dev/null; then
+              cat "$CAPTURE_DIR/socks5-service.log"
+              echo "::error::SOCKS5 service exited before it became ready."
+              exit 1
+            fi
+            sleep 0.2
+          done
+          if [[ "$READY" != "1" ]]; then
+            cat "$CAPTURE_DIR/socks5-service.log"
+            echo "::error::SOCKS5 service did not become ready."
+            exit 1
+          fi
+
+          set +e
+          "$BIN_DIR/udpc-socks5-check" >"$CAPTURE_DIR/socks5-checker.log" 2>&1
+          CHECK_STATUS=$?
+          set -e
+          sleep 1
+          stop_capture
+
+          echo "===== SOCKS5 SERVICE ====="
+          cat "$CAPTURE_DIR/socks5-service.log"
+          echo "===== SOCKS5 CHECKER ====="
+          cat "$CAPTURE_DIR/socks5-checker.log"
+          echo "===== LOCAL SOCKS5 UDP TCPDUMP (payload visible) ====="
+          sudo tcpdump -nn -tt -vv -X -r "$CAPTURE_DIR/socks5-loopback.pcap" 2>&1 | tee "$CAPTURE_DIR/socks5-loopback.txt"
+          echo "===== FASTSSH QUIC UDP TCPDUMP (payload encrypted) ====="
+          sudo tcpdump -nn -tt -vv -r "$CAPTURE_DIR/fastssh-udp.pcap" 2>&1 | tee "$CAPTURE_DIR/fastssh-udp.txt"
+
+          if grep -Eq 'UDP, length 10$' "$CAPTURE_DIR/socks5-loopback.txt"; then
+            echo "::error::Found a 10-byte header-only SOCKS5 UDP datagram; expected an application payload."
+            exit 1
+          fi
+          if [[ "$CHECK_STATUS" -ne 0 ]]; then
+            echo "::error::Standalone SOCKS5 checker failed with status $CHECK_STATUS."
+            exit "$CHECK_STATUS"
+          fi
+          if ! grep -q 'PASS: local SOCKS5 UDP DNS' "$CAPTURE_DIR/socks5-checker.log" ||
+             ! grep -q 'PASS: local SOCKS5 UDP NTP' "$CAPTURE_DIR/socks5-checker.log" ||
+             ! grep -q 'PASS: local SOCKS5 UDP STUN' "$CAPTURE_DIR/socks5-checker.log"; then
+            echo "::error::Checker did not report all DNS, NTP, and STUN UDP passes."
+            exit 1
+          fi
+          echo "PASS: standalone SOCKS5 checker completed DNS/NTP/STUN; packet captures saved."
+
+      - name: Upload tcpdump and SOCKS5 diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: httpcustom-socks5-tcpdump-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/httpcustom-tcpdump/*
+            ${{ runner.temp }}/httpcustom-socks5-qlog/*
+          if-no-files-found: warn
+          retention-days: 5
 
       - name: Build OpenWrt deployment binaries
         working-directory: experiments/httpcustom-udp-proto-stage1

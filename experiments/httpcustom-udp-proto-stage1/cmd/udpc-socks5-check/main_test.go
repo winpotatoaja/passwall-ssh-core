@@ -9,7 +9,8 @@ import (
 )
 
 func TestMarshalSOCKS5UDPDomains(t *testing.T) {
-	packet, err := marshalSOCKS5UDP("time.cloudflare.com:123", []byte{0x23, 0, 0})
+	payload := []byte{0x23, 0x00, 0x01}
+	packet, err := marshalSOCKS5UDP("time.cloudflare.com:123", payload)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,6 +24,37 @@ func TestMarshalSOCKS5UDPDomains(t *testing.T) {
 	offset := 5 + len(host)
 	if got := binary.BigEndian.Uint16(packet[offset : offset+2]); got != 123 {
 		t.Fatalf("port = %d, want 123", got)
+	}
+	if got := packet[offset+2:]; !bytes.Equal(got, payload) {
+		t.Fatalf("payload = %x, want %x", got, payload)
+	}
+}
+
+func TestMarshalSOCKS5UDPPreservesIPv4Payload(t *testing.T) {
+	payload := []byte{
+		0x7a, 0x19, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00,
+		0x00, 0x00, 0x00, 0x00, 0x07, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
+		0x03, 'c', 'o', 'm', 0x00, 0x00, 0x01, 0x00, 0x01,
+	}
+	packet, err := marshalSOCKS5UDP("1.1.1.1:53", payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := len(packet), 10+len(payload); got != want {
+		t.Fatalf("SOCKS5 UDP packet length = %d, want %d", got, want)
+	}
+	if !bytes.Equal(packet[:10], []byte{0, 0, 0, 1, 1, 1, 1, 1, 0, 53}) {
+		t.Fatalf("unexpected SOCKS5 UDP header: %x", packet[:10])
+	}
+	target, decodedPayload, err := parseSOCKS5UDP(packet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target != "1.1.1.1:53" {
+		t.Fatalf("target = %q, want 1.1.1.1:53", target)
+	}
+	if !bytes.Equal(decodedPayload, payload) {
+		t.Fatalf("decoded payload = %x, want %x", decodedPayload, payload)
 	}
 }
 
