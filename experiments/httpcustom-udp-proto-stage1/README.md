@@ -39,7 +39,7 @@ The native integer fallback multiplies UpMbps and DownMbps by 100000 to obtain B
 
 ## Current validation status
 
-The source and tests were added against the public API signatures from the pinned Apernet quic-go commit. Initial CI attempts exposed missing checksums and missing indirect requirements for QUIC's `x/crypto`, `x/net`, and `x/sys` dependencies. Both `go.sum` and `go.mod` have since been corrected. The latest CI attempt before enabling push-on-every-commit still stopped at Go module validation; the workflow now runs automatically on every subsequent push to this experiment branch. A successful CI build and live FastSSH handshake are still required before claiming interoperability.
+The latest CI run passed `go test -race ./...`, `go vet ./...`, and `go build ./...`. The first live probe then reached the QUIC TLS handshake but was rejected because certificate verification was enabled. The known-good HTTP Custom profile has **Allow Insecure** checked, so the automatic push workflow now mirrors that setting. A successful FastSSH authentication and UDP relay test are still required before claiming interoperability.
 
 ## FastSSH account probe
 
@@ -69,7 +69,7 @@ go run ./cmd/udpc-probe
 unset HC_UDP_PASSWORD
 ```
 
-Optional settings: `HC_UDP_SNI`, `HC_UDP_ALLOW_INSECURE=true`, `HC_UDP_DNS_TARGET=1.1.1.1:53`, `HC_UDP_SEND_BPS`, and `HC_UDP_RECV_BPS`. The parent probe context is 30 seconds; the QUIC/authentication setup has a default 10-second timeout, and the DNS reply wait is 7 seconds. Do not enable `HC_UDP_ALLOW_INSECURE` unless the working HTTP Custom profile explicitly disables certificate verification.
+Optional settings: `HC_UDP_SNI`, `HC_UDP_ALLOW_INSECURE=true`, `HC_UDP_DNS_TARGET=1.1.1.1:53`, `HC_UDP_SEND_BPS`, and `HC_UDP_RECV_BPS`. The parent probe context is 30 seconds; the QUIC/authentication setup has a default 10-second timeout, and the DNS reply wait is 7 seconds. `HC_UDP_ALLOW_INSECURE=true` disables TLS certificate verification. Use it only when mirroring the known-good HTTP Custom profile with **Allow Insecure** enabled; this weakens protection against server impersonation.
 
 ## GitHub Actions FastSSH test
 
@@ -82,7 +82,7 @@ Before the first run, add these repository secrets:
 
 Open **Settings → Secrets and variables → Actions → New repository secret** for each value. The workflow checks that both exist without printing their values. It then downloads dependencies, runs unit tests, vet and build, and runs the FastSSH probe. It never writes credentials into the repository or command-line arguments.
 
-The workflow defaults to server `23.158.72.132` and UDP ports `1-65535`. Leave SNI empty for Auto SNI. Only enable certificate bypass when the working HTTP Custom profile also explicitly disables verification. No change to `main` is needed: the push trigger is scoped to the experiment branch.
+The workflow defaults to server `23.158.72.132` and UDP ports `1-65535`. Leave SNI empty for Auto SNI. On every branch push, the workflow sets `HC_UDP_ALLOW_INSECURE=true` to match the working HTTP Custom profile. For manual `workflow_dispatch`, the Allow Insecure input defaults to true but can be unchecked. This bypasses TLS certificate verification, so use it only for this profile that was verified to connect with the same setting. No change to `main` is needed: the push trigger is scoped to the experiment branch.
 
 ## Build and test
 
