@@ -250,33 +250,19 @@ func relaySOCKS5TCP(local, remote net.Conn) {
 	results := make(chan error, 2)
 	go func() {
 		_, err := io.Copy(remote, local)
-		closeWrite(remote)
 		results <- err
 	}()
 	go func() {
 		_, err := io.Copy(local, remote)
-		closeWrite(local)
 		results <- err
 	}()
 
-	firstErr := <-results
-	if firstErr != nil {
-		_ = local.Close()
-		_ = remote.Close()
-	}
-	secondErr := <-results
+	// Match Hysteria v1's Pipe2Way lifecycle: the first completed direction
+	// ends the proxy stream. Closing both endpoints immediately prevents a
+	// half-closed TCP peer from keeping the QUIC stream allocated indefinitely.
+	<-results
 	_ = local.Close()
 	_ = remote.Close()
-	if firstErr != nil && !errors.Is(firstErr, net.ErrClosed) {
-		return
-	}
-	_ = secondErr
-}
-
-func closeWrite(conn net.Conn) {
-	if halfCloser, ok := conn.(interface{ CloseWrite() error }); ok {
-		_ = halfCloser.CloseWrite()
-	}
 }
 
 func (s *SOCKS5Server) serveUDP(ctx context.Context, control net.Conn) {
