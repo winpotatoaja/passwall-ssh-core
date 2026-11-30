@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"time"
 
-	udp "httpcustom-udp-proto-stage1"
 )
 
 // runSOCKS5UDPProbe exercises a real local SOCKS5 UDP ASSOCIATE request and
@@ -84,7 +83,7 @@ func runSOCKS5UDPProbe(ctx context.Context, socksAddress string) error {
 	if !sameProbeUDPAddr(source, relayAddr) {
 		return fmt.Errorf("SOCKS5 UDP response came from unexpected relay %s (expected %s)", source, relayAddr)
 	}
-	target, payload, err := udp.ParseSOCKS5UDPDatagramForProbe(responseBuffer[:n])
+	target, payload, err := parseSOCKS5UDPResponse(responseBuffer[:n])
 	if err != nil {
 		return fmt.Errorf("parse SOCKS5 UDP response: %w", err)
 	}
@@ -178,4 +177,49 @@ func readSOCKS5BindAddress(r io.Reader) (*net.UDPAddr, error) {
 
 func sameProbeUDPAddr(a, b *net.UDPAddr) bool {
 	return a != nil && b != nil && a.Port == b.Port && a.IP.Equal(b.IP)
+}
+
+
+func parseSOCKS5UDPResponse(packet []byte) (string, []byte, error) {
+	if len(packet) < 10 {
+		return "", nil, fmt.Errorf("SOCKS5 UDP response is too short: %d", len(packet))
+	}
+	if packet[0] != 0 || packet[1] != 0 || packet[2] != 0 {
+		return "", nil, fmt.Errorf("SOCKS5 UDP response has invalid RSV or FRAG fields")
+	}
+	position := 4
+	var host string
+	switch packet[3] {
+	case 1:
+		if len(packet) < position+4+2 {
+			return "", nil, fmt.Errorf("truncated SOCKS5 UDP IPv4 response")
+		}
+		host = net.IP(packet[position : position+4]).String()
+		position += 4
+	case 4:
+		if len(packet) < position+16+2 {
+			return "", nil, fmt.Errorf("truncated SOCKS5 UDP IPv6 response")
+		}
+		host = net.IP(packet[position : position+16]).String()
+		position += 16
+	case 3:
+		if len(packet) < position+1 {
+			return "", nil, fmt.Errorf("truncated SOCKS5 UDP domain response")
+		}
+		length := int(packet[position])
+		position++
+		if length == 0 || len(packet) < position+length+2 {
+			return "", nil, fmt.Errorf("truncated SOCKS5 UDP domain payload")
+		}
+		host = string(packet[position : position+length])
+		position += length
+	default:
+		return "", nil, fmt.Errorf("unsupported SOCKS5 UDP response address type %d", packet[3])
+	}
+	port := binary.BigEndian.Uint16(packet[position : position+2])
+	position += 2
+	if port == 0 {
+		return "", nil, fmt.Errorf("SOCKS5 UDP response has source port zero")
+	}
+	return net.JoinHostPort(host, strconv.Itoa(int(port))), append([]byte(nil), packet[position:]...), nil
 }
