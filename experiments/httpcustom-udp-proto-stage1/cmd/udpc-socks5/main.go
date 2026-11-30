@@ -77,7 +77,28 @@ func run() error {
 	}
 	fmt.Printf("SOCKS5 listening on %s (no local authentication; loopback is recommended)\n", listener.Addr())
 
-	proxy := &udp.SOCKS5Server{Upstream: client}
+	proxy := &udp.SOCKS5Server{
+		Upstream: client,
+		OnTCPDialError: func(address string, dialErr error) {
+			associationState := "active"
+			var associationErr string
+			select {
+			case <-client.Done():
+				associationState = "closed"
+				if err := client.Err(); err != nil {
+					associationErr = err.Error()
+				}
+			default:
+			}
+			fmt.Fprintf(os.Stderr,
+				"TCP upstream dial failed: target=%s error=%q udp_association=%s",
+				address, dialErr, associationState)
+			if associationErr != "" {
+				fmt.Fprintf(os.Stderr, " udp_association_error=%q", associationErr)
+			}
+			fmt.Fprintln(os.Stderr)
+		},
+	}
 	return proxy.Serve(ctx, listener)
 }
 
