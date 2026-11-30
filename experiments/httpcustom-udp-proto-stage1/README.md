@@ -9,7 +9,7 @@ This isolated Go prototype is based on reverse-engineering observations from HTT
 - Hysteria-style UDP datagram codec.
 - XPlus salt + SHA-256 XOR wrapping.
 - Random initial UDP hop index followed by sequential round-robin sends.
-- Receive-side source-port-to-endpoint mapping (one-based hop index).
+- Receive-side source-port lookup retained for hop-index diagnostics, while `ReadFrom` consistently reports the logical QUIC peer used by `Dial`.
 - HoppingPacketConn implementing net.PacketConn over one local UDP socket.
 - Host resolution, port-list/range expansion, and local UDP socket binding.
 - TLS settings observed in the native client: TLS 1.3 minimum, ALPN h3, manual SNI or Auto SNI fallback to server host, and explicit allow-insecure flag.
@@ -27,7 +27,7 @@ This isolated Go prototype is based on reverse-engineering observations from HTT
 - Reconnection, full receive-window/MTU-discovery parity, and native congestion-control parity.
 - Live interoperability with a FastSSH endpoint.
 
-HoppingPacketConn is ready to be supplied as a net.PacketConn to a compatible QUIC transport. It selects physical UDP destination ports and applies XPlus outside the QUIC packets, while exposing the logical hop endpoint on receive.
+HoppingPacketConn is ready to be supplied as a net.PacketConn to a compatible QUIC transport. It selects physical UDP destination ports and applies XPlus outside the QUIC packets. Replies from changing physical source ports are exposed to QUIC as one stable logical peer; the physical source port and hop index are retained only for diagnostics.
 
 ## QUIC dependency compatibility
 
@@ -39,7 +39,7 @@ The native integer fallback multiplies UpMbps and DownMbps by 100000 to obtain B
 
 ## Current validation status
 
-The latest recorded CI run passed `go test -race ./...`, `go vet ./...`, and `go build ./...`. The live probe was configured with **Allow Insecure**, matching the working HTTP Custom profile, but it timed out while waiting for the server's `ServerHello`. FastSSH authentication and UDP association are therefore not yet proven. The DNS destination setting has been removed from the probe because it is not an HTTP Custom profile field and is not needed to test the initial connection and authentication protocol.
+The latest diagnostic run passed `go test -race ./...`, `go vet ./...`, and `go build ./...`, but the live FastSSH probe timed out waiting for `ServerHello`. Its packet counters showed 5 outbound packets and 5 inbound datagrams. The adapter was incorrectly returning the physical source port as the QUIC peer address, although the QUIC connection was dialed using one fixed logical peer. The adapter and tests have now been changed to preserve that stable peer address while retaining the physical source port only as hop metadata. This fix is awaiting the next live CI result. The DNS destination setting was removed because it is not an HTTP Custom profile field and is not needed to test initial connection and authentication.
 
 ## FastSSH account probe
 
