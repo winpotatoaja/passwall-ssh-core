@@ -39,16 +39,17 @@ The native integer fallback multiplies UpMbps and DownMbps by 100000 to obtain B
 
 ## Current validation status
 
-The latest CI run passed `go test -race ./...`, `go vet ./...`, and `go build ./...`. The first live probe then reached the QUIC TLS handshake but was rejected because certificate verification was enabled. The known-good HTTP Custom profile has **Allow Insecure** checked, so the automatic push workflow now mirrors that setting. A successful FastSSH authentication and UDP relay test are still required before claiming interoperability.
+The latest recorded CI run passed `go test -race ./...`, `go vet ./...`, and `go build ./...`. The live probe was configured with **Allow Insecure**, matching the working HTTP Custom profile, but it timed out while waiting for the server's `ServerHello`. FastSSH authentication and UDP association are therefore not yet proven. The DNS destination setting has been removed from the probe because it is not an HTTP Custom profile field and is not needed to test the initial connection and authentication protocol.
 
 ## FastSSH account probe
 
-The probe reads credentials from environment variables and never prints the username or password. It performs these checks in order:
+The probe reads credentials from environment variables and never prints the username or password. It performs only these checks:
 
 1. QUIC + TLS handshake.
 2. Account authentication (ServerHello accepted).
 3. UDP association creation (SessionID received).
-4. An unfragmented DNS A query to `1.1.1.1:53`, then validates the returned DNS response.
+
+It does not invent a DNS resolver or send a test DNS query. The actual UDP destination is selected by the application traffic that uses the tunnel; it is not a fixed HTTP Custom profile field.
 
 Example on a POSIX shell with Go 1.24 or newer:
 
@@ -69,7 +70,7 @@ go run ./cmd/udpc-probe
 unset HC_UDP_PASSWORD
 ```
 
-Optional settings: `HC_UDP_SNI`, `HC_UDP_ALLOW_INSECURE=true`, `HC_UDP_DNS_TARGET=1.1.1.1:53`, `HC_UDP_SEND_BPS`, and `HC_UDP_RECV_BPS`. The parent probe context is 30 seconds; the QUIC/authentication setup has a default 10-second timeout, and the DNS reply wait is 7 seconds. `HC_UDP_ALLOW_INSECURE=true` disables TLS certificate verification. Use it only when mirroring the known-good HTTP Custom profile with **Allow Insecure** enabled; this weakens protection against server impersonation.
+Optional settings: `HC_UDP_SNI`, `HC_UDP_ALLOW_INSECURE=true`, `HC_UDP_SEND_BPS`, and `HC_UDP_RECV_BPS`. The parent probe context is 30 seconds; QUIC/authentication setup has a default 10-second timeout. `HC_UDP_ALLOW_INSECURE=true` disables TLS certificate verification. Use it only when mirroring the known-good HTTP Custom profile with **Allow Insecure** enabled; this weakens protection against server impersonation.
 
 ## GitHub Actions FastSSH test
 
@@ -82,7 +83,7 @@ Before the first run, add these repository secrets:
 
 Open **Settings → Secrets and variables → Actions → New repository secret** for each value. The workflow checks that both exist without printing their values. It then downloads dependencies, runs unit tests, vet and build, and runs the FastSSH probe. It never writes credentials into the repository or command-line arguments.
 
-The workflow defaults to server `23.158.72.132` and UDP ports `1-65535`. Leave SNI empty for Auto SNI. On every branch push, the workflow sets `HC_UDP_ALLOW_INSECURE=true` to match the working HTTP Custom profile. For manual `workflow_dispatch`, the Allow Insecure input defaults to true but can be unchecked. This bypasses TLS certificate verification, so use it only for this profile that was verified to connect with the same setting. No change to `main` is needed: the push trigger is scoped to the experiment branch.
+The workflow defaults to server `23.158.72.132` and UDP ports `1-65535`. Leave SNI empty for Auto SNI. On every branch push, the workflow sets `HC_UDP_ALLOW_INSECURE=true` to match the working HTTP Custom profile. For manual `workflow_dispatch`, the Allow Insecure input defaults to true but can be unchecked. This bypasses TLS certificate verification, so use it only for this profile that was verified to connect with the same setting. The probe does not require a DNS target. No change to `main` is needed: the push trigger is scoped to the experiment branch.
 
 ## Build and test
 
