@@ -37,6 +37,13 @@ HOSTKEY_PIN_ENABLED="$(get_uci passwall-ssh.main.hostkey_pin)"
 [ "$HOSTKEY_PIN_ENABLED" = "1" ] || HOSTKEY_PIN_ENABLED="0"
 HOSTKEY_PIN_FILE="/tmp/etc/passwall-ssh.hostkey"
 
+ALLOW_INSECURE="$(uci -q get passwall-ssh.main.allow_insecure 2>/dev/null)"
+if [ "$ALLOW_INSECURE" = "1" ]; then
+    VERIFY_TLS="0"
+else
+    VERIFY_TLS="1"
+fi
+
 [ -n "$HOST" ] || { log_error "FAILED: SSH host is required."; exit 1; }
 [ -n "$USERNAME" ] || { log_error "FAILED: SSH username is required."; exit 1; }
 [ -n "$HOST_PORT" ] || HOST_PORT="443"
@@ -119,7 +126,7 @@ write_env SOCKS_ADDR "127.0.0.1:1080"
 write_env UDPGW_PORT "$UDPGW_PORT"
 write_env DNS_PROTO "$DNS_PROTO"
 write_env DNS_SERVER "$DNS_SERVER"
-write_env VERIFY_TLS "0"
+write_env VERIFY_TLS "$VERIFY_TLS"
 write_env TLS_DIAG "0"
 write_env KEEPALIVE "15"
 write_env FIX_CRLF "1"
