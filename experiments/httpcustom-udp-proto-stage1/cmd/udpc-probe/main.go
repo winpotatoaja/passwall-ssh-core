@@ -114,6 +114,33 @@ func run() error {
 	}
 	fmt.Printf("PASS: fragmented UDP request reassembled by server; reply_from=%s bytes=%d dns_rcode=%d\n",
 		net.JoinHostPort(largeResponse.Host, strconv.Itoa(int(largeResponse.Port))), len(largeResponse.Data), largeRCode)
+
+	// google.com publishes a large TXT RRset. The EDNS buffer allows the
+	// resolver to return it over UDP; the response should require fragmentation
+	// in the reverse QUIC DATAGRAM direction.
+	txtID, txtQuery, err := makeDNSProbeQueryWithOptions("google.com", 16, 4096, false)
+	if err != nil {
+		return fmt.Errorf("build large TXT response query: %w", err)
+	}
+	fmt.Printf("Requesting google.com TXT from %s to exercise server-to-client fragmentation...\n", target)
+	if err := client.SendUDP(target, txtQuery); err != nil {
+		return fmt.Errorf("send large TXT response query: %w", err)
+	}
+	txtReceiveCtx, txtReceiveCancel := context.WithTimeout(ctx, 8*time.Second)
+	defer txtReceiveCancel()
+	txtResponse, err := client.ReceiveUDP(txtReceiveCtx)
+	if err != nil {
+		return fmt.Errorf("receive large TXT response from %s: %w", target, err)
+	}
+	txtRCode, err := validateDNSResponse(txtResponse.Data, txtID)
+	if err != nil {
+		return fmt.Errorf("validate large TXT response: %w", err)
+	}
+	if len(txtResponse.Data) <= 1100 {
+		return fmt.Errorf("large TXT DNS answer was only %d bytes; the test did not exercise response fragmentation", len(txtResponse.Data))
+	}
+	fmt.Printf("PASS: fragmented UDP response reassembled by client; reply_from=%s bytes=%d dns_rcode=%d\n",
+		net.JoinHostPort(txtResponse.Host, strconv.Itoa(int(txtResponse.Port))), len(txtResponse.Data), txtRCode)
 	return nil
 }
 

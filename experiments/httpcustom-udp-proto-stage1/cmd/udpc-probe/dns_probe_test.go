@@ -89,3 +89,36 @@ func TestBuildDNSQueryWithEDNSPadding(t *testing.T) {
 		t.Fatalf("EDNS padding length=%d, want 1300", got)
 	}
 }
+
+func TestBuildDNSQueryWithOptionsTXTAndEDNS(t *testing.T) {
+	packet, err := buildDNSQueryWithOptions(0xABCD, "google.com.", 16, 4096, false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := binary.BigEndian.Uint16(packet[10:12]); got != 1 {
+		t.Fatalf("additional record count=%d, want 1", got)
+	}
+	qnameLen := 1 + 1 + len("google") + 1 + len("com") + 1
+	qtypeOffset := 12 + qnameLen
+	if got := binary.BigEndian.Uint16(packet[qtypeOffset:qtypeOffset+2]); got != 16 {
+		t.Fatalf("QTYPE=%d, want TXT (16)", got)
+	}
+	optOffset := qtypeOffset + 4
+	if got := binary.BigEndian.Uint16(packet[optOffset+3:optOffset+5]); got != 4096 {
+		t.Fatalf("EDNS UDP size=%d, want 4096", got)
+	}
+}
+
+func TestBuildDNSQueryWithOptionsSetsDNSSECOK(t *testing.T) {
+	packet, err := buildDNSQueryWithOptions(0xDCBA, "example.org", 48, 4096, true, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := binary.BigEndian.Uint16(packet[10:12]); got != 1 {
+		t.Fatalf("additional record count=%d, want 1", got)
+	}
+	optOffset := len(packet) - 11
+	if got := binary.BigEndian.Uint32(packet[optOffset+5:optOffset+9]); got != 0x00008000 {
+		t.Fatalf("EDNS flags=0x%08x, want DO bit", got)
+	}
+}
