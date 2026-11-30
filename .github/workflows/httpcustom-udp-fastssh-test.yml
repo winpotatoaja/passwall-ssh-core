@@ -6,9 +6,12 @@ on:
     branches:
       - analysis/httpcustom-udp-prototype-stage1
     paths:
+      - '.github/workflows/httpcustom-udp-fastssh-test.yml'
       - 'experiments/httpcustom-udp-proto-stage1/**/*.go'
       - 'experiments/httpcustom-udp-proto-stage1/go.mod'
       - 'experiments/httpcustom-udp-proto-stage1/go.sum'
+      - 'experiments/httpcustom-udp-proto-stage1/scripts/build-openwrt.sh'
+      - 'experiments/httpcustom-udp-proto-stage1/OPENWRT-TEST.md'
   workflow_dispatch:
     inputs:
       server:
@@ -110,6 +113,25 @@ jobs:
           set +x
           mkdir -p "$QLOGDIR"
           go run ./cmd/udpc-probe
+
+      - name: Build OpenWrt deployment binaries
+        working-directory: experiments/httpcustom-udp-proto-stage1
+        run: |
+          ./scripts/build-openwrt.sh
+          file dist/openwrt/openwrt-x86_64/udpc-socks5
+          file dist/openwrt/openwrt-mt7621/udpc-socks5
+          cat dist/openwrt/SHA256SUMS
+
+      - name: Upload OpenWrt binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: httpcustom-udp-socks5-openwrt-${{ github.run_id }}
+          path: |
+            experiments/httpcustom-udp-proto-stage1/dist/openwrt/*.tar.gz
+            experiments/httpcustom-udp-proto-stage1/dist/openwrt/README-OPENWRT-TEST.md
+            experiments/httpcustom-udp-proto-stage1/dist/openwrt/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Upload QUIC qlog diagnostics
         if: always()
