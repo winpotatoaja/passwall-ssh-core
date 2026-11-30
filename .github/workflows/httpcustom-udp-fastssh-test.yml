@@ -35,6 +35,11 @@ on:
           - native
           - hysteria-userpass
         default: native
+      udp_probe_target:
+        description: "Diagnostic UDP target (not an HTTP Custom DNS setting)"
+        required: false
+        type: string
+        default: "1.1.1.1:53"
 
 permissions:
   contents: read
@@ -82,7 +87,7 @@ jobs:
           go vet ./...
           go build ./...
 
-      - name: Test FastSSH authentication and UDP association
+      - name: Test FastSSH authentication, UDP association, and payload round-trip
         working-directory: experiments/httpcustom-udp-proto-stage1
         shell: bash
         env:
@@ -95,6 +100,7 @@ jobs:
           HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
           HC_UDP_SEND_BPS: "10000000"
           HC_UDP_RECV_BPS: "10000000"
+          HC_UDP_PROBE_TARGET: ${{ inputs.udp_probe_target || '1.1.1.1:53' }}
           QLOGDIR: ${{ runner.temp }}/httpcustom-quic-qlog
         run: |
           set +x
