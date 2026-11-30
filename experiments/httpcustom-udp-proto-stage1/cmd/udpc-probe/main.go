@@ -41,7 +41,7 @@ func run() error {
 		return err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 65*time.Second)
 	defer cancel()
 
 	fmt.Printf("Connecting QUIC to %s (UDP ports %s)...\n", server, ports)
