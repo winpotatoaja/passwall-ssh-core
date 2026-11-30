@@ -1,6 +1,32 @@
 package udpcustom
 
 import (
+	"testing"
+	"time"
+)
+
+func TestEffectiveKeepAlivePeriodMatchesHysteriaDefault(t *testing.T) {
+	tests := []struct {
+		name       string
+		configured time.Duration
+		idle       time.Duration
+		want       time.Duration
+	}{
+		{name: "default thirty second idle timeout", idle: 30 * time.Second, want: 12 * time.Second},
+		{name: "custom idle timeout", idle: 60 * time.Second, want: 24 * time.Second},
+		{name: "explicit keepalive preserved", configured: 5 * time.Second, idle: 30 * time.Second, want: 5 * time.Second},
+		{name: "invalid idle timeout uses default", idle: 0, want: 12 * time.Second},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := effectiveKeepAlivePeriod(tt.configured, tt.idle); got != tt.want {
+				t.Fatalf("effectiveKeepAlivePeriod(%s, %s) = %s, want %s", tt.configured, tt.idle, got, tt.want)
+			}
+		})
+	}
+}
+
+import (
 	"context"
 	"errors"
 	"io"
