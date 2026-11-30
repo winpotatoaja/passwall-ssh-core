@@ -10,6 +10,7 @@ This is a transport-independent Go prototype built from reverse-engineering obse
 - UDP datagram serialization/parsing.
 - XPlus salt + SHA-256 XOR obfuscation.
 - Initial-random-index, sequential round-robin UDP port hopper.
+- Receive-side source-port mapping to the configured hop endpoint list (one-based hop index).
 - Port range/list expansion.
 - Native speed conversion behavior.
 
@@ -17,7 +18,7 @@ This is a transport-independent Go prototype built from reverse-engineering obse
 
 - QUIC/TLS connection establishment and reconnect lifecycle.
 - Full UDP relay integration with a local SOCKS5 UDP associate socket.
-- Receive-side mapping from hopped source ports back to the original logical endpoint.
+- End-to-end receive path through QUIC and real UDP sockets.
 - Fragment reassembly behavior and edge cases.
 - Live FastSSH server interoperability.
 
@@ -27,11 +28,16 @@ The native integer fallback multiplies both upload (`UpMbps`) and download (`Dow
 
 This prototype preserves the observed conversion; it does not reinterpret the field names as standard decimal Mbps conversion.
 
+## Receive-side hop mapping
+
+The native receive wrapper extracts the UDP source port, looks it up in an integer port-to-index map, and uses the one-based index to select the configured endpoint from the ordered hop-address list. The source IP is not part of this lookup key. Unknown ports preserve the original source address and produce hop index 0. Duplicate ports use the last configured entry, matching map assignment behavior.
+
 ## Build and test
 
 ```sh
-go test ./...
+go test -race ./...
+go vet ./...
 go build ./...
 ```
 
-This directory is an isolated research prototype. It does not modify the production Passwall SSH core or add an automatic GitHub Actions workflow.
+This code is an isolated research prototype. The production Passwall SSH core remains unchanged.
