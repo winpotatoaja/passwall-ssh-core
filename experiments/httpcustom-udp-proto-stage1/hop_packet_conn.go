@@ -79,6 +79,9 @@ func (c *HoppingPacketConn) WriteTo(p []byte, _ net.Addr) (int, error) {
 	return len(p), nil
 }
 
+// ReadFrom discards packets without a valid XPlus envelope. quic-go treats a
+// non-temporary PacketConn read error as fatal, so unrelated UDP traffic on
+// wide port ranges must not terminate the QUIC receive loop.
 func (c *HoppingPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 	if c == nil || c.conn == nil {
 		return 0, nil, net.ErrClosed
@@ -89,23 +92,24 @@ func (c *HoppingPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
 
-	n, source, err := c.conn.ReadFrom(c.readBuf)
-	if err != nil {
-		return 0, nil, err
+	for {
+		n, source, err := c.conn.ReadFrom(c.readBuf)
+		if err != nil {
+			return 0, nil, err
+		}
+		plain, err := c.xplus.Open(c.readBuf[:n])
+		if err != nil || len(plain) == 0 {
+			continue
+		}
+		logicalSource, _ := c.addressMap.Resolve(source)
+		if len(plain) > len(p) {
+			copy(p, plain[:len(p)])
+			return len(p), logicalSource, nil
+		}
+		copy(p, plain)
+		return len(plain), logicalSource, nil
 	}
-	plain, err := c.xplus.Open(c.readBuf[:n])
-	if err != nil {
-		return 0, source, fmt.Errorf("XPlus unwrap inbound packet: %w", err)
-	}
-	logicalSource, _ := c.addressMap.Resolve(source)
-	if len(plain) > len(p) {
-		copy(p, plain[:len(p)])
-		return len(p), logicalSource, nil
-	}
-	copy(p, plain)
-	return len(plain), logicalSource, nil
 }
-
 func (c *HoppingPacketConn) Close() error {
 	if c == nil || c.conn == nil {
 		return nil
