@@ -12,6 +12,31 @@ import (
 
 const maxUDPDatagramSize = 65535
 
+// HoppingPacketStats contains packet metadata only. It deliberately excludes
+// packet payloads, usernames, passwords, and TLS contents.
+type HoppingPacketStats struct {
+	OutboundPackets         uint64
+	OutboundPayloadBytes    uint64
+	InboundDatagrams        uint64
+	InboundWireBytes        uint64
+	XPlusUnwrappedDatagrams uint64
+	DiscardedDatagrams      uint64
+	LastOutboundDestination string
+	LastInboundSource       string
+	LastInboundLogical      string
+	LastInboundPlainBytes   int
+}
+
+func (s HoppingPacketStats) String() string {
+	return fmt.Sprintf(
+		"tx_packets=%d tx_payload_bytes=%d last_tx=%q rx_datagrams=%d rx_wire_bytes=%d xplus_unwrapped=%d discarded=%d last_rx_source=%q last_rx_logical=%q last_rx_plain_bytes=%d",
+		s.OutboundPackets, s.OutboundPayloadBytes, s.LastOutboundDestination,
+		s.InboundDatagrams, s.InboundWireBytes, s.XPlusUnwrappedDatagrams,
+		s.DiscardedDatagrams, s.LastInboundSource, s.LastInboundLogical,
+		s.LastInboundPlainBytes,
+	)
+}
+
 // HoppingPacketConn adapts one local UDP socket to net.PacketConn. Outbound
 // QUIC packets are XPlus-wrapped and sent to the next configured endpoint.
 // Inbound packets are unwrapped and their source address is mapped by port.
@@ -24,6 +49,9 @@ type HoppingPacketConn struct {
 	writeMu sync.Mutex
 	readMu  sync.Mutex
 	readBuf []byte
+
+	statsMu sync.Mutex
+	stats   HoppingPacketStats
 }
 
 func NewHoppingPacketConn(conn net.PacketConn, endpoints []net.UDPAddr, startIndex int) (*HoppingPacketConn, error) {
@@ -76,6 +104,13 @@ func (c *HoppingPacketConn) WriteTo(p []byte, _ net.Addr) (int, error) {
 	if written != len(wrapped) {
 		return 0, io.ErrShortWrite
 	}
+
+	c.statsMu.Lock()
+	c.stats.OutboundPackets++
+	c.stats.OutboundPayloadBytes += uint64(len(p))
+	c.stats.LastOutboundDestination = endpoint.String()
+	c.statsMu.Unlock()
+
 	return len(p), nil
 }
 
@@ -97,11 +132,26 @@ func (c *HoppingPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 		if err != nil {
 			return 0, nil, err
 		}
-		plain, err := c.xplus.Open(c.readBuf[:n])
-		if err != nil || len(plain) == 0 {
+
+		plain, openErr := c.xplus.Open(c.readBuf[:n])
+		logicalSource, _ := c.addressMap.Resolve(source)
+
+		c.statsMu.Lock()
+		c.stats.InboundDatagrams++
+		c.stats.InboundWireBytes += uint64(n)
+		c.stats.LastInboundSource = source.String()
+		if openErr != nil || len(plain) == 0 {
+			c.stats.DiscardedDatagrams++
+			c.stats.LastInboundLogical = ""
+			c.stats.LastInboundPlainBytes = 0
+			c.statsMu.Unlock()
 			continue
 		}
-		logicalSource, _ := c.addressMap.Resolve(source)
+		c.stats.XPlusUnwrappedDatagrams++
+		c.stats.LastInboundLogical = logicalSource.String()
+		c.stats.LastInboundPlainBytes = len(plain)
+		c.statsMu.Unlock()
+
 		if len(plain) > len(p) {
 			copy(p, plain[:len(p)])
 			return len(p), logicalSource, nil
@@ -110,6 +160,17 @@ func (c *HoppingPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 		return len(plain), logicalSource, nil
 	}
 }
+
+// Stats returns a concurrency-safe snapshot of packet metadata counters.
+func (c *HoppingPacketConn) Stats() HoppingPacketStats {
+	if c == nil {
+		return HoppingPacketStats{}
+	}
+	c.statsMu.Lock()
+	defer c.statsMu.Unlock()
+	return c.stats
+}
+
 func (c *HoppingPacketConn) Close() error {
 	if c == nil || c.conn == nil {
 		return nil
