@@ -4,7 +4,8 @@ This isolated Go prototype is based on reverse-engineering observations from HTT
 
 ## Implemented
 
-- ClientHello encoders for both the initial two-field username/password hypothesis and the Hysteria v3 single-AuthLen format.
+- Native ClientHello encoder recovered from the HTTP Custom 8.1.5 `cs.clientRequest` type metadata: version, SendBPS, RecvBPS, UserLen, AuthLen, User bytes, Auth bytes. Both lengths precede both payloads.
+- Optional stock single-AuthLen Hysteria comparison encoder; it is not the native HTTP Custom request.
 - UDP association request/response codecs.
 - Hysteria-style UDP datagram codec.
 - XPlus salt + SHA-256 XOR wrapping.
@@ -41,7 +42,11 @@ The native integer fallback multiplies UpMbps and DownMbps by 100000 to obtain B
 
 ## Current validation status
 
-The qlog from run #17 shows QUIC v1, TLS 1.3, ALPN `h3`, and a server ACK for the client control-stream packet, but no ServerHello. Run #18 tested a client FIN after ClientHello; the server then closed the QUIC connection with application error 1 (`protocol error`). That result is consistent with an incomplete or incompatible control-stream message, so FIN was removed again to match the native Hysteria flow. The next probe tests the Hysteria v3 single-AuthLen ClientHello with userpass AuthData encoded as `username:password`, alongside the retained two-field native hypothesis selectable through `HC_UDP_AUTH_FORMAT`. The official v3 specification uses one AuthLen/AuthData field; the HTTP Custom fork may differ, so the single-field form remains an interoperability experiment until confirmed by a successful ServerHello. qlog artifacts are uploaded for every run. The stable logical peer behavior remains in place. Native disassembly notes indicate per-datagram sequential port selection from a random starting index; the timer-based hopping found in older Hysteria v1.3.5 source is not substituted for that native evidence. The DNS destination setting was removed because it is not an HTTP Custom profile field.
+The qlog from runs #17 and #19 shows QUIC v1, TLS 1.3, ALPN `h3`, and a server ACK for the client control-stream packet, but no ServerHello. Run #18 tested a client FIN after ClientHello; the server then closed the QUIC connection with application error 1 (`protocol error`), so FIN remains disabled.
+
+Raw native `libaio.so` analysis now recovers the Go function table and the actual control-stream call path: `ClientSession.StartConfig` → `StartClientContextWithReconnectHandler` → `cs.NewClientWithContext` → `cs.(*Client).connect` → `cs.(*Client).handleControlStream`. The native function writes version byte `0x03`, then serializes a five-field `clientRequest` using `struc.PackWithOptions`. Its recovered struct layout is a 16-byte rate pair, `UserLen:uint16`, `AuthLen:uint16`, `User:[]byte`, and `Auth:[]byte`. Consequently the wire order is `Version | SendBPS | RecvBPS | UserLen | AuthLen | User | Auth`; the two length values are adjacent and precede both byte strings. The native probe now defaults to this exact layout. The stock single-AuthLen format remains selectable only as a comparison experiment.
+
+The prior run #17 split encoder interleaved each length with its payload, so it was not the native layout. Run #19's `username:password` single-AuthLen format was also not native. The next live run tests the corrected length-first format. A successful ServerHello is still required before claiming interoperability. qlog artifacts are uploaded for every run. Native disassembly notes indicate per-datagram sequential port selection from a random starting index; the timer-based hopping found in older Hysteria v1.3.5 source is not substituted for that native evidence. The DNS destination setting was removed because it is not an HTTP Custom profile field.
 
 ## FastSSH account probe
 
