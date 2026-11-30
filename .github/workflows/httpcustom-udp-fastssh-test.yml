@@ -119,7 +119,9 @@ jobs:
         run: |
           ./scripts/build-openwrt.sh
           file dist/openwrt/openwrt-x86_64/udpc-socks5
+          file dist/openwrt/openwrt-x86_64/udpc-socks5-check
           file dist/openwrt/openwrt-mt7621/udpc-socks5
+          file dist/openwrt/openwrt-mt7621/udpc-socks5-check
           cat dist/openwrt/SHA256SUMS
 
       - name: Upload OpenWrt binaries
