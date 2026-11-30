@@ -50,6 +50,11 @@ type SOCKS5Upstream interface {
 type SOCKS5Server struct {
 	Upstream SOCKS5Upstream
 
+	// OnTCPDialError receives the original upstream error before it is mapped
+	// to a generic SOCKS5 reply code. It is intended for safe diagnostics;
+	// callers must not log credentials or sensitive request metadata.
+	OnTCPDialError func(address string, err error)
+
 	udpMu     sync.Mutex
 	udpActive bool
 }
@@ -218,6 +223,9 @@ func (s *SOCKS5Server) serveTCP(ctx context.Context, local net.Conn, request soc
 	remote, err := s.Upstream.DialTCP(dialCtx, request.address)
 	cancel()
 	if err != nil {
+		if s.OnTCPDialError != nil {
+			s.OnTCPDialError(request.address, err)
+		}
 		_ = writeSOCKS5Reply(local, socks5ReplyForError(err), nil)
 		return
 	}
