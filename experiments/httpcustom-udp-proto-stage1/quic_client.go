@@ -30,7 +30,7 @@ type ClientConfig struct {
 	ServerName       string
 	Username         string
 	Password         string
-	AuthFormat       string // "split" (native hypothesis) or "hysteria-userpass"
+	AuthFormat       string // "native" (confirmed UserLen/AuthLen-first layout) or "hysteria-userpass"
 	SendBPS          uint64
 	RecvBPS          uint64
 	AllowInsecure    bool
@@ -130,19 +130,19 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
 	var hello []byte
 	authFormat := strings.TrimSpace(cfg.AuthFormat)
 	switch authFormat {
-	case "", "split":
-		authFormat = "split"
+	case "", "native":
+		authFormat = "native"
 		hello, err = (ClientHello{
-			SendBPS:  cfg.SendBPS,
-			RecvBPS:  cfg.RecvBPS,
-			Username: cfg.Username,
-			Password: cfg.Password,
+			SendBPS: cfg.SendBPS,
+			RecvBPS: cfg.RecvBPS,
+			User:    []byte(cfg.Username),
+			Auth:    []byte(cfg.Password),
 		}).MarshalBinary()
 	case "hysteria-userpass":
 		auth := []byte(cfg.Username + ":" + cfg.Password)
 		hello, err = MarshalClientHelloAuthBinary(cfg.SendBPS, cfg.RecvBPS, auth)
 	default:
-		return nil, fmt.Errorf("unsupported auth format %q (use split or hysteria-userpass)", authFormat)
+		return nil, fmt.Errorf("unsupported auth format %q (use native or hysteria-userpass)", authFormat)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("encode ClientHello (%s): %w", authFormat, err)
