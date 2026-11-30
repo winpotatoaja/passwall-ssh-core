@@ -118,6 +118,9 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open control stream: %w", err)
 	}
+	if err := control.SetDeadline(time.Now().Add(handshakeTimeout)); err != nil {
+		return nil, fmt.Errorf("set control-stream deadline: %w", err)
+	}
 	hello, err := (ClientHello{
 		SendBPS:  cfg.SendBPS,
 		RecvBPS:  cfg.RecvBPS,
@@ -139,10 +142,14 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
 		_ = qconn.CloseWithError(quic.ApplicationErrorCode(2), "auth error")
 		return nil, fmt.Errorf("server rejected authentication: %s", serverHello.Message)
 	}
+	_ = control.SetDeadline(time.Time{})
 
 	udpStream, err := qconn.OpenStreamSync(dialCtx)
 	if err != nil {
 		return nil, fmt.Errorf("open UDP association stream: %w", err)
+	}
+	if err := udpStream.SetDeadline(time.Now().Add(handshakeTimeout)); err != nil {
+		return nil, fmt.Errorf("set UDP association deadline: %w", err)
 	}
 	if err := writeAll(udpStream, UDPAssociationRequest()); err != nil {
 		return nil, fmt.Errorf("write UDP association request: %w", err)
@@ -155,6 +162,7 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
 		_ = qconn.CloseWithError(quic.ApplicationErrorCode(1), "UDP association rejected")
 		return nil, fmt.Errorf("server rejected UDP association: %s", association.Message)
 	}
+	_ = udpStream.SetDeadline(time.Time{})
 
 	client := &Client{
 		quicConn:      qconn,
