@@ -1,0 +1,307 @@
+package udpcustom
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	quic "github.com/apernet/quic-go"
+)
+
+const (
+	defaultQUICHandshakeTimeout = 10 * time.Second
+	defaultQUICIdleTimeout      = 30 * time.Second
+	defaultQUICDatagramLimit    = 1200
+)
+
+// ClientConfig configures the native HTTP Custom UDP Custom connection.
+// SendBPS and RecvBPS are bytes per second, not bits per second.
+type ClientConfig struct {
+	ServerHost       string
+	PortSpec         string
+	LocalAddress     string
+	ServerName       string
+	Username         string
+	Password         string
+	SendBPS          uint64
+	RecvBPS          uint64
+	AllowInsecure    bool
+	HandshakeTimeout time.Duration
+	MaxIdleTimeout   time.Duration
+	KeepAlivePeriod  time.Duration
+}
+
+// Client represents an authenticated QUIC connection with an open UDP
+// association. It does not yet expose a SOCKS5 listener.
+type Client struct {
+	quicConn      *quic.Conn
+	packetConn    *HoppingPacketConn
+	controlStream *quic.Stream
+	udpStream     *quic.Stream
+	sessionID     uint32
+
+	done      chan struct{}
+	errMu     sync.RWMutex
+	streamErr error
+	closeOnce sync.Once
+	closeErr  error
+}
+
+// DialClient establishes QUIC, authenticates using separate username and
+// password fields, and opens the UDP association stream.
+func DialClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
+	if ctx == nil {
+		return nil, errors.New("context is nil")
+	}
+	if strings.TrimSpace(cfg.ServerHost) == "" {
+		return nil, errors.New("server host is empty")
+	}
+	if strings.TrimSpace(cfg.PortSpec) == "" {
+		return nil, errors.New("UDP port specification is empty")
+	}
+	if cfg.Username == "" || cfg.Password == "" {
+		return nil, errors.New("username and password are required")
+	}
+
+	handshakeTimeout := cfg.HandshakeTimeout
+	if handshakeTimeout <= 0 {
+		handshakeTimeout = defaultQUICHandshakeTimeout
+	}
+	idleTimeout := cfg.MaxIdleTimeout
+	if idleTimeout <= 0 {
+		idleTimeout = defaultQUICIdleTimeout
+	}
+
+	packetConn, remoteAddr, err := ListenHoppingPacketConn(ctx, cfg.LocalAddress, cfg.ServerHost, cfg.PortSpec)
+	if err != nil {
+		return nil, fmt.Errorf("open UDP hopping socket: %w", err)
+	}
+	keepPacketConn := false
+	defer func() {
+		if !keepPacketConn {
+			_ = packetConn.Close()
+		}
+	}()
+
+	tlsConfig, err := NewTLSConfig(cfg.ServerHost, cfg.ServerName, cfg.AllowInsecure)
+	if err != nil {
+		return nil, fmt.Errorf("create TLS config: %w", err)
+	}
+
+	dialCtx, cancel := context.WithTimeout(ctx, handshakeTimeout)
+	defer cancel()
+
+	qconn, err := quic.Dial(dialCtx, packetConn, remoteAddr, tlsConfig, &quic.Config{
+		HandshakeIdleTimeout: handshakeTimeout,
+		MaxIdleTimeout:       idleTimeout,
+		KeepAlivePeriod:      cfg.KeepAlivePeriod,
+		EnableDatagrams:      true,
+		MaxDatagramFrameSize: defaultQUICDatagramLimit,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("QUIC handshake: %w", err)
+	}
+	keepQUIC := false
+	defer func() {
+		if !keepQUIC {
+			_ = qconn.CloseWithError(quic.ApplicationErrorCode(1), "client setup failed")
+		}
+	}()
+
+	control, err := qconn.OpenStreamSync(dialCtx)
+	if err != nil {
+		return nil, fmt.Errorf("open control stream: %w", err)
+	}
+	hello, err := (ClientHello{
+		SendBPS:  cfg.SendBPS,
+		RecvBPS:  cfg.RecvBPS,
+		Username: cfg.Username,
+		Password: cfg.Password,
+	}).MarshalBinary()
+	if err != nil {
+		return nil, fmt.Errorf("encode ClientHello: %w", err)
+	}
+	if err := writeAll(control, hello); err != nil {
+		return nil, fmt.Errorf("write ClientHello: %w", err)
+	}
+
+	serverHello, err := ReadServerHello(control)
+	if err != nil {
+		return nil, fmt.Errorf("read ServerHello: %w", err)
+	}
+	if !serverHello.Accepted {
+		_ = qconn.CloseWithError(quic.ApplicationErrorCode(2), "auth error")
+		return nil, fmt.Errorf("server rejected authentication: %s", serverHello.Message)
+	}
+
+	udpStream, err := qconn.OpenStreamSync(dialCtx)
+	if err != nil {
+		return nil, fmt.Errorf("open UDP association stream: %w", err)
+	}
+	if err := writeAll(udpStream, UDPAssociationRequest()); err != nil {
+		return nil, fmt.Errorf("write UDP association request: %w", err)
+	}
+	association, err := ReadUDPAssociationResponse(udpStream)
+	if err != nil {
+		return nil, fmt.Errorf("read UDP association response: %w", err)
+	}
+	if !association.Accepted {
+		_ = qconn.CloseWithError(quic.ApplicationErrorCode(1), "UDP association rejected")
+		return nil, fmt.Errorf("server rejected UDP association: %s", association.Message)
+	}
+
+	client := &Client{
+		quicConn:      qconn,
+		packetConn:    packetConn,
+		controlStream: control,
+		udpStream:     udpStream,
+		sessionID:     association.SessionID,
+		done:          make(chan struct{}),
+	}
+	keepQUIC = true
+	keepPacketConn = true
+	go client.holdUDPStream()
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = client.Close()
+		case <-client.done:
+		}
+	}()
+	return client, nil
+}
+
+func writeAll(w io.Writer, p []byte) error {
+	for len(p) > 0 {
+		n, err := w.Write(p)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+		p = p[n:]
+	}
+	return nil
+}
+
+func (c *Client) holdUDPStream() {
+	_, err := io.Copy(io.Discard, c.udpStream)
+	c.errMu.Lock()
+	c.streamErr = err
+	c.errMu.Unlock()
+	close(c.done)
+}
+
+// SessionID returns the UDP association identifier assigned by the server.
+func (c *Client) SessionID() uint32 {
+	if c == nil {
+		return 0
+	}
+	return c.sessionID
+}
+
+// Done is closed when the UDP association stream terminates.
+func (c *Client) Done() <-chan struct{} {
+	if c == nil {
+		ch := make(chan struct{})
+		close(ch)
+		return ch
+	}
+	return c.done
+}
+
+// Err reports the terminal error from the UDP association stream.
+func (c *Client) Err() error {
+	if c == nil {
+		return net.ErrClosed
+	}
+	c.errMu.RLock()
+	defer c.errMu.RUnlock()
+	return c.streamErr
+}
+
+// SendUDP sends one unfragmented UDP packet over QUIC DATAGRAM.
+func (c *Client) SendUDP(address string, payload []byte) error {
+	if c == nil || c.quicConn == nil {
+		return net.ErrClosed
+	}
+	host, portText, err := net.SplitHostPort(address)
+	if err != nil {
+		return fmt.Errorf("invalid UDP destination %q: %w", address, err)
+	}
+	port, err := strconv.ParseUint(portText, 10, 16)
+	if err != nil || port == 0 {
+		return fmt.Errorf("invalid UDP destination port %q", portText)
+	}
+	messageID, err := NewMessageID()
+	if err != nil {
+		return fmt.Errorf("generate UDP message ID: %w", err)
+	}
+	packet, err := (UDPDatagram{
+		SessionID: c.sessionID,
+		Host:      host,
+		Port:      uint16(port),
+		MessageID: messageID,
+		Fragments: 1,
+		Data:      append([]byte(nil), payload...),
+	}).MarshalBinary()
+	if err != nil {
+		return err
+	}
+	if err := c.quicConn.SendDatagram(packet); err != nil {
+		return fmt.Errorf("send QUIC UDP datagram (fragmentation not yet enabled): %w", err)
+	}
+	return nil
+}
+
+// ReceiveUDP returns the next UDP datagram for this association. Fragmented
+// datagrams are rejected for now; native-compatible fragment reassembly is a
+// separate follow-up and is not silently misrepresented as implemented.
+func (c *Client) ReceiveUDP(ctx context.Context) (UDPDatagram, error) {
+	var zero UDPDatagram
+	if c == nil || c.quicConn == nil {
+		return zero, net.ErrClosed
+	}
+	if ctx == nil {
+		return zero, errors.New("context is nil")
+	}
+	for {
+		packet, err := c.quicConn.ReceiveDatagram(ctx)
+		if err != nil {
+			return zero, fmt.Errorf("receive QUIC UDP datagram: %w", err)
+		}
+		msg, err := ParseUDPDatagram(packet)
+		if err != nil || msg.SessionID != c.sessionID {
+			continue
+		}
+		if msg.Fragments != 1 || msg.Fragment != 0 {
+			return zero, errors.New("fragmented UDP datagram received; reassembly is not implemented yet")
+		}
+		return msg, nil
+	}
+}
+
+// Close closes the QUIC connection and its UDP socket.
+func (c *Client) Close() error {
+	if c == nil {
+		return nil
+	}
+	c.closeOnce.Do(func() {
+		if c.quicConn != nil {
+			c.closeErr = c.quicConn.CloseWithError(quic.ApplicationErrorCode(0), "")
+		}
+		if c.packetConn != nil {
+			if err := c.packetConn.Close(); c.closeErr == nil {
+				c.closeErr = err
+			}
+		}
+	})
+	return c.closeErr
+}
