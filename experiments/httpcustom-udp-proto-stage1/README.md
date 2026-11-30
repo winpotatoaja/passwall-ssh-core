@@ -39,7 +39,7 @@ The native integer fallback multiplies UpMbps and DownMbps by 100000 to obtain B
 
 ## Current validation status
 
-The source and tests were added against the public API signatures from the pinned Apernet quic-go commit. The first GitHub Actions run reached the compile/test step but failed because the root `go.sum` lacked checksums for QUIC's transitive dependencies (`x/crypto`, `x/net`, and `x/sys`). Those checksums have been added. A new branch-only run has been queued; a successful CI build and live FastSSH handshake are still required before claiming interoperability.
+The source and tests were added against the public API signatures from the pinned Apernet quic-go commit. Initial CI attempts exposed missing checksums and missing indirect requirements for QUIC's `x/crypto`, `x/net`, and `x/sys` dependencies. Both `go.sum` and `go.mod` have since been corrected, and a new CI run is underway. A successful CI build and live FastSSH handshake are still required before claiming interoperability.
 
 ## FastSSH account probe
 
