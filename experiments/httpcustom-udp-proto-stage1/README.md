@@ -47,6 +47,21 @@ The run uploaded artifact httpcustom-udp-socks5-openwrt-46469453980 with both ta
 
 Use [OPENWRT-TEST.md](OPENWRT-TEST.md) for device checks and deployment commands. Do not install this prototype into Passwall until the physical-device test passes.
 
+## OpenWrt deployment build candidates
+
+Actions run [#53](https://github.com/winpotatoaja/passwall-ssh-core/actions/runs/46470492109) built and packaged both the standalone SOCKS5 service (udpc-socks5) and an on-device checker (udpc-socks5-check) for two targets:
+
+- OpenWrt x86_64: linux/amd64, statically linked ELF 64-bit.
+- MT7621 candidate: linux/mipsle with GOMIPS=softfloat, statically linked ELF 32-bit MIPS.
+
+The runner verified all four executables with file. The MT7621 build was reported as MIPS32 version 1. It is a cross-compiled candidate only; it has not yet been executed on a physical MT7621 router.
+
+The checker connects to the local SOCKS5 service at 127.0.0.1:1080 by default. It verifies a TCP CONNECT to example.com:80 and then sends DNS, NTP, and STUN over one local UDP ASSOCIATE. The response fields are validated and a PASS line is printed for each check.
+
+The run uploaded artifact httpcustom-udp-socks5-openwrt-46470492109 containing x86_64 and MT7621 tar.gz archives, a README, and SHA256SUMS. Both archive checksums were independently verified after download. Artifact retention is seven days.
+
+Use [OPENWRT-TEST.md](OPENWRT-TEST.md) for device checks and the two-terminal test procedure. Do not integrate this prototype into Passwall until the physical-device test passes.
+
 ## SOCKS5 behavior and limits
 
 TCP CONNECT opens one native Hysteria v1 QUIC stream per destination. The local SOCKS5 handler relays both directions and preserves TCP half-close behavior. Multiple TCP CONNECT sessions can use separate streams on the same authenticated QUIC connection.
