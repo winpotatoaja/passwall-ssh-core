@@ -86,7 +86,6 @@ jobs:
           HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
           HC_UDP_SEND_BPS: "10000000"
           HC_UDP_RECV_BPS: "10000000"
-          HC_UDP_RECV_BPS: "10000000"
           QLOGDIR: ${{ runner.temp }}/httpcustom-quic-qlog
         run: |
           set +x
