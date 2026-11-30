@@ -11,7 +11,7 @@ include $(INCLUDE_DIR)/package.mk
 
 CORE_ARCH_CPPFLAGS:=
 CORE_ARCH_LDLIBS:=
-ifneq ($(filter mipsel_24kc,$(ARCH_PACKAGES) $(CONFIG_ARCH) $(ARCH)),)
+ifneq ($(filter mips_24kc mipsel_24kc mips mipsel,$(ARCH_PACKAGES) $(CONFIG_ARCH) $(ARCH)),)
   CORE_ARCH_CPPFLAGS+=-DSSH_CORE_MIPSEL_24KC=1
   CORE_ARCH_LDLIBS+=-latomic
 endif
@@ -20,7 +20,7 @@ define Package/passwall-ssh-core
   SECTION:=net
   CATEGORY:=Network
   TITLE:=Single-session non-blocking libssh2 SOCKS5 relay core
-  DEPENDS:=+libssh2 +libopenssl
+  DEPENDS:=+libssh2 +libopenssl +(mips||mipsel):libatomic
 endef
 
 define Package/passwall-ssh-core/description
