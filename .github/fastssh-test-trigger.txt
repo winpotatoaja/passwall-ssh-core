@@ -1,8 +1,7 @@
 HTTP Custom UDP FastSSH test trigger
 
-To start one FastSSH test run after configuring repository secrets:
-edit this file on branch analysis/httpcustom-udp-prototype-stage1 and change this text, then commit the edit.
+This file is a manual one-shot trigger for the FastSSH workflow.
+Only edits to this file on branch analysis/httpcustom-udp-prototype-stage1 start the account test.
+Normal source changes do not automatically consume Actions minutes.
 
-Ordinary source-code commits do not trigger the FastSSH workflow.
-
-test1
+test2
