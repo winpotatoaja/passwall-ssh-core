@@ -3,9 +3,9 @@ set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 PROJECT_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
-OUTPUT_DIR="$1"
-if [ -z "$OUTPUT_DIR" ]; then
-  OUTPUT_DIR="$PROJECT_DIR/dist/openwrt"
+OUTPUT_DIR="$PROJECT_DIR/dist/openwrt"
+if [ "$#" -gt 0 ] && [ -n "$1" ]; then
+  OUTPUT_DIR="$1"
 fi
 
 mkdir -p "$OUTPUT_DIR/openwrt-x86_64" "$OUTPUT_DIR/openwrt-mt7621"

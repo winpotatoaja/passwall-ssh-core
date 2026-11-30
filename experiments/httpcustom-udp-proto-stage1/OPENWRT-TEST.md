@@ -17,31 +17,28 @@ command -v apk >/dev/null 2>&1 && apk --print-arch
 
 Select the artifact only after checking the architecture:
 
-- **OpenWrt x86_64:** \`udpc-socks5-openwrt-x86_64.tar.gz\` (\`linux/amd64\`).
-- **MT7621 / mipsel_24kc candidate:** \`udpc-socks5-openwrt-mt7621-mipsel.tar.gz\` (\`linux/mipsle\`, \`GOMIPS=softfloat\`).
+- **OpenWrt x86_64:** udpc-socks5-openwrt-x86_64.tar.gz (linux/amd64).
+- **MT7621 / mipsel_24kc candidate:** udpc-socks5-openwrt-mt7621-mipsel.tar.gz (linux/mipsle, GOMIPS=softfloat).
 
 The MIPS artifact is a cross-compiled candidate. It must still pass the runtime
 checks on the actual router; the architecture label alone is not proof that
 the target kernel and CPU can execute it.
 
-## 2. Transfer and verify
+## 2. Verify and transfer
 
-Download the artifact from the GitHub Actions run, then transfer these files
-to \`/tmp\` on the router:
+Download the Actions artifact on your computer. Verify the selected archive
+against SHA256SUMS before transferring it. On a Windows PowerShell terminal,
+use:
 
-- The archive matching the router architecture.
-- \`SHA256SUMS\`.
+~~~powershell
+Get-FileHash .\udpc-socks5-openwrt-mt7621-mipsel.tar.gz -Algorithm SHA256
+~~~
 
-On the router, check the archive before extracting it:
+Compare the result with the matching line in SHA256SUMS. Then transfer the
+archive to /tmp on the router and extract it:
 
 ~~~sh
 cd /tmp
-sha256sum -c SHA256SUMS
-~~~
-
-Extract the matching archive:
-
-~~~sh
 tar -xzf udpc-socks5-openwrt-mt7621-mipsel.tar.gz
 chmod 755 udpc-socks5
 ~~~
@@ -90,7 +87,7 @@ prove the binary has run on the OpenWrt device.
 
 Record:
 
-- Device model, \`uname -m\`, APK architecture if present, and OpenWrt release.
+- Device model, uname -m, APK architecture if present, and OpenWrt release.
 - Whether the binary starts and completes QUIC authentication.
 - Whether TCP CONNECT works.
 - DNS response status, NTP response, and STUN Binding Success.
@@ -102,7 +99,7 @@ complete.
 ## Current limitations
 
 - One active local UDP ASSOCIATE at a time.
-- SOCKS5 UDP fragmentation (\`FRAG\`) is not supported.
+- SOCKS5 UDP fragmentation (FRAG) is not supported.
 - Multiple local UDP clients and sustained UDP load are not validated.
-- The MT7621 build is a \`mipsle\` soft-float cross-build candidate, not a
+- The MT7621 build is a mipsle soft-float cross-build candidate, not a
   physically tested MT7621 binary.
