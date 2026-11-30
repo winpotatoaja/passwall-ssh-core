@@ -101,8 +101,10 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
 		HandshakeIdleTimeout: handshakeTimeout,
 		MaxIdleTimeout:       idleTimeout,
 		KeepAlivePeriod:      cfg.KeepAlivePeriod,
+		InitialPacketSize:    defaultQUICDatagramLimit,
 		EnableDatagrams:      true,
 		MaxDatagramFrameSize: defaultQUICDatagramLimit,
+		DisablePathManager:   true,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("QUIC handshake: %w", err)
@@ -243,6 +245,9 @@ func (c *Client) SendUDP(address string, payload []byte) error {
 	host, portText, err := net.SplitHostPort(address)
 	if err != nil {
 		return fmt.Errorf("invalid UDP destination %q: %w", address, err)
+	}
+	if host == "" {
+		return errors.New("UDP destination host is empty")
 	}
 	port, err := strconv.ParseUint(portText, 10, 16)
 	if err != nil || port == 0 {
