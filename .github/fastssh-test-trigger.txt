@@ -1,7 +1,0 @@
-HTTP Custom UDP FastSSH test trigger
-
-This file is a manual one-shot trigger for the FastSSH workflow.
-Only edits to this file on branch analysis/httpcustom-udp-prototype-stage1 start the account test.
-Normal source changes do not automatically consume Actions minutes.
-
-test3

@@ -39,7 +39,7 @@ The native integer fallback multiplies UpMbps and DownMbps by 100000 to obtain B
 
 ## Current validation status
 
-The source and tests were added against the public API signatures from the pinned Apernet quic-go commit. Initial CI attempts exposed missing checksums and missing indirect requirements for QUIC's `x/crypto`, `x/net`, and `x/sys` dependencies. Both `go.sum` and `go.mod` have since been corrected, and a new CI run is underway. A successful CI build and live FastSSH handshake are still required before claiming interoperability.
+The source and tests were added against the public API signatures from the pinned Apernet quic-go commit. Initial CI attempts exposed missing checksums and missing indirect requirements for QUIC's `x/crypto`, `x/net`, and `x/sys` dependencies. Both `go.sum` and `go.mod` have since been corrected. The latest CI attempt before enabling push-on-every-commit still stopped at Go module validation; the workflow now runs automatically on every subsequent push to this experiment branch. A successful CI build and live FastSSH handshake are still required before claiming interoperability.
 
 ## FastSSH account probe
 
@@ -73,16 +73,16 @@ Optional settings: `HC_UDP_SNI`, `HC_UDP_ALLOW_INSECURE=true`, `HC_UDP_DNS_TARGE
 
 ## GitHub Actions FastSSH test
 
-A separate workflow was added at `.github/workflows/httpcustom-udp-fastssh-test.yml`. It is restricted to this experiment branch. Because GitHub requires a `workflow_dispatch` workflow to also exist on the default branch, this workflow additionally uses a dedicated path-filtered push trigger so `main` does not need any changes. Ordinary source-code commits do not start the test.
+The workflow at `.github/workflows/httpcustom-udp-fastssh-test.yml` is restricted to branch `analysis/httpcustom-udp-prototype-stage1` and runs automatically on **every push** to that branch, including source-code changes. It does not run for pushes to other branches.
 
-Before running it, add these repository secrets:
+Before the first run, add these repository secrets:
 
 - `HC_UDP_USERNAME`
 - `HC_UDP_PASSWORD`
 
-Open **Settings → Secrets and variables → Actions → New repository secret** for each value. The workflow checks that both exist without printing their values. It then builds/tests the Go package and runs the FastSSH probe. It never writes credentials into the repository or command-line arguments.
+Open **Settings → Secrets and variables → Actions → New repository secret** for each value. The workflow checks that both exist without printing their values. It then downloads dependencies, runs unit tests, vet and build, and runs the FastSSH probe. It never writes credentials into the repository or command-line arguments.
 
-After adding the two secrets, start a run by editing `.github/fastssh-test-trigger.txt` on branch `analysis/httpcustom-udp-prototype-stage1` (change its text) and committing that edit. Only changes to this dedicated trigger file start the test; normal code commits do not. The workflow uses server `23.158.72.132` and UDP ports `1-65535` by default. Leave SNI empty for Auto SNI. Only enable certificate bypass when the working HTTP Custom profile also explicitly disables verification. The `workflow_dispatch` trigger remains configured for future use if this workflow is ever added to the default branch, but no change to `main` is required for the branch-only trigger.
+The workflow defaults to server `23.158.72.132` and UDP ports `1-65535`. Leave SNI empty for Auto SNI. Only enable certificate bypass when the working HTTP Custom profile also explicitly disables verification. No change to `main` is needed: the push trigger is scoped to the experiment branch.
 
 ## Build and test
 
