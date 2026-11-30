@@ -19,6 +19,11 @@ const (
 	defaultQUICHandshakeTimeout = 10 * time.Second
 	defaultQUICIdleTimeout      = 30 * time.Second
 	defaultQUICDatagramLimit    = 1200
+
+	// Reserve space for the QUIC packet header, packet number, and AEAD tag.
+	// SendDatagram's reported data limit covers the DATAGRAM frame, but the
+	// packet packer also needs room for the enclosing 1-RTT packet overhead.
+	quicDatagramPacketOverheadReserve = 64
 )
 
 // ClientConfig configures the native HTTP Custom UDP Custom connection.
@@ -320,26 +325,30 @@ func (c *Client) SendUDPWithStats(address string, payload []byte) (int, int, err
 		if tooLarge.MaxDatagramPayloadSize <= 0 || tooLarge.MaxDatagramPayloadSize > 65535 {
 			return 0, 0, fmt.Errorf("invalid QUIC DATAGRAM payload limit %d", tooLarge.MaxDatagramPayloadSize)
 		}
-		limit := int(tooLarge.MaxDatagramPayloadSize)
-		fragments, fragErr := FragmentUDPDatagram(message, limit)
+		reportedLimit := int(tooLarge.MaxDatagramPayloadSize)
+		fragmentLimit := reportedLimit - quicDatagramPacketOverheadReserve
+		if fragmentLimit <= 0 {
+			return 0, reportedLimit, fmt.Errorf("QUIC DATAGRAM limit %d is smaller than packet-overhead reserve %d", reportedLimit, quicDatagramPacketOverheadReserve)
+		}
+		fragments, fragErr := FragmentUDPDatagram(message, fragmentLimit)
 		if fragErr != nil {
-			return 0, limit, fmt.Errorf("fragment UDP datagram for QUIC limit %d: %w", limit, fragErr)
+			return 0, reportedLimit, fmt.Errorf("fragment UDP datagram with safe payload budget %d (reported QUIC limit %d): %w", fragmentLimit, reportedLimit, fragErr)
 		}
 		if len(fragments) <= 1 {
-			return 0, limit, fmt.Errorf("QUIC rejected UDP datagram at limit %d, but fragmentation produced no smaller packets", limit)
+			return 0, reportedLimit, fmt.Errorf("QUIC rejected UDP datagram at limit %d, but fragmentation produced no smaller packets", fragmentLimit)
 		}
 		queued := 0
 		for i, fragment := range fragments {
 			fragmentPacket, marshalErr := fragment.MarshalBinary()
 			if marshalErr != nil {
-				return queued, limit, fmt.Errorf("encode UDP fragment %d/%d: %w", i+1, len(fragments), marshalErr)
+				return queued, reportedLimit, fmt.Errorf("encode UDP fragment %d/%d: %w", i+1, len(fragments), marshalErr)
 			}
 			if sendErr := c.quicConn.SendDatagram(fragmentPacket); sendErr != nil {
-				return queued, limit, fmt.Errorf("queue UDP fragment %d/%d: %w", i+1, len(fragments), sendErr)
+				return queued, reportedLimit, fmt.Errorf("queue UDP fragment %d/%d: %w", i+1, len(fragments), sendErr)
 			}
 			queued++
 		}
-		return queued, limit, nil
+		return queued, reportedLimit, nil
 	}
 }
 
