@@ -39,6 +39,35 @@ func (echoSOCKS5Upstream) ReceiveUDP(context.Context) (UDPDatagram, error) {
 	return UDPDatagram{}, errors.New("UDP is not used by this test")
 }
 
+func TestRelaySOCKS5TCPClosesBothEndpointsWhenOneDirectionEnds(t *testing.T) {
+	localProxy, localClient := net.Pipe()
+	remoteProxy, remoteServer := net.Pipe()
+	done := make(chan struct{})
+
+	go func() {
+		relaySOCKS5TCP(localProxy, remoteProxy)
+		close(done)
+	}()
+
+	// The local client closes its write/read connection while the remote
+	// endpoint remains open. Relay cleanup must not wait forever for it.
+	_ = localClient.Close()
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		_ = remoteServer.Close()
+		t.Fatal("TCP relay did not close both endpoints after the first direction ended")
+	}
+
+	_ = remoteServer.SetReadDeadline(time.Now().Add(time.Second))
+	var one [1]byte
+	if _, err := remoteServer.Read(one[:]); err == nil {
+		t.Fatal("remote endpoint remained open after relay cleanup")
+	}
+	_ = remoteServer.Close()
+}
+
 func TestSOCKS5TCPConnectRelaysData(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
