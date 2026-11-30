@@ -27,11 +27,6 @@ on:
         required: false
         type: boolean
         default: true
-      dns_target:
-        description: "UDP DNS target used to verify the relay"
-        required: true
-        type: string
-        default: "1.1.1.1:53"
 
 permissions:
   contents: read
@@ -79,7 +74,7 @@ jobs:
           go vet ./...
           go build ./...
 
-      - name: Test FastSSH authentication and UDP relay
+      - name: Test FastSSH authentication and UDP association
         working-directory: experiments/httpcustom-udp-proto-stage1
         shell: bash
         env:
@@ -87,7 +82,6 @@ jobs:
           HC_UDP_PORTS: ${{ inputs.ports || '1-65535' }}
           HC_UDP_SNI: ${{ inputs.sni || '' }}
           HC_UDP_ALLOW_INSECURE: ${{ github.event_name == 'push' || inputs.allow_insecure }}
-          HC_UDP_DNS_TARGET: ${{ inputs.dns_target || '1.1.1.1:53' }}
           HC_UDP_USERNAME: ${{ secrets.HC_UDP_USERNAME }}
           HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
           HC_UDP_SEND_BPS: "10000000"
