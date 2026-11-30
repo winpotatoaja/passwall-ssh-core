@@ -47,6 +47,7 @@ type Client struct {
 	controlStream *quic.Stream
 	udpStream     *quic.Stream
 	sessionID     uint32
+	udpDefragger UDPDefragger
 
 	done      chan struct{}
 	errMu     sync.RWMutex
@@ -269,7 +270,9 @@ func (c *Client) Err() error {
 	return c.streamErr
 }
 
-// SendUDP sends one unfragmented UDP packet over QUIC DATAGRAM.
+// SendUDP sends one UDP packet over QUIC DATAGRAM. It mirrors the native
+// Hysteria v1 behavior: try an unfragmented message first, then fragment only
+// when quic-go reports the current DATAGRAM payload limit.
 func (c *Client) SendUDP(address string, payload []byte) error {
 	if c == nil || c.quicConn == nil {
 		return net.ErrClosed
@@ -289,25 +292,50 @@ func (c *Client) SendUDP(address string, payload []byte) error {
 	if err != nil {
 		return fmt.Errorf("generate UDP message ID: %w", err)
 	}
-	packet, err := (UDPDatagram{
+	message := UDPDatagram{
 		SessionID: c.sessionID,
 		Host:      host,
 		Port:      uint16(port),
 		MessageID: messageID,
 		Fragments: 1,
 		Data:      append([]byte(nil), payload...),
-	}).MarshalBinary()
+	}
+	packet, err := message.MarshalBinary()
 	if err != nil {
 		return err
 	}
-	if err := c.quicConn.SendDatagram(packet); err != nil {
-		return fmt.Errorf("send QUIC UDP datagram (fragmentation not yet enabled): %w", err)
+	if err := c.quicConn.SendDatagram(packet); err == nil {
+		return nil
+	} else {
+		var tooLarge *quic.DatagramTooLargeError
+		if !errors.As(err, &tooLarge) {
+			return fmt.Errorf("send QUIC UDP datagram: %w", err)
+		}
+		if tooLarge.MaxDatagramPayloadSize <= 0 || tooLarge.MaxDatagramPayloadSize > 65535 {
+			return fmt.Errorf("invalid QUIC DATAGRAM payload limit %d", tooLarge.MaxDatagramPayloadSize)
+		}
+		fragments, fragErr := FragmentUDPDatagram(message, int(tooLarge.MaxDatagramPayloadSize))
+		if fragErr != nil {
+			return fmt.Errorf("fragment UDP datagram for QUIC limit %d: %w", tooLarge.MaxDatagramPayloadSize, fragErr)
+		}
+		if len(fragments) <= 1 {
+			return fmt.Errorf("QUIC rejected UDP datagram at limit %d, but fragmentation produced no smaller packets", tooLarge.MaxDatagramPayloadSize)
+		}
+		for i, fragment := range fragments {
+			fragmentPacket, marshalErr := fragment.MarshalBinary()
+			if marshalErr != nil {
+				return fmt.Errorf("encode UDP fragment %d/%d: %w", i+1, len(fragments), marshalErr)
+			}
+			if sendErr := c.quicConn.SendDatagram(fragmentPacket); sendErr != nil {
+				return fmt.Errorf("send UDP fragment %d/%d: %w", i+1, len(fragments), sendErr)
+			}
+		}
+		return nil
 	}
-	return nil
 }
 
-// ReceiveUDP returns the next UDP datagram for this association. Fragmented
-// datagrams are rejected for now; reassembly is not implemented yet.
+// ReceiveUDP returns the next complete UDP datagram for this association.
+// Fragmented QUIC DATAGRAM messages are reassembled in fragment-index order.
 func (c *Client) ReceiveUDP(ctx context.Context) (UDPDatagram, error) {
 	var zero UDPDatagram
 	if c == nil || c.quicConn == nil {
@@ -325,10 +353,11 @@ func (c *Client) ReceiveUDP(ctx context.Context) (UDPDatagram, error) {
 		if err != nil || msg.SessionID != c.sessionID {
 			continue
 		}
-		if msg.Fragments != 1 || msg.Fragment != 0 {
-			return zero, errors.New("fragmented UDP datagram received; reassembly is not implemented yet")
+		complete, ready, err := c.udpDefragger.Feed(msg)
+		if err != nil || !ready {
+			continue
 		}
-		return msg, nil
+		return complete, nil
 	}
 }
 

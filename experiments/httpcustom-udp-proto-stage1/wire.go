@@ -141,6 +141,14 @@ type UDPDatagram struct {
 	Data      []byte
 }
 
+func (p UDPDatagram) HeaderSize() int {
+	return 14 + len(p.Host)
+}
+
+func (p UDPDatagram) Size() int {
+	return p.HeaderSize() + len(p.Data)
+}
+
 func (p UDPDatagram) MarshalBinary() ([]byte, error) {
 	if len(p.Host) > math.MaxUint16 {
 		return nil, fmt.Errorf("target host too long: %d", len(p.Host))
@@ -151,7 +159,13 @@ func (p UDPDatagram) MarshalBinary() ([]byte, error) {
 	if p.Fragments == 0 {
 		return nil, errors.New("fragment count must not be zero")
 	}
-	out := make([]byte, 14+len(p.Host)+len(p.Data))
+	if p.Fragment >= p.Fragments {
+		return nil, fmt.Errorf("fragment index %d is outside fragment count %d", p.Fragment, p.Fragments)
+	}
+	if p.Fragments > 1 && p.MessageID == 0 {
+		return nil, errors.New("fragmented UDP message ID must not be zero")
+	}
+	out := make([]byte, p.Size())
 	binary.BigEndian.PutUint32(out[0:4], p.SessionID)
 	binary.BigEndian.PutUint16(out[4:6], uint16(len(p.Host)))
 	pos := 6
@@ -190,6 +204,15 @@ func ParseUDPDatagram(data []byte) (UDPDatagram, error) {
 	p.Fragment = data[pos]
 	p.Fragments = data[pos+1]
 	pos += 2
+	if p.Fragments == 0 {
+		return p, errors.New("fragment count must not be zero")
+	}
+	if p.Fragment >= p.Fragments {
+		return p, fmt.Errorf("fragment index %d is outside fragment count %d", p.Fragment, p.Fragments)
+	}
+	if p.Fragments > 1 && p.MessageID == 0 {
+		return p, errors.New("fragmented UDP message ID must not be zero")
+	}
 	payloadLen := int(binary.BigEndian.Uint16(data[pos : pos+2]))
 	pos += 2
 	if len(data) != pos+payloadLen {

@@ -90,6 +90,27 @@ func run() error {
 	}
 	fmt.Printf("PASS: UDP DATAGRAM round-trip; reply_from=%s bytes=%d dns_rcode=%d\n",
 		net.JoinHostPort(response.Host, strconv.Itoa(int(response.Port))), len(response.Data), rcode)
+
+	largeID, largeQuery, err := makeDNSProbeQueryWithPadding("example.com", 1300)
+	if err != nil {
+		return fmt.Errorf("build padded DNS query: %w", err)
+	}
+	fmt.Printf("Sending oversized UDP payload probe to %s (DNS example.com, %d bytes)...\n", target, len(largeQuery))
+	if err := client.SendUDP(target, largeQuery); err != nil {
+		return fmt.Errorf("send fragmented UDP DATAGRAM probe: %w", err)
+	}
+	largeReceiveCtx, largeReceiveCancel := context.WithTimeout(ctx, 8*time.Second)
+	defer largeReceiveCancel()
+	largeResponse, err := client.ReceiveUDP(largeReceiveCtx)
+	if err != nil {
+		return fmt.Errorf("receive fragmented UDP DATAGRAM response from %s: %w", target, err)
+	}
+	largeRCode, err := validateDNSResponse(largeResponse.Data, largeID)
+	if err != nil {
+		return fmt.Errorf("validate padded DNS response: %w", err)
+	}
+	fmt.Printf("PASS: fragmented UDP request reassembled by server; reply_from=%s bytes=%d dns_rcode=%d\n",
+		net.JoinHostPort(largeResponse.Host, strconv.Itoa(int(largeResponse.Port))), len(largeResponse.Data), largeRCode)
 	return nil
 }
 

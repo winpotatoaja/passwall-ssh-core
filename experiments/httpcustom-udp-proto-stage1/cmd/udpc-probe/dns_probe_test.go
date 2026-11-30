@@ -69,3 +69,23 @@ func TestValidateDNSResponseRejectsInvalidPackets(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildDNSQueryWithEDNSPadding(t *testing.T) {
+	packet, err := buildDNSQueryWithPadding(0xCAFE, "example.com", 1300)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(packet) <= 1200 {
+		t.Fatalf("padded DNS query is only %d bytes; want > 1200", len(packet))
+	}
+	if got := binary.BigEndian.Uint16(packet[10:12]); got != 1 {
+		t.Fatalf("additional record count=%d, want 1", got)
+	}
+	codeOffset := len(packet) - 1304
+	if got := binary.BigEndian.Uint16(packet[codeOffset : codeOffset+2]); got != 12 {
+		t.Fatalf("EDNS option code=%d, want padding option 12", got)
+	}
+	if got := binary.BigEndian.Uint16(packet[codeOffset+2 : codeOffset+4]); got != 1300 {
+		t.Fatalf("EDNS padding length=%d, want 1300", got)
+	}
+}
