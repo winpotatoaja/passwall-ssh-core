@@ -28,13 +28,13 @@ on:
         type: boolean
         default: true
       auth_format:
-        description: "ClientHello authentication encoding to test"
+        description: "ClientHello encoding to test"
         required: true
         type: choice
         options:
+          - native
           - hysteria-userpass
-          - split
-        default: hysteria-userpass
+        default: native
 
 permissions:
   contents: read
@@ -90,7 +90,7 @@ jobs:
           HC_UDP_PORTS: ${{ inputs.ports || '1-65535' }}
           HC_UDP_SNI: ${{ inputs.sni || '' }}
           HC_UDP_ALLOW_INSECURE: ${{ github.event_name == 'push' || inputs.allow_insecure }}
-          HC_UDP_AUTH_FORMAT: ${{ inputs.auth_format || 'hysteria-userpass' }}
+          HC_UDP_AUTH_FORMAT: ${{ inputs.auth_format || 'native' }}
           HC_UDP_USERNAME: ${{ secrets.HC_UDP_USERNAME }}
           HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
           HC_UDP_SEND_BPS: "10000000"
