@@ -34,6 +34,19 @@ The FastSSH probe has passed these distinct checks against the configured endpoi
 
 These runs validate the tested endpoint and packet sizes. Run #50 validated DNS and NTP sequentially through one SOCKS5 UDP association; run #51 expanded that same association to DNS, NTP, and STUN. The STUN response passed Binding Success, transaction ID, magic-cookie, and mapped-address validation. The mapped address is the address observed by the STUN server through this test path, not a claim about the OpenWrt device's own public address. These results do not prove all-network parity, arbitrary packet-loss recovery, heavy concurrency, IPv6 operation, or long-duration stability.
 
+## OpenWrt deployment build candidates
+
+Actions run [#52](https://github.com/winpotatoaja/passwall-ssh-core/actions/runs/46469453980) successfully cross-compiled and packaged two standalone binaries:
+
+- OpenWrt x86_64: linux/amd64, statically linked ELF 64-bit.
+- MT7621 candidate: linux/mipsle with GOMIPS=softfloat, statically linked ELF 32-bit MIPS.
+
+The MT7621 build was reported by the runner as MIPS32 version 1. This is a cross-compile result only; the binary has not yet been executed on a physical MT7621 router. The actual device test must confirm that it starts, authenticates, forwards TCP and UDP, and remains stable under its available RAM and CPU limits.
+
+The run uploaded artifact httpcustom-udp-socks5-openwrt-46469453980 with both tar.gz archives, a README, and SHA256SUMS. The archive checksums were independently verified after download. Artifact retention is seven days.
+
+Use [OPENWRT-TEST.md](OPENWRT-TEST.md) for device checks and deployment commands. Do not install this prototype into Passwall until the physical-device test passes.
+
 ## SOCKS5 behavior and limits
 
 TCP CONNECT opens one native Hysteria v1 QUIC stream per destination. The local SOCKS5 handler relays both directions and preserves TCP half-close behavior. Multiple TCP CONNECT sessions can use separate streams on the same authenticated QUIC connection.
