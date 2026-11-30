@@ -40,7 +40,7 @@ archive to /tmp on the router and extract it:
 ~~~sh
 cd /tmp
 tar -xzf udpc-socks5-openwrt-mt7621-mipsel.tar.gz
-chmod 755 udpc-socks5
+chmod 755 udpc-socks5 udpc-socks5-check
 ~~~
 
 Change the archive name to the x86_64 archive when testing an x86_64 device.
@@ -77,21 +77,31 @@ unset HC_UDP_PASSWORD
 
 ## 4. Verify the live tunnel
 
-Use a SOCKS5-capable client on the same router, or use an SSH local
-port-forward from a second trusted computer. Do not expose the no-auth listener
-on a LAN/WAN interface just to make it reachable from another device.
+Keep the service running in the first SSH terminal. Open a second SSH terminal
+to the same router and run the companion checker:
 
-Test TCP CONNECT and UDP applications separately. The GitHub probe validates
-DNS, NTP, and STUN sequentially through one UDP ASSOCIATE, but that does not
-prove the binary has run on the OpenWrt device.
+~~~sh
+cd /tmp
+./udpc-socks5-check
+~~~
+
+The checker defaults to 127.0.0.1:1080. Set HC_UDP_SOCKS5_TARGET only when the
+local SOCKS5 listener uses a different address. It verifies TCP CONNECT and
+then sends DNS, NTP, and STUN requests sequentially through one SOCKS5 UDP
+ASSOCIATE. Each response is checked before a PASS line is printed.
+
+Do not expose the no-auth listener on a LAN/WAN interface just to make it
+reachable from another device. A second computer should use an SSH local
+port-forward rather than changing the listener bind address.
 
 Record:
 
 - Device model, uname -m, APK architecture if present, and OpenWrt release.
-- Whether the binary starts and completes QUIC authentication.
-- Whether TCP CONNECT works.
-- DNS response status, NTP response, and STUN Binding Success.
-- Memory use and whether the process remains stable for at least 10 minutes.
+- Whether the service starts and completes QUIC authentication.
+- All four PASS lines from udpc-socks5-check, or the exact FAIL error.
+- Process memory use and whether it remains stable for at least 10 minutes.
+
+The GitHub-runner results are not a substitute for this device-side check.
 
 Do not integrate this prototype into Passwall until the real-device test is
 complete.
