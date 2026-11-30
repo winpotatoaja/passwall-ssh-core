@@ -61,7 +61,7 @@ printf 'FastSSH password: '
 stty -echo
 read -r HC_UDP_PASSWORD
 stty echo
-printf '\\n'
+printf '\n'
 export HC_UDP_PASSWORD
 # Set this only when HTTP Custom uses a manual SNI value:
 # export HC_UDP_SNI='your-server-name'
