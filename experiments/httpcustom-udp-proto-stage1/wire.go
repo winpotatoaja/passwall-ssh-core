@@ -58,6 +58,22 @@ func (h ClientHello) MarshalBinary() ([]byte, error) {
 	return out, nil
 }
 
+// MarshalClientHelloAuthBinary encodes the Hysteria v3 ClientHello layout:
+// version, rates, one AuthLen, then AuthData. This is separate from the
+// two-field username/password layout used by the initial native hypothesis.
+func MarshalClientHelloAuthBinary(sendBPS, recvBPS uint64, auth []byte) ([]byte, error) {
+	if len(auth) > math.MaxUint16 {
+		return nil, fmt.Errorf("auth data too long: %d", len(auth))
+	}
+	out := make([]byte, 1+8+8+2+len(auth))
+	out[0] = ProtocolVersion
+	binary.BigEndian.PutUint64(out[1:9], sendBPS)
+	binary.BigEndian.PutUint64(out[9:17], recvBPS)
+	binary.BigEndian.PutUint16(out[17:19], uint16(len(auth)))
+	copy(out[19:], auth)
+	return out, nil
+}
+
 // ServerHello is the control-stream reply to ClientHello.
 type ServerHello struct {
 	Accepted bool

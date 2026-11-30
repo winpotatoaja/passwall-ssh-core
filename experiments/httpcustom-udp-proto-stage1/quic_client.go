@@ -30,6 +30,7 @@ type ClientConfig struct {
 	ServerName       string
 	Username         string
 	Password         string
+	AuthFormat       string // "split" (native hypothesis) or "hysteria-userpass"
 	SendBPS          uint64
 	RecvBPS          uint64
 	AllowInsecure    bool
@@ -126,25 +127,31 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
 	if err := control.SetDeadline(time.Now().Add(handshakeTimeout)); err != nil {
 		return nil, fmt.Errorf("set control-stream deadline: %w", err)
 	}
-	hello, err := (ClientHello{
-		SendBPS:  cfg.SendBPS,
-		RecvBPS:  cfg.RecvBPS,
-		Username: cfg.Username,
-		Password: cfg.Password,
-	}).MarshalBinary()
+	var hello []byte
+	authFormat := strings.TrimSpace(cfg.AuthFormat)
+	switch authFormat {
+	case "", "split":
+		authFormat = "split"
+		hello, err = (ClientHello{
+			SendBPS:  cfg.SendBPS,
+			RecvBPS:  cfg.RecvBPS,
+			Username: cfg.Username,
+			Password: cfg.Password,
+		}).MarshalBinary()
+	case "hysteria-userpass":
+		auth := []byte(cfg.Username + ":" + cfg.Password)
+		hello, err = MarshalClientHelloAuthBinary(cfg.SendBPS, cfg.RecvBPS, auth)
+	default:
+		return nil, fmt.Errorf("unsupported auth format %q (use split or hysteria-userpass)", authFormat)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("encode ClientHello: %w", err)
+		return nil, fmt.Errorf("encode ClientHello (%s): %w", authFormat, err)
 	}
 	if err := writeAll(control, hello); err != nil {
 		return nil, fmt.Errorf("write ClientHello: %w (UDP packet stats: %s)", err, packetConn.Stats())
 	}
-	// The request is complete after ClientHello. Half-close only the sending
-	// direction so servers that wait for request EOF can process it, while
-	// keeping the receive direction open for ServerHello.
-	if err := control.Close(); err != nil {
-		return nil, fmt.Errorf("finish ClientHello control stream: %w (UDP packet stats: %s)", err, packetConn.Stats())
-	}
-
+	// Match the native Hysteria control-stream flow: keep the bidirectional
+	// stream open while waiting for ServerHello. Do not send FIN here.
 	serverHello, err := ReadServerHello(control)
 	if err != nil {
 		return nil, fmt.Errorf("read ServerHello: %w (control_stream_id=%v; ClientHello bytes=%d; QUIC state: %s; local=%s remote=%s; UDP packet stats: %s)",

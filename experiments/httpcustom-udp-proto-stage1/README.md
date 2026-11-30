@@ -4,7 +4,7 @@ This isolated Go prototype is based on reverse-engineering observations from HTT
 
 ## Implemented
 
-- ClientHello / ServerHello codecs, including separate username and password fields.
+- ClientHello encoders for both the initial two-field username/password hypothesis and the Hysteria v3 single-AuthLen format.
 - UDP association request/response codecs.
 - Hysteria-style UDP datagram codec.
 - XPlus salt + SHA-256 XOR wrapping.
@@ -41,7 +41,7 @@ The native integer fallback multiplies UpMbps and DownMbps by 100000 to obtain B
 
 ## Current validation status
 
-The latest completed diagnostic probe (run #17) shows QUIC v1 and TLS 1.3 handshake completion with negotiated ALPN `h3`. The server sends `HANDSHAKE_DONE`; the client sends the 45-byte ClientHello on bidirectional stream 0; and the server ACKs the packet carrying that stream data. However, the qlog contains no inbound STREAM frame or stream reset before the client times out after 10 seconds. This narrows the remaining issue to control-stream request/response semantics, rather than basic TLS, XPlus decoding, or QUIC packet acceptance. The next probe half-closes the control stream's sending direction after ClientHello while keeping its read direction open for ServerHello. This is an experiment to test whether the endpoint waits for request EOF; it is not yet confirmed as native HTTP Custom behavior. qlog artifacts are uploaded for every probe run. The stable logical peer behavior remains in place. Native disassembly notes indicate per-datagram sequential port selection from a random starting index; the timer-based hopping found in older Hysteria v1.3.5 source is not substituted for that native evidence. The DNS destination setting was removed because it is not an HTTP Custom profile field.
+The qlog from run #17 shows QUIC v1, TLS 1.3, ALPN `h3`, and a server ACK for the client control-stream packet, but no ServerHello. Run #18 tested a client FIN after ClientHello; the server then closed the QUIC connection with application error 1 (`protocol error`). That result is consistent with an incomplete or incompatible control-stream message, so FIN was removed again to match the native Hysteria flow. The next probe tests the Hysteria v3 single-AuthLen ClientHello with userpass AuthData encoded as `username:password`, alongside the retained two-field native hypothesis selectable through `HC_UDP_AUTH_FORMAT`. The official v3 specification uses one AuthLen/AuthData field; the HTTP Custom fork may differ, so the single-field form remains an interoperability experiment until confirmed by a successful ServerHello. qlog artifacts are uploaded for every run. The stable logical peer behavior remains in place. Native disassembly notes indicate per-datagram sequential port selection from a random starting index; the timer-based hopping found in older Hysteria v1.3.5 source is not substituted for that native evidence. The DNS destination setting was removed because it is not an HTTP Custom profile field.
 
 ## FastSSH account probe
 

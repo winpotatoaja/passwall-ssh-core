@@ -30,6 +30,26 @@ func TestClientHelloMarshal(t *testing.T) {
 	}
 }
 
+func TestClientHelloSingleAuthMarshal(t *testing.T) {
+	got, err := MarshalClientHelloAuthBinary(
+		0x0102030405060708,
+		0x1112131415161718,
+		[]byte("user:pass"),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []byte{
+		0x03,
+		1, 2, 3, 4, 5, 6, 7, 8,
+		0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
+		0, 9, 'u', 's', 'e', 'r', ':', 'p', 'a', 's', 's',
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("single-auth ClientHello mismatch\n got: %x\nwant: %x", got, want)
+	}
+}
+
 func TestServerHelloRead(t *testing.T) {
 	buf := make([]byte, 19+2)
 	buf[0] = 1

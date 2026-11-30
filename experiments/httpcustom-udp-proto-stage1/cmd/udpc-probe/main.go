@@ -50,6 +50,7 @@ func run() error {
 		ServerName:    strings.TrimSpace(os.Getenv("HC_UDP_SNI")),
 		Username:      username,
 		Password:      password,
+		AuthFormat:    strings.TrimSpace(os.Getenv("HC_UDP_AUTH_FORMAT")),
 		SendBPS:       sendBPS,
 		RecvBPS:       recvBPS,
 		AllowInsecure: strings.EqualFold(os.Getenv("HC_UDP_ALLOW_INSECURE"), "true"),
