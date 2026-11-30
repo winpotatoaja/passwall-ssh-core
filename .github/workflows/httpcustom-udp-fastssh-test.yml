@@ -87,11 +87,11 @@ jobs:
         working-directory: experiments/httpcustom-udp-proto-stage1
         shell: bash
         env:
-          HC_UDP_SERVER: ${{ inputs.server }}
-          HC_UDP_PORTS: ${{ inputs.ports }}
-          HC_UDP_SNI: ${{ inputs.sni }}
-          HC_UDP_ALLOW_INSECURE: ${{ inputs.allow_insecure }}
-          HC_UDP_DNS_TARGET: ${{ inputs.dns_target }}
+          HC_UDP_SERVER: ${{ inputs.server || '23.158.72.132' }}
+          HC_UDP_PORTS: ${{ inputs.ports || '1-65535' }}
+          HC_UDP_SNI: ${{ inputs.sni || '' }}
+          HC_UDP_ALLOW_INSECURE: ${{ inputs.allow_insecure || false }}
+          HC_UDP_DNS_TARGET: ${{ inputs.dns_target || '1.1.1.1:53' }}
           HC_UDP_USERNAME: ${{ secrets.HC_UDP_USERNAME }}
           HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
           HC_UDP_SEND_BPS: "10000000"
