@@ -14,24 +14,32 @@ This isolated Go prototype is based on reverse-engineering observations from HTT
 - Host resolution, port-list/range expansion, and local UDP socket binding.
 - TLS settings observed in the native client: TLS 1.3 minimum, ALPN h3, manual SNI or Auto SNI fallback to server host, and explicit allow-insecure flag.
 - Native bandwidth conversion behavior.
+- QUIC client connection using the pinned Apernet quic-go fork.
+- TLS handshake, control stream ClientHello / ServerHello authentication, and UDP association creation.
+- Single, unfragmented UDP datagram send/receive using QUIC DATAGRAM.
+- Bounded stream deadlines for authentication and UDP association setup.
+- Invalid non-XPlus UDP packets are discarded instead of returning fatal read errors to quic-go.
 
 ## Not implemented / not proven
 
-- QUIC connection establishment and Hysteria control-stream lifecycle.
-- SOCKS5 UDP ASSOCIATE relay and DNS/application traffic relay.
-- UDP fragment reassembly and all edge cases.
-- Reconnection, idle timeout, receive-window and MTU-discovery parity.
+- SOCKS5 UDP ASSOCIATE listener and DNS/application traffic relay.
+- Native UDP fragmentation and reassembly; current send/receive path supports only unfragmented datagrams.
+- Reconnection, full receive-window/MTU-discovery parity, and native congestion-control parity.
 - Live interoperability with a FastSSH endpoint.
 
 HoppingPacketConn is ready to be supplied as a net.PacketConn to a compatible QUIC transport. It selects physical UDP destination ports and applies XPlus outside the QUIC packets, while exposing the logical hop endpoint on receive.
 
 ## QUIC dependency compatibility
 
-The analyzed HTTP Custom binary reports github.com/apernet/quic-go v0.59.1-0.20260425001925-6c6cc9bcb716 and was built with Go 1.26.8. This prototype intentionally does not add a different quic-go version or claim an unverified QUIC handshake. The local build environment used for this stage is Go 1.23.2.
+The analyzed HTTP Custom binary reports github.com/apernet/quic-go v0.59.1-0.20260425001925-6c6cc9bcb716. The exact dependency commit declares `go 1.24` in its go.mod; Go 1.24 is the minimum toolchain, while Go 1.26.8 is the compiler version recorded in the analyzed binary. This prototype pins that exact Apernet fork. The current local environment has Go 1.23.2, so it cannot compile this stage without a newer toolchain.
 
 ## Native bandwidth behavior
 
 The native integer fallback multiplies UpMbps and DownMbps by 100000 to obtain B/s. The text parser uses binary K/M/G/T multipliers and divides by 8 when the suffix ends with lowercase b. ClientConfig.Fill() sets numeric fallbacks to 100 when the corresponding text and numeric values are both unset. This behavior is preserved rather than reinterpreting the names as standard decimal Mbps conversion.
+
+## Current validation status
+
+The source and tests were added against the public API signatures from the pinned Apernet quic-go commit. They have **not** been compiled or run in this workspace because the installed Go toolchain is 1.23.2 and network access to download Go 1.24+ is unavailable. No GitHub Actions run has been triggered. A successful local or CI build and live FastSSH handshake are still required before claiming interoperability.
 
 ## Build and test
 
