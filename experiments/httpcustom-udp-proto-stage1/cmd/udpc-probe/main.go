@@ -119,6 +119,17 @@ func run() error {
 	}
 	fmt.Printf("PASS: fragmented UDP response reassembled by client; reply_from=%s bytes=%d dns_rcode=%d\n",
 		net.JoinHostPort(txtResponse.Host, strconv.Itoa(int(txtResponse.Port))), len(txtResponse.Data), txtRCode)
+
+	observedPorts := client.RecentOutboundPorts()
+	fmt.Printf("Recent physical UDP hop ports (%d): %v\n", len(observedPorts), observedPorts)
+	configuredPorts, err := udp.ParsePortSpec(ports)
+	if err != nil {
+		return fmt.Errorf("parse configured UDP hop ports for verification: %w", err)
+	}
+	if err := verifyHopSequence(observedPorts, configuredPorts); err != nil {
+		return fmt.Errorf("verify native sequential UDP port hopping: %w", err)
+	}
+	fmt.Println("PASS: outbound physical UDP ports follow the configured sequential hop order")
 	return nil
 }
 

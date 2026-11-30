@@ -247,6 +247,15 @@ func (c *Client) holdUDPStream() {
 	close(c.done)
 }
 
+// RecentOutboundPorts returns a bounded snapshot of the physical UDP ports
+// used by recent QUIC packet writes. It never exposes payload or credentials.
+func (c *Client) RecentOutboundPorts() []int {
+	if c == nil || c.packetConn == nil {
+		return nil
+	}
+	return c.packetConn.RecentOutboundPorts()
+}
+
 // SessionID returns the UDP association identifier assigned by the server.
 func (c *Client) SessionID() uint32 {
 	if c == nil {

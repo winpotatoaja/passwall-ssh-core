@@ -65,6 +65,9 @@ type HoppingPacketConn struct {
 
 	statsMu sync.Mutex
 	stats   HoppingPacketStats
+
+	outboundPortHistory      [16]int
+	outboundPortHistoryCount uint64
 }
 
 func NewHoppingPacketConn(conn net.PacketConn, endpoints []net.UDPAddr, startIndex int) (*HoppingPacketConn, error) {
@@ -127,6 +130,9 @@ func (c *HoppingPacketConn) WriteTo(p []byte, _ net.Addr) (int, error) {
 	c.stats.OutboundPackets++
 	c.stats.OutboundPayloadBytes += uint64(len(p))
 	c.stats.LastOutboundDestination = endpoint.String()
+	historySlot := c.outboundPortHistoryCount % uint64(len(c.outboundPortHistory))
+	c.outboundPortHistory[historySlot] = endpoint.Port
+	c.outboundPortHistoryCount++
 	c.statsMu.Unlock()
 
 	return len(p), nil
@@ -200,6 +206,31 @@ func (c *HoppingPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 		logical := cloneUDPAddr(c.logicalAddr)
 		return len(plain), &logical, nil
 	}
+}
+
+// RecentOutboundPorts returns the most recent physical destination ports in
+// actual send order. The bounded history contains port numbers only.
+func (c *HoppingPacketConn) RecentOutboundPorts() []int {
+	if c == nil {
+		return nil
+	}
+	c.statsMu.Lock()
+	defer c.statsMu.Unlock()
+
+	count := c.outboundPortHistoryCount
+	if count > uint64(len(c.outboundPortHistory)) {
+		count = uint64(len(c.outboundPortHistory))
+	}
+	ports := make([]int, int(count))
+	start := uint64(0)
+	if c.outboundPortHistoryCount > count {
+		start = c.outboundPortHistoryCount - count
+	}
+	for i := uint64(0); i < count; i++ {
+		slot := (start + i) % uint64(len(c.outboundPortHistory))
+		ports[i] = c.outboundPortHistory[slot]
+	}
+	return ports
 }
 
 // Stats returns a concurrency-safe snapshot of packet metadata counters.

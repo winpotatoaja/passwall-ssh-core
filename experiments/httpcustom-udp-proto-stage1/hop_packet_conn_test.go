@@ -270,3 +270,31 @@ func TestHoppingPacketConnDiscardsTruncatedXPlusPacketAndContinues(t *testing.T)
 }
 
 var _ net.PacketConn = (*fakeHopPacketConn)(nil)
+
+func TestHoppingPacketConnRecentOutboundPortsPreservesSendOrder(t *testing.T) {
+	underlying := newFakeHopPacketConn()
+	endpoints := []net.UDPAddr{
+		{IP: net.ParseIP("203.0.113.1"), Port: 3101},
+		{IP: net.ParseIP("203.0.113.1"), Port: 3102},
+		{IP: net.ParseIP("203.0.113.1"), Port: 3103},
+	}
+	conn, err := NewHoppingPacketConn(underlying, endpoints, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []byte("abcdef") {
+		if _, err := conn.WriteTo([]byte{value}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := conn.RecentOutboundPorts()
+	want := []int{3103, 3101, 3102, 3103, 3101, 3102}
+	if len(got) != len(want) {
+		t.Fatalf("RecentOutboundPorts() = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("RecentOutboundPorts()[%d] = %d, want %d (all=%v)", i, got[i], want[i], got)
+		}
+	}
+}
