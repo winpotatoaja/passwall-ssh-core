@@ -3,6 +3,7 @@ package udpcustom
 import (
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 )
@@ -35,7 +36,7 @@ func TestWriteAllHandlesShortWrites(t *testing.T) {
 }
 
 func TestWriteAllRejectsZeroProgress(t *testing.T) {
-	if err := writeAll(zeroWriter{}, []byte("x")); !errors.Is(err, errors.New("EOF")) && err == nil {
+	if err := writeAll(zeroWriter{}, []byte("x")); !errors.Is(err, io.ErrShortWrite) {
 		t.Fatal("writeAll should reject a writer that makes no progress")
 	}
 }
