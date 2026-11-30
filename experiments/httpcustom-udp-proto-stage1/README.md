@@ -18,7 +18,7 @@ This isolated Go prototype is based on reverse-engineering observations from HTT
 - TLS handshake, control stream ClientHello / ServerHello authentication, and UDP association creation.
 - Single, unfragmented UDP datagram send/receive using QUIC DATAGRAM.
 - Bounded stream deadlines for authentication and UDP association setup.
-- Invalid non-XPlus UDP packets are discarded instead of returning fatal read errors to quic-go.
+- Truncated UDP packets shorter than the 16-byte XPlus salt are discarded before reaching quic-go. Packets with a complete salt are decrypted and then validated by QUIC.
 
 ## Not implemented / not proven
 
@@ -69,7 +69,7 @@ go run ./cmd/udpc-probe
 unset HC_UDP_PASSWORD
 ```
 
-Optional settings: `HC_UDP_SNI`, `HC_UDP_ALLOW_INSECURE=true`, `HC_UDP_DNS_TARGET=1.1.1.1:53`, `HC_UDP_SEND_BPS`, and `HC_UDP_RECV_BPS`. The probe uses 30 seconds for connection/authentication and 7 seconds for the DNS reply. Do not enable `HC_UDP_ALLOW_INSECURE` unless the working HTTP Custom profile explicitly disables certificate verification.
+Optional settings: `HC_UDP_SNI`, `HC_UDP_ALLOW_INSECURE=true`, `HC_UDP_DNS_TARGET=1.1.1.1:53`, `HC_UDP_SEND_BPS`, and `HC_UDP_RECV_BPS`. The parent probe context is 30 seconds; the QUIC/authentication setup has a default 10-second timeout, and the DNS reply wait is 7 seconds. Do not enable `HC_UDP_ALLOW_INSECURE` unless the working HTTP Custom profile explicitly disables certificate verification.
 
 ## Build and test
 
