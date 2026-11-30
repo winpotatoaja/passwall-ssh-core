@@ -41,6 +41,36 @@ The native integer fallback multiplies UpMbps and DownMbps by 100000 to obtain B
 
 The source and tests were added against the public API signatures from the pinned Apernet quic-go commit. They have **not** been compiled or run in this workspace because the installed Go toolchain is 1.23.2 and network access to download Go 1.24+ is unavailable. No GitHub Actions run has been triggered. A successful local or CI build and live FastSSH handshake are still required before claiming interoperability.
 
+## FastSSH account probe
+
+The probe reads credentials from environment variables and never prints the username or password. It performs these checks in order:
+
+1. QUIC + TLS handshake.
+2. Account authentication (ServerHello accepted).
+3. UDP association creation (SessionID received).
+4. An unfragmented DNS A query to `1.1.1.1:53`, then validates the returned DNS response.
+
+Example on a POSIX shell with Go 1.24 or newer:
+
+```sh
+cd experiments/httpcustom-udp-proto-stage1
+export HC_UDP_SERVER=23.158.72.132
+export HC_UDP_PORTS=1-65535
+export HC_UDP_USERNAME='YOUR_FASTSSH_USERNAME'
+printf 'FastSSH password: '
+stty -echo
+read -r HC_UDP_PASSWORD
+stty echo
+printf '\\n'
+export HC_UDP_PASSWORD
+# Set this only when HTTP Custom uses a manual SNI value:
+# export HC_UDP_SNI='your-server-name'
+go run ./cmd/udpc-probe
+unset HC_UDP_PASSWORD
+```
+
+Optional settings: `HC_UDP_SNI`, `HC_UDP_ALLOW_INSECURE=true`, `HC_UDP_DNS_TARGET=1.1.1.1:53`, `HC_UDP_SEND_BPS`, and `HC_UDP_RECV_BPS`. The probe uses 30 seconds for connection/authentication and 7 seconds for the DNS reply. Do not enable `HC_UDP_ALLOW_INSECURE` unless the working HTTP Custom profile explicitly disables certificate verification.
+
 ## Build and test
 
 ```sh
