@@ -10,6 +10,7 @@ This isolated Go prototype reimplements the transport recovered from HTTP Custom
 - XPlus salt + SHA-256 XOR wrapping and native sequential UDP port hopping from a random starting port.
 - TLS 1.3, ALPN h3, Auto SNI fallback, and Allow Insecure handling.
 - QUIC/TLS authentication and live UDP DATAGRAM send/receive.
+- Hysteria v1-compatible QUIC keepalive: default period is 2/5 of the configured idle timeout (12 seconds for the 30-second default), keeping the authenticated UDP association alive during application-idle periods.
 - Native TCP forwarding through individual QUIC streams. Each request uses UDP=false, HostLen, Host, Port and reads the Hysteria v1 serverResponse before relaying data.
 - A local SOCKS5 frontend supporting TCP CONNECT and UDP ASSOCIATE.
 - A standalone SOCKS5 service command. Its default listener is 127.0.0.1:1080 and it does not provide local SOCKS username/password authentication.
