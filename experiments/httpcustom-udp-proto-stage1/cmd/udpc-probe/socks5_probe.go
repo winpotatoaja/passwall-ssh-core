@@ -39,7 +39,7 @@ func runSOCKS5TCPProbe(ctx context.Context, upstream *udp.Client) error {
 	defer local.Close()
 	_ = local.SetDeadline(time.Now().Add(10 * time.Second))
 
-	if err := writeAll(local, []byte{5, 1, 0}); err != nil {
+	if err := writeProbeAll(local, []byte{5, 1, 0}); err != nil {
 		return fmt.Errorf("send SOCKS5 greeting: %w", err)
 	}
 	var methodReply [2]byte
@@ -54,7 +54,7 @@ func runSOCKS5TCPProbe(ctx context.Context, upstream *udp.Client) error {
 	connectRequest := []byte{5, 1, 0, 3, byte(len(host))}
 	connectRequest = append(connectRequest, host...)
 	connectRequest = append(connectRequest, 0, 80)
-	if err := writeAll(local, connectRequest); err != nil {
+	if err := writeProbeAll(local, connectRequest); err != nil {
 		return fmt.Errorf("send SOCKS5 CONNECT request: %w", err)
 	}
 	var replyHeader [4]byte
@@ -86,7 +86,7 @@ func runSOCKS5TCPProbe(ctx context.Context, upstream *udp.Client) error {
 	}
 
 	request := "HEAD / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n"
-	if err := writeAll(local, []byte(request)); err != nil {
+	if err := writeProbeAll(local, []byte(request)); err != nil {
 		return fmt.Errorf("send HTTP HEAD request through SOCKS5: %w", err)
 	}
 	statusLine, err := bufio.NewReader(local).ReadString('\n')
@@ -98,5 +98,20 @@ func runSOCKS5TCPProbe(ctx context.Context, upstream *udp.Client) error {
 		return fmt.Errorf("unexpected HTTP status line through SOCKS5: %q", statusLine)
 	}
 	fmt.Printf("SOCKS5 TCP target: example.com:80; HTTP response: %s\n", statusLine)
+	return nil
+}
+
+
+func writeProbeAll(w io.Writer, data []byte) error {
+	for len(data) > 0 {
+		n, err := w.Write(data)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+		data = data[n:]
+	}
 	return nil
 }
