@@ -12,8 +12,8 @@ func TestClientHelloMarshal(t *testing.T) {
 	got, err := (ClientHello{
 		SendBPS:  0x0102030405060708,
 		RecvBPS:  0x1112131415161718,
-		Username: "u",
-		Password: "p",
+		User: []byte("u"),
+		Auth: []byte("p"),
 	}).MarshalBinary()
 	if err != nil {
 		t.Fatal(err)
@@ -22,15 +22,16 @@ func TestClientHelloMarshal(t *testing.T) {
 		0x03,
 		1, 2, 3, 4, 5, 6, 7, 8,
 		0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
-		0, 1, 'u',
-		0, 1, 'p',
+		0, 1, // UserLen
+		0, 1, // AuthLen
+		'u', 'p',
 	}
 	if !bytes.Equal(got, want) {
 		t.Fatalf("ClientHello bytes mismatch\n got: %x\nwant: %x", got, want)
 	}
 }
 
-func TestClientHelloSingleAuthMarshal(t *testing.T) {
+func TestStockHysteriaSingleAuthMarshal(t *testing.T) {
 	got, err := MarshalClientHelloAuthBinary(
 		0x0102030405060708,
 		0x1112131415161718,
