@@ -8,6 +8,7 @@ if not m.uci:get("passwall-ssh", "main") then
     m.uci:section("passwall-ssh", "sshtls", "main", {
         enabled = "0",
         hostkey_pin = "0",
+        allow_insecure = "0",
         dns_proto = "UDP",
         dns_ip = "1.1.1.1"
     })
@@ -343,7 +344,8 @@ header_ui.cfgvalue = function()
 
     .hide-main-fields #cbi-passwall-ssh-main-enabled,
     .hide-main-fields #cbi-passwall-ssh-main-selected_profile,
-    .hide-main-fields #cbi-passwall-ssh-main-hostkey_pin { display: none !important; }
+    .hide-main-fields #cbi-passwall-ssh-main-hostkey_pin 
+    .hide-main-fields #cbi-passwall-ssh-main-allow_insecure { display: none !important; }
 
     .hide-dns-fields #cbi-passwall-ssh-main-dns_proto,
     .hide-dns-fields #cbi-passwall-ssh-main-dns_ip,
@@ -1203,9 +1205,14 @@ m.uci:foreach("passwall-ssh", "profile", function(p)
 end)
 
 hostkey_pin = s:option(Flag, "hostkey_pin", translate("SSH Host Pinned"),
-    translate("Trust the first SSH server fingerprint and verify later connections. The pin survives automatic reconnects and is cleared by Stop; stop the service before switching to a different SSH server."))
+    translate("Verify the SSH server host key fingerprint to protect against Man-in-the-Middle (MITM) attacks."))
 hostkey_pin.default = "0"
 hostkey_pin.rmempty = false
+
+allow_insecure = s:option(Flag, "allow_insecure", translate("Allow Insecure"),
+    translate("Skip TLS certificate verification when connecting over TLS (enable only for self-signed or mismatched certificates)."))
+allow_insecure.default = "0"
+allow_insecure.rmempty = false
 
 -- --- OPSI UNTUK TAB DNS ---
 dns_proto = s:option(ListValue, "dns_proto", translate("DNS Protocol"))
@@ -1269,6 +1276,7 @@ end
 write_ssh_option_only(enabled)
 write_ssh_option_only(sel)
 write_ssh_option_only(hostkey_pin)
+write_ssh_option_only(allow_insecure)
 write_ssh_option_only(dns_proto)
 write_ssh_option_only(dns_ip)
 write_ssh_option_only(dns_url)
@@ -1345,7 +1353,7 @@ slowdns_settings.cfgvalue = function()
                         id="slowdns_DNS_RESOLVER" name="slowdns_DNS_RESOLVER"
                         value="]=] .. slowdns_html_escape(selected_dns_resolver) .. [=["
                         placeholder="1.1.1.1" />
-                    <div class="cbi-value-description" id="slowdns-dns-help">Masukkan alamat IPv4 resolver UDP. DNSTT UDP menggunakan port 53.</div>
+                    <div class="cbi-value-description" id="slowdns-dns-help">Masukkan alamat IPv4 resolver UDP - IP:Port (Tanpa port, otomatis port 53)</div>
                 </div>
             </div>
 
