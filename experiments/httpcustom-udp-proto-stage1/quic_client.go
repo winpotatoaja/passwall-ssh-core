@@ -138,6 +138,12 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
 	if err := writeAll(control, hello); err != nil {
 		return nil, fmt.Errorf("write ClientHello: %w (UDP packet stats: %s)", err, packetConn.Stats())
 	}
+	// The request is complete after ClientHello. Half-close only the sending
+	// direction so servers that wait for request EOF can process it, while
+	// keeping the receive direction open for ServerHello.
+	if err := control.Close(); err != nil {
+		return nil, fmt.Errorf("finish ClientHello control stream: %w (UDP packet stats: %s)", err, packetConn.Stats())
+	}
 
 	serverHello, err := ReadServerHello(control)
 	if err != nil {
