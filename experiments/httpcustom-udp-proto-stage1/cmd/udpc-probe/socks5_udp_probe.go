@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -102,6 +103,9 @@ func runSOCKS5UDPProbe(ctx context.Context, socksAddress string) error {
 	if err := runSOCKS5NTPProbe(localUDP, relayAddr); err != nil {
 		return fmt.Errorf("SOCKS5 UDP ASSOCIATE NTP relay: %w", err)
 	}
+	if err := runSOCKS5STUNProbe(localUDP, relayAddr); err != nil {
+		return fmt.Errorf("SOCKS5 UDP ASSOCIATE STUN relay: %w", err)
+	}
 	return nil
 }
 
@@ -144,6 +148,158 @@ func runSOCKS5NTPProbe(localUDP *net.UDPConn, relayAddr *net.UDPAddr) error {
 		relayAddr, target, len(payload), payload[1],
 	)
 	return nil
+}
+
+func runSOCKS5STUNProbe(localUDP *net.UDPConn, relayAddr *net.UDPAddr) error {
+	request, err := makeSTUNBindingRequest()
+	if err != nil {
+		return fmt.Errorf("build STUN Binding request: %w", err)
+	}
+	packet, err := udpSOCKS5UDPDatagram("stun.l.google.com:19302", request)
+	if err != nil {
+		return fmt.Errorf("build STUN SOCKS5 UDP datagram: %w", err)
+	}
+	_ = localUDP.SetDeadline(time.Now().Add(8 * time.Second))
+	if _, err := localUDP.WriteToUDP(packet, relayAddr); err != nil {
+		return fmt.Errorf("send STUN Binding request to SOCKS5 UDP relay: %w", err)
+	}
+
+	responseBuffer := make([]byte, 2048)
+	n, source, err := localUDP.ReadFromUDP(responseBuffer)
+	if err != nil {
+		return fmt.Errorf("receive STUN response from SOCKS5 UDP relay: %w", err)
+	}
+	if !sameProbeUDPAddr(source, relayAddr) {
+		return fmt.Errorf("STUN response came from unexpected relay %s (expected %s)", source, relayAddr)
+	}
+	target, payload, err := parseSOCKS5UDPResponse(responseBuffer[:n])
+	if err != nil {
+		return fmt.Errorf("parse STUN SOCKS5 UDP response: %w", err)
+	}
+	host, portText, err := net.SplitHostPort(target)
+	if err != nil || host == "" {
+		return fmt.Errorf("STUN response has invalid source address %q", target)
+	}
+	port, err := strconv.ParseUint(portText, 10, 16)
+	if err != nil || port != 19302 {
+		return fmt.Errorf("STUN response source port is not 19302: %q", target)
+	}
+	mappedIP, mappedPort, err := validateSTUNBindingResponse(payload, request)
+	if err != nil {
+		return fmt.Errorf("validate STUN Binding response: %w", err)
+	}
+	fmt.Printf(
+		"PASS: SOCKS5 UDP ASSOCIATE STUN relay; relay=%s reply_from=%s bytes=%d mapped_address=%s mapped_port=%d\n",
+		relayAddr, target, len(payload), mappedIP, mappedPort,
+	)
+	return nil
+}
+
+func makeSTUNBindingRequest() ([]byte, error) {
+	packet := make([]byte, 20)
+	binary.BigEndian.PutUint16(packet[0:2], 0x0001) // Binding Request.
+	binary.BigEndian.PutUint16(packet[2:4], 0)
+	binary.BigEndian.PutUint32(packet[4:8], 0x2112A442)
+	if _, err := rand.Read(packet[8:20]); err != nil {
+		return nil, fmt.Errorf("generate STUN transaction ID: %w", err)
+	}
+	return packet, nil
+}
+
+func validateSTUNBindingResponse(response, request []byte) (net.IP, uint16, error) {
+	if len(request) != 20 {
+		return nil, 0, fmt.Errorf("STUN request must be 20 bytes, got %d", len(request))
+	}
+	if len(response) < 20 {
+		return nil, 0, fmt.Errorf("STUN response is too short: %d bytes", len(response))
+	}
+	if binary.BigEndian.Uint16(response[0:2]) != 0x0101 {
+		return nil, 0, fmt.Errorf("STUN response is not Binding Success: type=0x%04x", binary.BigEndian.Uint16(response[0:2]))
+	}
+	messageLength := int(binary.BigEndian.Uint16(response[2:4]))
+	if messageLength%4 != 0 || messageLength > len(response)-20 {
+		return nil, 0, fmt.Errorf("invalid STUN message length %d for %d-byte response", messageLength, len(response))
+	}
+	if binary.BigEndian.Uint32(response[4:8]) != 0x2112A442 {
+		return nil, 0, fmt.Errorf("STUN magic cookie mismatch")
+	}
+	if !bytes.Equal(response[8:20], request[8:20]) {
+		return nil, 0, fmt.Errorf("STUN transaction ID does not match the request")
+	}
+
+	var xorMappedIP, mappedIP net.IP
+	var xorMappedPort, mappedPort uint16
+	for position, end := 20, 20+messageLength; position < end; {
+		if end-position < 4 {
+			return nil, 0, fmt.Errorf("truncated STUN attribute header")
+		}
+		attributeType := binary.BigEndian.Uint16(response[position : position+2])
+		attributeLength := int(binary.BigEndian.Uint16(response[position+2 : position+4]))
+		position += 4
+		if attributeLength > end-position {
+			return nil, 0, fmt.Errorf("STUN attribute 0x%04x exceeds message boundary", attributeType)
+		}
+		value := response[position : position+attributeLength]
+		switch attributeType {
+		case 0x0020: // XOR-MAPPED-ADDRESS.
+			ip, port, err := decodeSTUNMappedAddress(value, true, request[8:20])
+			if err != nil {
+				return nil, 0, fmt.Errorf("decode XOR-MAPPED-ADDRESS: %w", err)
+			}
+			xorMappedIP, xorMappedPort = ip, port
+		case 0x0001: // MAPPED-ADDRESS, retained as a compatibility fallback.
+			ip, port, err := decodeSTUNMappedAddress(value, false, request[8:20])
+			if err != nil {
+				return nil, 0, fmt.Errorf("decode MAPPED-ADDRESS: %w", err)
+			}
+			mappedIP, mappedPort = ip, port
+		}
+		paddedLength := (attributeLength + 3) &^ 3
+		if paddedLength > end-position {
+			return nil, 0, fmt.Errorf("STUN attribute 0x%04x has truncated padding", attributeType)
+		}
+		position += paddedLength
+	}
+	if xorMappedIP != nil {
+		return xorMappedIP, xorMappedPort, nil
+	}
+	if mappedIP != nil {
+		return mappedIP, mappedPort, nil
+	}
+	return nil, 0, fmt.Errorf("STUN response has no MAPPED-ADDRESS attribute")
+}
+
+func decodeSTUNMappedAddress(value []byte, xor bool, transactionID []byte) (net.IP, uint16, error) {
+	if len(value) < 4 || value[0] != 0 {
+		return nil, 0, fmt.Errorf("invalid mapped-address attribute header")
+	}
+	family := value[1]
+	addressLength := 0
+	switch family {
+	case 1:
+		addressLength = net.IPv4len
+	case 2:
+		addressLength = net.IPv6len
+	default:
+		return nil, 0, fmt.Errorf("unsupported mapped-address family %d", family)
+	}
+	if len(value) != 4+addressLength {
+		return nil, 0, fmt.Errorf("mapped-address family %d has invalid length %d", family, len(value))
+	}
+	port := binary.BigEndian.Uint16(value[2:4])
+	if xor {
+		port ^= 0x2112
+	}
+	address := append(net.IP(nil), value[4:]...)
+	if xor {
+		mask := make([]byte, 16)
+		binary.BigEndian.PutUint32(mask[:4], 0x2112A442)
+		copy(mask[4:], transactionID)
+		for i := range address {
+			address[i] ^= mask[i]
+		}
+	}
+	return address, port, nil
 }
 
 func makeNTPProbeQuery(now time.Time) []byte {
