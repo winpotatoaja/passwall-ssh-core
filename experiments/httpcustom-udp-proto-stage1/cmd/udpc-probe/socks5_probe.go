@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"strconv"
 	"time"
 
 	udp "httpcustom-udp-proto-stage1"
