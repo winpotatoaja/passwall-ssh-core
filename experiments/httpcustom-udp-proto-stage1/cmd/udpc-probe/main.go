@@ -100,7 +100,8 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("send fragmented UDP DATAGRAM probe: %w", err)
 	}
-	fmt.Printf("Queued QUIC DATAGRAM frames: %d (reported max frame payload: %d bytes)\n", queuedFragments, datagramLimit)
+	fmt.Printf("Queued QUIC DATAGRAM frames: %d (reported max frame payload: %d bytes; fragment budget after %d-byte packet reserve: %d bytes)\n",
+		queuedFragments, datagramLimit, udp.QUICDatagramPacketOverheadReserve, datagramLimit-udp.QUICDatagramPacketOverheadReserve)
 	largeReceiveCtx, largeReceiveCancel := context.WithTimeout(ctx, 8*time.Second)
 	defer largeReceiveCancel()
 	largeResponse, err := client.ReceiveUDP(largeReceiveCtx)

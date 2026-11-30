@@ -23,7 +23,7 @@ const (
 	// Reserve space for the QUIC packet header, packet number, and AEAD tag.
 	// SendDatagram's reported data limit covers the DATAGRAM frame, but the
 	// packet packer also needs room for the enclosing 1-RTT packet overhead.
-	quicDatagramPacketOverheadReserve = 64
+	QUICDatagramPacketOverheadReserve = 64
 )
 
 // ClientConfig configures the native HTTP Custom UDP Custom connection.
@@ -326,9 +326,9 @@ func (c *Client) SendUDPWithStats(address string, payload []byte) (int, int, err
 			return 0, 0, fmt.Errorf("invalid QUIC DATAGRAM payload limit %d", tooLarge.MaxDatagramPayloadSize)
 		}
 		reportedLimit := int(tooLarge.MaxDatagramPayloadSize)
-		fragmentLimit := reportedLimit - quicDatagramPacketOverheadReserve
+		fragmentLimit := reportedLimit - QUICDatagramPacketOverheadReserve
 		if fragmentLimit <= 0 {
-			return 0, reportedLimit, fmt.Errorf("QUIC DATAGRAM limit %d is smaller than packet-overhead reserve %d", reportedLimit, quicDatagramPacketOverheadReserve)
+			return 0, reportedLimit, fmt.Errorf("QUIC DATAGRAM limit %d is smaller than packet-overhead reserve %d", reportedLimit, QUICDatagramPacketOverheadReserve)
 		}
 		fragments, fragErr := FragmentUDPDatagram(message, fragmentLimit)
 		if fragErr != nil {
