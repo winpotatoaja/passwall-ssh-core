@@ -91,11 +91,11 @@ func run() error {
 	fmt.Printf("PASS: UDP DATAGRAM round-trip; reply_from=%s bytes=%d dns_rcode=%d\n",
 		net.JoinHostPort(response.Host, strconv.Itoa(int(response.Port))), len(response.Data), rcode)
 
-	largeID, largeQuery, err := makeDNSProbeQueryWithPadding("example.com", 1300)
+	largeID, largeQuery, err := makeDNSProbeQueryWithPadding("example.com", 1133)
 	if err != nil {
 		return fmt.Errorf("build padded DNS query: %w", err)
 	}
-	fmt.Printf("Sending oversized UDP payload probe to %s (DNS example.com, %d bytes)...\n", target, len(largeQuery))
+	fmt.Printf("Sending oversized UDP payload probe to %s (DNS example.com with 1133-byte EDNS padding, total %d bytes)...\n", target, len(largeQuery))
 	queuedFragments, datagramLimit, err := client.SendUDPWithStats(target, largeQuery)
 	if err != nil {
 		return fmt.Errorf("send fragmented UDP DATAGRAM probe: %w", err)
