@@ -82,8 +82,12 @@ func buildDNSQueryWithOptions(id uint16, name string, qtype, ednsUDPSize uint16,
 		ednsUDPSize = 1232
 	}
 	additionalLength := 0
+	ednsRDataLength := 0
 	if hasEDNS {
-		additionalLength = 11 + 4 + paddingBytes
+		if paddingBytes > 0 {
+			ednsRDataLength = 4 + paddingBytes
+		}
+		additionalLength = 11 + ednsRDataLength
 	}
 	packet := make([]byte, 12+len(qname)+4+additionalLength)
 	binary.BigEndian.PutUint16(packet[0:2], id)
@@ -106,7 +110,7 @@ func buildDNSQueryWithOptions(id uint16, name string, qtype, ednsUDPSize uint16,
 			ednsFlags = 0x00008000 // DNSSEC OK (DO) bit
 		}
 		binary.BigEndian.PutUint32(packet[pos+5:pos+9], ednsFlags)
-		binary.BigEndian.PutUint16(packet[pos+9:pos+11], uint16(4+paddingBytes))
+		binary.BigEndian.PutUint16(packet[pos+9:pos+11], uint16(ednsRDataLength))
 		if paddingBytes > 0 {
 			binary.BigEndian.PutUint16(packet[pos+11:pos+13], 12) // EDNS Padding option
 			binary.BigEndian.PutUint16(packet[pos+13:pos+15], uint16(paddingBytes))

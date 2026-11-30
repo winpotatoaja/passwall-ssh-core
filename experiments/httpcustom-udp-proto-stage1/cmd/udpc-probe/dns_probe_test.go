@@ -122,3 +122,19 @@ func TestBuildDNSQueryWithOptionsSetsDNSSECOK(t *testing.T) {
 		t.Fatalf("EDNS flags=0x%08x, want DO bit", got)
 	}
 }
+
+func TestBuildDNSQueryWithEmptyEDNSRecord(t *testing.T) {
+	packet, err := buildDNSQueryWithOptions(0x5151, "google.com", 16, 4096, false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// google.com encodes to 12 bytes; the OPT pseudo-record follows
+	// the 12-byte DNS header, QNAME, and four-byte question trailer.
+	optOffset := 12 + 12 + 4
+	if got := binary.BigEndian.Uint16(packet[optOffset+9 : optOffset+11]); got != 0 {
+		t.Fatalf("empty OPT RDLENGTH=%d, want 0", got)
+	}
+	if len(packet) != optOffset+11 {
+		t.Fatalf("EDNS query length=%d, want %d", len(packet), optOffset+11)
+	}
+}
