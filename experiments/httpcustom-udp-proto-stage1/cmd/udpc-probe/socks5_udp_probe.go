@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -8,11 +9,10 @@ import (
 	"net"
 	"strconv"
 	"time"
-
 )
 
-// runSOCKS5UDPProbe exercises a real local SOCKS5 UDP ASSOCIATE request and
-// sends a DNS query through the returned relay socket.
+// runSOCKS5UDPProbe exercises a real local SOCKS5 UDP ASSOCIATE request,
+// relaying both DNS and NTP datagrams over the same upstream UDP association.
 func runSOCKS5UDPProbe(ctx context.Context, socksAddress string) error {
 	dialCtx, cancelDial := context.WithTimeout(ctx, 8*time.Second)
 	defer cancelDial()
@@ -61,7 +61,6 @@ func runSOCKS5UDPProbe(ctx context.Context, socksAddress string) error {
 		return fmt.Errorf("open local SOCKS5 UDP client socket: %w", err)
 	}
 	defer localUDP.Close()
-	_ = localUDP.SetDeadline(time.Now().Add(8 * time.Second))
 
 	queryID, query, err := makeDNSProbeQuery("example.com")
 	if err != nil {
@@ -71,6 +70,7 @@ func runSOCKS5UDPProbe(ctx context.Context, socksAddress string) error {
 	if err != nil {
 		return err
 	}
+	_ = localUDP.SetDeadline(time.Now().Add(8 * time.Second))
 	if _, err := localUDP.WriteToUDP(requestPacket, relayAddr); err != nil {
 		return fmt.Errorf("send DNS query to SOCKS5 UDP relay %s: %w", relayAddr, err)
 	}
@@ -98,26 +98,123 @@ func runSOCKS5UDPProbe(ctx context.Context, socksAddress string) error {
 		"PASS: SOCKS5 UDP ASSOCIATE DNS relay; relay=%s reply_from=%s bytes=%d dns_rcode=%d\n",
 		relayAddr, target, len(payload), rcode,
 	)
+
+	if err := runSOCKS5NTPProbe(localUDP, relayAddr); err != nil {
+		return fmt.Errorf("SOCKS5 UDP ASSOCIATE NTP relay: %w", err)
+	}
+	return nil
+}
+
+func runSOCKS5NTPProbe(localUDP *net.UDPConn, relayAddr *net.UDPAddr) error {
+	request := makeNTPProbeQuery(time.Now())
+	packet, err := udpSOCKS5UDPDatagram("time.cloudflare.com:123", request)
+	if err != nil {
+		return fmt.Errorf("build NTP SOCKS5 UDP datagram: %w", err)
+	}
+	_ = localUDP.SetDeadline(time.Now().Add(8 * time.Second))
+	if _, err := localUDP.WriteToUDP(packet, relayAddr); err != nil {
+		return fmt.Errorf("send NTP query to SOCKS5 UDP relay: %w", err)
+	}
+
+	responseBuffer := make([]byte, 2048)
+	n, source, err := localUDP.ReadFromUDP(responseBuffer)
+	if err != nil {
+		return fmt.Errorf("receive NTP response from SOCKS5 UDP relay: %w", err)
+	}
+	if !sameProbeUDPAddr(source, relayAddr) {
+		return fmt.Errorf("NTP response came from unexpected relay %s (expected %s)", source, relayAddr)
+	}
+	target, payload, err := parseSOCKS5UDPResponse(responseBuffer[:n])
+	if err != nil {
+		return fmt.Errorf("parse NTP SOCKS5 UDP response: %w", err)
+	}
+	host, portText, err := net.SplitHostPort(target)
+	if err != nil || host == "" {
+		return fmt.Errorf("NTP response has invalid source address %q", target)
+	}
+	port, err := strconv.ParseUint(portText, 10, 16)
+	if err != nil || port != 123 {
+		return fmt.Errorf("NTP response source port is not 123: %q", target)
+	}
+	if err := validateNTPProbeResponse(payload, request); err != nil {
+		return err
+	}
+	fmt.Printf(
+		"PASS: SOCKS5 UDP ASSOCIATE NTP relay; relay=%s reply_from=%s bytes=%d ntp_stratum=%d\n",
+		relayAddr, target, len(payload), payload[1],
+	)
+	return nil
+}
+
+func makeNTPProbeQuery(now time.Time) []byte {
+	packet := make([]byte, 48)
+	// NTPv4 client mode, LI=0: 00 | VN=4: 100 | Mode=3: 011.
+	packet[0] = 0x23
+	const ntpUnixEpochOffset = 2208988800
+	seconds := uint32(now.Unix() + ntpUnixEpochOffset)
+	fraction := uint32((uint64(now.Nanosecond()) << 32) / 1_000_000_000)
+	binary.BigEndian.PutUint32(packet[40:44], seconds)
+	binary.BigEndian.PutUint32(packet[44:48], fraction)
+	return packet
+}
+
+func validateNTPProbeResponse(response, request []byte) error {
+	if len(request) < 48 {
+		return fmt.Errorf("NTP request is too short: %d bytes", len(request))
+	}
+	if len(response) < 48 {
+		return fmt.Errorf("NTP response is too short: %d bytes", len(response))
+	}
+	leap := response[0] >> 6
+	version := (response[0] >> 3) & 7
+	mode := response[0] & 7
+	if leap == 3 {
+		return fmt.Errorf("NTP server reports an unsynchronized clock")
+	}
+	if version < 3 || version > 4 {
+		return fmt.Errorf("unsupported NTP response version %d", version)
+	}
+	if mode != 4 {
+		return fmt.Errorf("NTP response is not in server mode: %d", mode)
+	}
+	if response[1] == 0 || response[1] > 15 {
+		return fmt.Errorf("NTP server returned invalid stratum %d", response[1])
+	}
+	if !bytes.Equal(response[24:32], request[40:48]) {
+		return fmt.Errorf("NTP originate timestamp does not match the request")
+	}
+	if bytes.Equal(response[40:48], make([]byte, 8)) {
+		return fmt.Errorf("NTP server transmit timestamp is zero")
+	}
 	return nil
 }
 
 func udpSOCKS5UDPDatagram(address string, payload []byte) ([]byte, error) {
-	// Reuse the production encoder through the exported parser's inverse wire
-	// representation to keep the probe's packet framing explicit.
 	host, portText, err := net.SplitHostPort(address)
-	if err != nil {
-		return nil, err
+	if err != nil || host == "" {
+		return nil, fmt.Errorf("invalid UDP probe target %q", address)
 	}
 	port, err := strconv.ParseUint(portText, 10, 16)
 	if err != nil || port == 0 {
 		return nil, fmt.Errorf("invalid UDP probe target port %q", portText)
 	}
-	ip := net.ParseIP(host)
-	if ip == nil || ip.To4() == nil {
-		return nil, fmt.Errorf("UDP probe expects an IPv4 target, got %q", host)
+
+	packet := []byte{0, 0, 0}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip4 := ip.To4(); ip4 != nil {
+			packet = append(packet, 1)
+			packet = append(packet, ip4...)
+		} else {
+			packet = append(packet, 4)
+			packet = append(packet, ip.To16()...)
+		}
+	} else {
+		if len(host) > 255 {
+			return nil, fmt.Errorf("UDP probe domain name is too long: %d", len(host))
+		}
+		packet = append(packet, 3, byte(len(host)))
+		packet = append(packet, host...)
 	}
-	packet := []byte{0, 0, 0, 1}
-	packet = append(packet, ip.To4()...)
 	var portBytes [2]byte
 	binary.BigEndian.PutUint16(portBytes[:], uint16(port))
 	packet = append(packet, portBytes[:]...)
@@ -178,7 +275,6 @@ func readSOCKS5BindAddress(r io.Reader) (*net.UDPAddr, error) {
 func sameProbeUDPAddr(a, b *net.UDPAddr) bool {
 	return a != nil && b != nil && a.Port == b.Port && a.IP.Equal(b.IP)
 }
-
 
 func parseSOCKS5UDPResponse(packet []byte) (string, []byte, error) {
 	if len(packet) < 10 {
