@@ -73,7 +73,7 @@ Optional settings: `HC_UDP_SNI`, `HC_UDP_ALLOW_INSECURE=true`, `HC_UDP_DNS_TARGE
 
 ## GitHub Actions FastSSH test
 
-A separate workflow was added at `.github/workflows/httpcustom-udp-fastssh-test.yml`. It is **manual-only** (`workflow_dispatch`); pushes and ordinary code edits do not start it.
+A separate workflow was added at `.github/workflows/httpcustom-udp-fastssh-test.yml`. It is restricted to this experiment branch. Because GitHub requires a `workflow_dispatch` workflow to also exist on the default branch, this workflow additionally uses a dedicated path-filtered push trigger so `main` does not need any changes. Ordinary source-code commits do not start the test.
 
 Before running it, add these repository secrets:
 
@@ -82,7 +82,7 @@ Before running it, add these repository secrets:
 
 Open **Settings → Secrets and variables → Actions → New repository secret** for each value. The workflow checks that both exist without printing their values. It then builds/tests the Go package and runs the FastSSH probe. It never writes credentials into the repository or command-line arguments.
 
-To start a run, open the repository **Actions → HTTP Custom UDP - FastSSH account test → Run workflow**, select branch `analysis/httpcustom-udp-prototype-stage1`, and keep the default server `23.158.72.132` and UDP ports `1-65535` unless the working HTTP Custom profile uses different values. Leave SNI empty for Auto SNI. Only enable certificate bypass when the working profile also explicitly disables verification.
+After adding the two secrets, start a run by editing `.github/fastssh-test-trigger.txt` on branch `analysis/httpcustom-udp-prototype-stage1` (change its text) and committing that edit. Only changes to this dedicated trigger file start the test; normal code commits do not. The workflow uses server `23.158.72.132` and UDP ports `1-65535` by default. Leave SNI empty for Auto SNI. Only enable certificate bypass when the working HTTP Custom profile also explicitly disables verification. The `workflow_dispatch` trigger remains configured for future use if this workflow is ever added to the default branch, but no change to `main` is required for the branch-only trigger.
 
 ## Build and test
 
