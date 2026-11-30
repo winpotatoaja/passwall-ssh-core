@@ -159,14 +159,34 @@ func TestHoppingPacketConnLoopbackAcrossPorts(t *testing.T) {
 	for i:=0; i<2; i++ { if err := <-serverErrors; err != nil { t.Fatal(err) } }
 }
 
-func TestHoppingPacketConnHandlesInvalidPacketAndNil(t *testing.T) {
+func TestHoppingPacketConnDiscardsInvalidPacketAndContinues(t *testing.T) {
 	underlying := newFakeHopPacketConn()
-	conn, err := NewHoppingPacketConn(underlying, []net.UDPAddr{{Port:3121}}, 0)
-	if err != nil { t.Fatal(err) }
-	underlying.reads = append(underlying.reads, fakeHopPacket{data:[]byte("short"), addr:&net.UDPAddr{Port:3121}})
-	if _, _, err := conn.ReadFrom(make([]byte, 64)); err == nil { t.Fatal("expected XPlus decoding error") }
+	conn, err := NewHoppingPacketConn(underlying, []net.UDPAddr{{Port: 3121}}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	validPayload := []byte("valid QUIC packet")
+	validPacket, err := NewXPlus().Seal(validPayload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	underlying.reads = append(underlying.reads,
+		fakeHopPacket{data: []byte("not an XPlus envelope"), addr: &net.UDPAddr{Port: 3121}},
+		fakeHopPacket{data: validPacket, addr: &net.UDPAddr{Port: 3121}},
+	)
+	buffer := make([]byte, 64)
+	n, _, err := conn.ReadFrom(buffer)
+	if err != nil {
+		t.Fatalf("ReadFrom() after invalid packet = %v", err)
+	}
+	if !bytes.Equal(buffer[:n], validPayload) {
+		t.Fatalf("ReadFrom() = %q, want %q", buffer[:n], validPayload)
+	}
+
 	var nilConn *HoppingPacketConn
-	if _, err := nilConn.WriteTo([]byte("x"), nil); !errors.Is(err, net.ErrClosed) { t.Fatalf("WriteTo error = %v, want net.ErrClosed", err) }
+	if _, err := nilConn.WriteTo([]byte("x"), nil); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("WriteTo error = %v, want net.ErrClosed", err)
+	}
 }
 
 var _ net.PacketConn = (*fakeHopPacketConn)(nil)
