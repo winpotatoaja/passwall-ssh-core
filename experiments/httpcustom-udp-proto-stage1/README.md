@@ -29,18 +29,19 @@ The FastSSH probe has passed these distinct checks against the configured endpoi
 | [#47](https://github.com/winpotatoaja/passwall-ssh-core/actions/runs/46456925850) | SOCKS5 CONNECT returned HTTP 200; one HTTPS GET delivered exactly 10,485,760 bytes in 1.749 s (5.72 MiB/s) |
 | [#48](https://github.com/winpotatoaja/passwall-ssh-core/actions/runs/46457231748) | Repeat 10 MiB HTTPS GET via SOCKS5: 1.670 s (5.99 MiB/s) |
 | [#49](https://github.com/winpotatoaja/passwall-ssh-core/actions/runs/46466026195) | SOCKS5 UDP ASSOCIATE relayed a DNS query and returned a valid 61-byte answer; same run completed a 10 MiB HTTPS GET in 1.969 s (5.08 MiB/s) |
+| [#50](https://github.com/winpotatoaja/passwall-ssh-core/actions/runs/46467052795) | One SOCKS5 UDP ASSOCIATE relayed DNS and NTP sequentially; NTP domain target `time.cloudflare.com:123` returned a valid 48-byte NTP server response from `162.159.200.123:123` (stratum 3); same run completed a 10 MiB HTTPS GET in 1.884 s (5.31 MiB/s) |
 
-These runs validate the tested endpoint and packet sizes. They do not prove all-network parity, arbitrary packet-loss recovery, heavy concurrency, IPv6 operation, or long-duration stability.
+These runs validate the tested endpoint and packet sizes. Run #50 additionally validates two sequential UDP application protocols through one SOCKS5 UDP association: DNS and NTP. They do not prove all-network parity, arbitrary packet-loss recovery, heavy concurrency, IPv6 operation, or long-duration stability.
 
 ## SOCKS5 behavior and limits
 
 TCP CONNECT opens one native Hysteria v1 QUIC stream per destination. The local SOCKS5 handler relays both directions and preserves TCP half-close behavior. Multiple TCP CONNECT sessions can use separate streams on the same authenticated QUIC connection.
 
-UDP ASSOCIATE uses the UDP association already opened by the client. Live local SOCKS5-to-upstream-to-SOCKS5 DNS relay passed in Actions run #49. This initial implementation permits only one active local UDP ASSOCIATE at a time, because the current receive loop is bound to one upstream SessionID. SOCKS5 UDP fragmentation (the FRAG field) is rejected. It does not mix multiple local UDP clients into the same upstream association. The live test covers one IPv4 loopback client and one small DNS request/response; concurrent clients, arbitrary UDP applications, and sustained UDP load are not yet validated.
+UDP ASSOCIATE uses the UDP association already opened by the client. Live local SOCKS5-to-upstream-to-SOCKS5 DNS and NTP relays passed in Actions run #50, sequentially over the same UDP ASSOCIATE. The NTP request uses a SOCKS5 domain-address target (`time.cloudflare.com:123`); the 48-byte response passed NTP server-mode, stratum, originate-timestamp, and transmit-timestamp checks. This initial implementation permits only one active local UDP ASSOCIATE at a time, because the current receive loop is bound to one upstream SessionID. SOCKS5 UDP fragmentation (the FRAG field) is rejected. It does not mix multiple local UDP clients into the same upstream association. The live test covers one IPv4 loopback client and two sequential UDP protocols; concurrent clients and sustained UDP load are not yet validated.
 
 The SOCKS5 server offers the no-authentication method. The standalone command binds to loopback by default. Do not expose it on a LAN or public interface without adding a trusted access-control boundary.
 
-Live TCP CONNECT and UDP ASSOCIATE checks passed in Actions run #49. The TCP check returned HTTP/1.1 200 OK from example.com:80. The UDP test sent one DNS query through the local SOCKS5 relay and received a valid 61-byte response from 1.1.1.1:53 (RCODE 0).
+Live TCP CONNECT and UDP ASSOCIATE checks passed in Actions run #49. The TCP check returned HTTP/1.1 200 OK from example.com:80. The UDP test relayed a DNS query and an NTP request sequentially through one local SOCKS5 UDP association. DNS returned 61 bytes from 1.1.1.1:53 (RCODE 0). NTP returned 48 bytes from 162.159.200.123:123 (stratum 3).
 
 ## Native protocol notes
 
@@ -84,7 +85,7 @@ go run ./cmd/udpc-probe
 unset HC_UDP_PASSWORD
 ```
 
-The probe performs QUIC authentication, direct UDP DNS round-trip, large DNS response reassembly, UDP hop-order verification, SOCKS5 TCP CONNECT + HTTP HEAD, one HTTPS GET of exactly 10 MiB through SOCKS5, and a separate local SOCKS5 UDP ASSOCIATE DNS request/response. The download has a 50-second timeout and is not retried.
+The probe performs QUIC authentication, direct UDP DNS round-trip, large DNS response reassembly, UDP hop-order verification, SOCKS5 TCP CONNECT + HTTP HEAD, one HTTPS GET of exactly 10 MiB through SOCKS5, and a local SOCKS5 UDP ASSOCIATE that relays DNS and NTP sequentially. The NTP test targets `time.cloudflare.com:123` using SOCKS5 domain addressing and validates the NTP response fields. The download has a 50-second timeout and is not retried.
 
 ## Run the local SOCKS5 service
 
