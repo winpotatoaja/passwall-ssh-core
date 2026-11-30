@@ -27,40 +27,39 @@ const (
 	XPlusSecret     = "2023@ePro.Dev.Team"
 )
 
-// ClientHello is sent on the QUIC control stream after the one-byte version.
+// ClientHello mirrors the native cs.clientRequest struct recovered from
+// HTTP Custom 8.1.5 libaio.so. The two length fields precede both byte slices.
 type ClientHello struct {
-	SendBPS  uint64
-	RecvBPS  uint64
-	Username string
-	Password string
+	SendBPS uint64
+	RecvBPS uint64
+	User    []byte
+	Auth    []byte
 }
 
 func (h ClientHello) MarshalBinary() ([]byte, error) {
-	if len(h.Username) > math.MaxUint16 {
-		return nil, fmt.Errorf("username too long: %d", len(h.Username))
+	if len(h.User) > math.MaxUint16 {
+		return nil, fmt.Errorf("user field too long: %d", len(h.User))
 	}
-	if len(h.Password) > math.MaxUint16 {
-		return nil, fmt.Errorf("password too long: %d", len(h.Password))
+	if len(h.Auth) > math.MaxUint16 {
+		return nil, fmt.Errorf("auth field too long: %d", len(h.Auth))
 	}
 
-	out := make([]byte, 1+8+8+2+len(h.Username)+2+len(h.Password))
+	// Native stream order:
+	// Version | SendBPS | RecvBPS | UserLen | AuthLen | User | Auth
+	out := make([]byte, 1+8+8+2+2+len(h.User)+len(h.Auth))
 	out[0] = ProtocolVersion
 	binary.BigEndian.PutUint64(out[1:9], h.SendBPS)
 	binary.BigEndian.PutUint64(out[9:17], h.RecvBPS)
-	pos := 17
-	binary.BigEndian.PutUint16(out[pos:pos+2], uint16(len(h.Username)))
-	pos += 2
-	copy(out[pos:], h.Username)
-	pos += len(h.Username)
-	binary.BigEndian.PutUint16(out[pos:pos+2], uint16(len(h.Password)))
-	pos += 2
-	copy(out[pos:], h.Password)
+	binary.BigEndian.PutUint16(out[17:19], uint16(len(h.User)))
+	binary.BigEndian.PutUint16(out[19:21], uint16(len(h.Auth)))
+	copy(out[21:21+len(h.User)], h.User)
+	copy(out[21+len(h.User):], h.Auth)
 	return out, nil
 }
 
-// MarshalClientHelloAuthBinary encodes the Hysteria v3 ClientHello layout:
-// version, rates, one AuthLen, then AuthData. This is separate from the
-// two-field username/password layout used by the initial native hypothesis.
+// MarshalClientHelloAuthBinary encodes the stock single-AuthLen Hysteria
+// request. It is retained only as a comparison probe; it is not the native
+// HTTP Custom 8.1.5 request recovered from libaio.so.
 func MarshalClientHelloAuthBinary(sendBPS, recvBPS uint64, auth []byte) ([]byte, error) {
 	if len(auth) > math.MaxUint16 {
 		return nil, fmt.Errorf("auth data too long: %d", len(auth))
