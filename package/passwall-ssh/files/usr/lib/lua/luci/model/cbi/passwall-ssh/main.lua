@@ -34,6 +34,9 @@ m:chain("passwall-ssh-slowdns")
 
 m.on_before_save = function(self)
     local requested_mode = luci.http.formvalue("transport_mode_selection")
+    if requested_mode == "udpcustom" then
+        return
+    end
     if requested_mode ~= "slowdns" then
         requested_mode = "ssh"
     end
@@ -112,6 +115,12 @@ end
 -- then restart the selected backend.
 m.on_after_save = function(self)
     if luci.http.formvalue("custom_save_apply") ~= "1" then
+        return
+    end
+
+    if luci.http.formvalue("transport_mode_selection") == "udpcustom" then
+        local page_url = luci.dispatcher.build_url("admin", "services", "passwall-ssh")
+        luci.http.redirect(page_url .. "#tab=udpcustom")
         return
     end
 
@@ -342,6 +351,36 @@ header_ui.cfgvalue = function()
     .btn-apply:hover { background: #218838; }
     .btn-disabled { background: rgba(128,128,128,0.3) !important; color: #999 !important; cursor: not-allowed !important; }
 
+    .update-footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-top: 5px;
+        width: 100%;
+    }
+    .github-release-link {
+        margin-left: auto;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 12px;
+        border-radius: 5px;
+        border: 1px solid rgba(128, 128, 128, 0.3);
+        background: rgba(128, 128, 128, 0.08);
+        color: inherit !important;
+        text-decoration: none !important;
+        font-size: 12px;
+        font-weight: 600;
+        transition: background-color .18s ease, border-color .18s ease, color .18s ease;
+    }
+    .github-release-link:hover {
+        background: #1689d7;
+        border-color: #1689d7;
+        color: #ffffff !important;
+    }
+
     .hide-main-fields #cbi-passwall-ssh-main-enabled,
     .hide-main-fields #cbi-passwall-ssh-main-selected_profile,
     .hide-main-fields #cbi-passwall-ssh-main-hostkey_pin, 
@@ -395,51 +434,98 @@ header_ui.cfgvalue = function()
         box-sizing: border-box;
     }
     .local-ip-box {
-        flex: 1;
+        flex: 1 1 0;
         display: flex;
         align-items: center;
         justify-content: flex-start;
         gap: 5px;
         font-size: 13px;
         font-weight: bold;
-        min-width: 180px;
+        min-width: 140px;
     }
     .local-ip-label { color: inherit; }
     .local-ip-val { color: #FAAF00; }
     .connection-mode-center {
-        flex: 1;
+        flex: 0 0 auto;
         display: flex;
         align-items: center;
         justify-content: center;
+        flex-wrap: wrap;
         gap: 12px;
-        min-width: 220px;
+        max-width: 100%;
     }
-    .connection-mode-spacer { flex: 1; }
-    @media screen and (max-width: 768px) {
-        .connection-mode-row { flex-direction: column; justify-content: center; text-align: center; }
-        .local-ip-box { justify-content: center; min-width: 0; }
-        .connection-mode-center { min-width: 0; }
-        .connection-mode-spacer { display: none; }
+    .connection-mode-spacer {
+        flex: 1 1 0;
+        min-width: 0;
     }
-    .connection-mode-title { font-weight: bold; font-size: 13px; }
-    .connection-mode-label { min-width: 78px; font-size: 13px; font-weight: bold; }
-    .connection-mode-toggle { position: relative; display: inline-block; width: 48px; height: 25px; }
-    .connection-mode-toggle input { opacity: 0; width: 0; height: 0; }
-    .connection-mode-slider {
-        position: absolute; inset: 0; cursor: pointer;
-        background: #777; border-radius: 20px; transition: .2s;
+    .connection-mode-title {
+        font-weight: bold;
+        font-size: 13px;
+        white-space: nowrap;
     }
-    .connection-mode-slider:before {
-        position: absolute; content: ""; height: 19px; width: 19px;
-        left: 3px; top: 3px; background: #fff; border-radius: 50%;
-        transition: .2s;
+    #connection-mode-selector.mode-segmented {
+        display: inline-flex;
+        align-items: center;
+        flex-wrap: nowrap;
+        width: auto;
+        max-width: 100%;
+        gap: 4px;
+        padding: 4px;
+        border-radius: 8px;
+        background: rgba(128, 128, 128, 0.12);
+        border: 1px solid rgba(128, 128, 128, 0.28);
+        box-sizing: border-box;
     }
-    .connection-mode-toggle input:checked + .connection-mode-slider { background: #1689d7; }
-    .connection-mode-toggle input:checked + .connection-mode-slider:before { transform: translateX(23px); }
+    #connection-mode-selector .mode-seg-btn {
+        appearance: none;
+        -webkit-appearance: none;
+        flex: 0 0 auto;
+        width: auto;
+        height: auto;
+        min-width: 0;
+        min-height: 0;
+        margin: 0;
+        border: none;
+        background: transparent;
+        color: inherit;
+        opacity: 0.78;
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.3px;
+        padding: 7px 14px;
+        border-radius: 6px;
+        cursor: pointer;
+        transition: background-color .18s ease, color .18s ease, opacity .18s ease, box-shadow .18s ease;
+        white-space: nowrap;
+        line-height: 1.2;
+        box-sizing: border-box;
+    }
+    #connection-mode-selector .mode-seg-btn:hover:not(:disabled):not(.active) {
+        opacity: 1;
+        background: rgba(128, 128, 128, 0.14);
+    }
+    #connection-mode-selector .mode-seg-btn.active {
+        background: #1689d7;
+        color: #ffffff;
+        opacity: 1;
+        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+    }
     .connection-mode-row.mode-locked { opacity: .62; }
-    .connection-mode-toggle input:disabled + .connection-mode-slider {
+    #connection-mode-selector .mode-seg-btn:disabled {
         cursor: not-allowed;
         opacity: .65;
+    }
+    @media screen and (max-width: 960px) {
+        .connection-mode-row { flex-direction: column; justify-content: center; text-align: center; }
+        .local-ip-box { flex: 0 0 auto; justify-content: center; min-width: 0; }
+        .connection-mode-center { flex: 0 0 auto; min-width: 0; }
+        .connection-mode-spacer { display: none; }
+    }
+    @media screen and (max-width: 480px) {
+        #connection-mode-selector .mode-seg-btn {
+            padding: 6px 10px;
+            font-size: 11px;
+        }
     }
 
     .cbi-map { padding-top: 0 !important; }
@@ -531,13 +617,15 @@ header_ui.cfgvalue = function()
                 <span class="local-ip-val" id="local-ip-val">]=] .. slowdns_html_escape(initial_local_ip) .. [=[</span>
             </div>
             <div class="connection-mode-center">
-                <span class="connection-mode-title">Connection Mode</span>
-                <label class="connection-mode-toggle" title="SSH HTTP / SlowDNS">
-                    <input type="checkbox" id="connection-mode-switch" ]=] ..
-                        (initial_service_locked and 'disabled="disabled"' or '') .. [=[ />
-                    <span class="connection-mode-slider"></span>
-                </label>
-                <span class="connection-mode-label" id="connection-mode-label">SSH HTTP</span>
+                <span class="connection-mode-title">Connection Mode :</span>
+                <div class="mode-segmented" id="connection-mode-selector" role="group" aria-label="Connection Mode">
+                    <button type="button" class="mode-seg-btn" data-mode="ssh" ]=] ..
+                        (initial_service_locked and 'disabled="disabled"' or '') .. [=[>SSH HTTP</button>
+                    <button type="button" class="mode-seg-btn" data-mode="slowdns" ]=] ..
+                        (initial_service_locked and 'disabled="disabled"' or '') .. [=[>SLOWDNS</button>
+                    <button type="button" class="mode-seg-btn" data-mode="udpcustom" ]=] ..
+                        (initial_service_locked and 'disabled="disabled"' or '') .. [=[>UDP CUSTOM</button>
+                </div>
             </div>
             <div class="connection-mode-spacer"></div>
             <input type="hidden" id="transport-mode-selection"
@@ -553,9 +641,17 @@ header_ui.cfgvalue = function()
                 <li id="tab_dns"><a href="javascript:void(0)" onclick="switchTab('dns')">DNS</a></li>
                 <li id="tab_config"><a href="javascript:void(0)" onclick="switchTab('config')">Profile</a></li>
                 <li id="tab_slowdns"><a href="javascript:void(0)" onclick="switchTab('slowdns')">SlowDNS</a></li>
+                <li id="tab_udpcustom"><a href="javascript:void(0)" onclick="switchTab('udpcustom')">UDP Custom</a></li>
                 <li id="tab_update"><a href="javascript:void(0)" onclick="switchTab('update')">App Update</a></li>
                 <li id="tab_log"><a href="javascript:void(0)" onclick="switchTab('log')">Log</a></li>
             </ul>
+        </div>
+
+        <!-- UDP Custom Container -->
+        <div id="udpcustom-container" style="display: none;">
+            <div class="update-card" style="max-width: 100%; min-height: 160px; align-items: center; justify-content: center; text-align: center;">
+                <div style="font-size: 20px; font-weight: bold; opacity: 0.8;">Soon</div>
+            </div>
         </div>
 
         <!-- App Update Container -->
@@ -572,8 +668,14 @@ header_ui.cfgvalue = function()
 
                 <div id="update-check-result" style="display: none; font-size: 14px; font-weight: bold; margin-top: 5px;"></div>
 
-                <div style="margin-top: 5px;">
+                <div class="update-footer">
                     <button type="button" id="btn-app-update" class="btn-update btn-apply" style="display: none;" onclick="handleAppUpdate()">Click to update</button>
+                    <a href="https://github.com/avidemx/Passwall-SSH/releases" target="_blank" rel="noopener noreferrer" class="github-release-link" title="Buka halaman GitHub Releases untuk download manual">
+                        <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true">
+                            <path d="M12 2C6.477 2 2 6.477 2 12c0 4.42 2.865 8.166 6.839 9.489.5.092.682-.217.682-.482 0-.237-.008-.866-.013-1.7-2.782.603-3.369-1.34-3.369-1.34-.454-1.156-1.11-1.462-1.11-1.462-.908-.62.069-.608.069-.608 1.003.07 1.531 1.03 1.531 1.03.892 1.529 2.341 1.087 2.91.831.092-.646.35-1.086.636-1.336-2.22-.253-4.555-1.11-4.555-4.943 0-1.091.39-1.984 1.029-2.683-.103-.253-.446-1.27.098-2.647 0 0 .84-.269 2.75 1.025A9.578 9.578 0 0112 6.836c.85.004 1.705.114 2.504.336 1.909-1.294 2.747-1.025 2.747-1.025.546 1.377.203 2.394.1 2.647.64.699 1.028 1.592 1.028 2.683 0 3.842-2.339 4.687-4.566 4.935.359.309.678.919.678 1.852 0 1.336-.012 20.415-.012 20.743 0 .267.18.578.688.48C19.138 20.161 22 16.416 22 12c0-5.523-4.477-10-10-10z"/>
+                        </svg>
+                        <span>Check GitHub</span>
+                    </a>
                 </div>
             </div>
         </div>
@@ -746,7 +848,11 @@ header_ui.cfgvalue = function()
 
         function selectedTransportMode() {
             var modeInput = document.getElementById('transport-mode-selection');
-            return modeInput && modeInput.value === 'slowdns' ? 'slowdns' : 'ssh';
+            if (!modeInput) return 'ssh';
+            if (modeInput.value === 'slowdns' || modeInput.value === 'udpcustom') {
+                return modeInput.value;
+            }
+            return 'ssh';
         }
 
         function updateModeLock(state, core) {
@@ -756,28 +862,34 @@ header_ui.cfgvalue = function()
                 : core === '1';
             serviceLocked = !!locked;
 
-            var modeSwitch = document.getElementById('connection-mode-switch');
             var modeRow = document.querySelector('.connection-mode-row');
-            if (modeSwitch) {
-                modeSwitch.disabled = serviceLocked;
-                modeSwitch.title = serviceLocked
+            var buttons = document.querySelectorAll('#connection-mode-selector .mode-seg-btn');
+            Array.prototype.forEach.call(buttons, function(btn) {
+                btn.disabled = serviceLocked;
+                btn.title = serviceLocked
                     ? 'Stop Passwall-SSH and wait until STOPPED before changing mode.'
-                    : 'Select SSH HTTP or SlowDNS mode.';
-                modeSwitch.setAttribute('aria-disabled', serviceLocked ? 'true' : 'false');
-            }
+                    : 'Select ' + btn.textContent + ' mode.';
+                btn.setAttribute('aria-disabled', serviceLocked ? 'true' : 'false');
+            });
             if (modeRow) {
                 modeRow.classList.toggle('mode-locked', serviceLocked);
             }
         }
 
         function switchTab(tabName) {
-            var slowDnsMode = selectedTransportMode() === 'slowdns';
+            var mode = selectedTransportMode();
+            var slowDnsMode = (mode === 'slowdns');
+            var sshMode = (mode === 'ssh');
+            var udpCustomMode = (mode === 'udpcustom');
             var visibleTabs = slowDnsMode
                 ? ['slowdns', 'update', 'log']
-                : ['main', 'dns', 'config', 'update', 'log'];
+                : (udpCustomMode
+                    ? ['udpcustom', 'update', 'log']
+                    : ['main', 'dns', 'config', 'update', 'log']);
 
-            if (visibleTabs.indexOf(tabName) === -1)
-                tabName = slowDnsMode ? 'slowdns' : 'main';
+            if (visibleTabs.indexOf(tabName) === -1) {
+                tabName = slowDnsMode ? 'slowdns' : (udpCustomMode ? 'udpcustom' : 'main');
+            }
 
             try { sessionStorage.setItem('passwall_active_tab', tabName); } catch (e) {}
 
@@ -805,11 +917,9 @@ header_ui.cfgvalue = function()
                 var mainInputs = secMain.querySelectorAll('input, select');
                 Array.prototype.forEach.call(mainInputs, function(input) {
                     if (slowDnsPanel && slowDnsPanel.contains(input)) return;
-                    if (input.id === 'connection-mode-switch') return;
                     if (input.id === 'transport-mode-selection') return;
                     if (input.name === 'transport_mode_selection') return;
-
-                    input.disabled = slowDnsMode;
+                    input.disabled = !sshMode;
                 });
             }
 
@@ -817,10 +927,12 @@ header_ui.cfgvalue = function()
             if (profileName) {
                 profileName.textContent = slowDnsMode
                     ? 'SlowDNS'
-                    : (profileName.getAttribute('data-ssh-profile') || 'No Profile');
+                    : (udpCustomMode
+                        ? 'UDP Custom'
+                        : (profileName.getAttribute('data-ssh-profile') || 'No Profile'));
             }
 
-            ['main', 'dns', 'config', 'slowdns', 'update', 'log'].forEach(function(t) {
+            ['main', 'dns', 'config', 'slowdns', 'udpcustom', 'update', 'log'].forEach(function(t) {
                 var tab = document.getElementById('tab_' + t);
                 if (!tab) return;
                 tab.classList.remove('active');
@@ -831,8 +943,10 @@ header_ui.cfgvalue = function()
             if (activeTab) activeTab.classList.add('active');
 
             var secConfig = findSection('marker-config');
+            var secUdpCustom = document.getElementById('udpcustom-container');
             var secLog = document.getElementById('log-container');
             var secUpdate = document.getElementById('update-container');
+            var saveWrap = document.querySelector('.save-apply-wrapper');
 
             if (secMain) {
                 var showMainSection = (tabName === 'main' || tabName === 'dns' || tabName === 'slowdns');
@@ -849,7 +963,9 @@ header_ui.cfgvalue = function()
                 }
             }
 
-            if (secConfig) secConfig.style.display = (tabName === 'config' && !slowDnsMode) ? 'block' : 'none';
+            if (secConfig) secConfig.style.display = (tabName === 'config' && sshMode) ? 'block' : 'none';
+            if (secUdpCustom) secUdpCustom.style.display = (tabName === 'udpcustom' && udpCustomMode) ? 'block' : 'none';
+            if (saveWrap) saveWrap.style.display = udpCustomMode ? 'none' : 'flex';
 
             if (secLog) {
                 secLog.style.display = (tabName === 'log') ? 'block' : 'none';
@@ -860,28 +976,32 @@ header_ui.cfgvalue = function()
                 secUpdate.style.display = (tabName === 'update') ? 'block' : 'none';
                 if (tabName === 'update') loadAppInfo();
             }
-
-            var modeLabel = document.getElementById('connection-mode-label');
-            if (modeLabel) modeLabel.textContent = slowDnsMode ? 'SlowDNS' : 'SSH HTTP';
         }
 
         window.switchMode = function(mode) {
-            if (mode !== 'ssh' && mode !== 'slowdns') return;
+            if (mode !== 'ssh' && mode !== 'slowdns' && mode !== 'udpcustom') return;
 
             var modeInput = document.getElementById('transport-mode-selection');
-            var modeSwitch = document.getElementById('connection-mode-switch');
+            var buttons = document.querySelectorAll('#connection-mode-selector .mode-seg-btn');
 
             if (serviceLocked) {
-                var savedMode = modeInput && modeInput.value === 'slowdns' ? 'slowdns' : 'ssh';
-                if (modeSwitch) modeSwitch.checked = (savedMode === 'slowdns');
-                switchTab(savedMode === 'slowdns' ? 'slowdns' : 'main');
+                var savedMode = selectedTransportMode();
+                Array.prototype.forEach.call(buttons, function(btn) {
+                    btn.classList.toggle('active', btn.getAttribute('data-mode') === savedMode);
+                    btn.setAttribute('aria-pressed', btn.getAttribute('data-mode') === savedMode ? 'true' : 'false');
+                });
+                switchTab(savedMode === 'slowdns' ? 'slowdns' : (savedMode === 'udpcustom' ? 'udpcustom' : 'main'));
                 return;
             }
 
             if (modeInput) modeInput.value = mode;
-            if (modeSwitch) modeSwitch.checked = (mode === 'slowdns');
+            Array.prototype.forEach.call(buttons, function(btn) {
+                var isActive = (btn.getAttribute('data-mode') === mode);
+                btn.classList.toggle('active', isActive);
+                btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+            });
 
-            switchTab(mode === 'slowdns' ? 'slowdns' : 'main');
+            switchTab(mode === 'slowdns' ? 'slowdns' : (mode === 'udpcustom' ? 'udpcustom' : 'main'));
         };
 
         window.handleAppUpdate = function() {
@@ -980,11 +1100,12 @@ header_ui.cfgvalue = function()
 
                         if (parts[3]) {
                             var pName = document.querySelector('.p-name');
-                            var modeInput = document.getElementById('transport-mode-selection');
+                            var curMode = selectedTransportMode();
                             if (pName) {
                                 pName.setAttribute('data-ssh-profile', parts[3]);
-                                pName.textContent = (modeInput && modeInput.value === 'slowdns')
-                                    ? 'SlowDNS' : parts[3];
+                                pName.textContent = (curMode === 'slowdns')
+                                    ? 'SlowDNS'
+                                    : (curMode === 'udpcustom' ? 'UDP Custom' : parts[3]);
                             }
                         }
 
@@ -1143,26 +1264,25 @@ header_ui.cfgvalue = function()
 
         document.addEventListener('DOMContentLoaded', function() {
             var modeInput = document.getElementById('transport-mode-selection');
-            var modeSwitch = document.getElementById('connection-mode-switch');
             var initialMode = modeInput && modeInput.value === 'slowdns' ? 'slowdns' : 'ssh';
             var requestedTab = '';
-            var tabHashMatch = (window.location.hash || '').match(/^#tab=(main|dns|config|slowdns|update|log)$/);
+            var tabHashMatch = (window.location.hash || '').match(/^#tab=(main|dns|config|slowdns|udpcustom|update|log)$/);
             if (tabHashMatch) {
                 requestedTab = tabHashMatch[1];
             } else {
                 try { requestedTab = sessionStorage.getItem('passwall_active_tab') || ''; } catch (e) {}
             }
 
-            if (modeSwitch) {
-                modeSwitch.checked = (initialMode === 'slowdns');
-                modeSwitch.addEventListener('change', function() {
+            var modeButtons = document.querySelectorAll('#connection-mode-selector .mode-seg-btn');
+            Array.prototype.forEach.call(modeButtons, function(btn) {
+                btn.addEventListener('click', function() {
                     if (serviceLocked) {
                         window.switchMode(selectedTransportMode());
                         return;
                     }
-                    window.switchMode(this.checked ? 'slowdns' : 'ssh');
+                    window.switchMode(this.getAttribute('data-mode'));
                 });
-            }
+            });
 
             window.switchMode(initialMode);
             if (requestedTab) switchTab(requestedTab);
@@ -1248,7 +1368,7 @@ local function write_ssh_option_only(option)
 
     option.write = function(self, section, value)
         local submitted_mode = luci.http.formvalue("transport_mode_selection")
-        if submitted_mode == "slowdns" then
+        if submitted_mode ~= "ssh" then
             return
         end
 
@@ -1264,7 +1384,7 @@ local function write_ssh_option_only(option)
 
     option.remove = function(self, section)
         local submitted_mode = luci.http.formvalue("transport_mode_selection")
-        if submitted_mode == "slowdns" then
+        if submitted_mode ~= "ssh" then
             return
         end
         if original_remove then
@@ -1429,13 +1549,26 @@ conf.anonymous = true
 
 function conf.remove(self, section)
     local active_prof = m.uci:get("passwall-ssh", "main", "selected_profile")
+    local was_enabled = m.uci:get("passwall-ssh", "main", "enabled")
+    local deleted_active = (active_prof == section)
 
-    if active_prof == section then
+    if deleted_active then
         m.uci:set("passwall-ssh", "main", "selected_profile", "")
         m.uci:set("passwall-ssh", "main", "enabled", "0")
     end
 
     TypedSection.remove(self, section)
+    m.uci:save("passwall-ssh")
+    m.uci:commit("passwall-ssh")
+
+    if deleted_active and was_enabled == "1" then
+        local mode = m.uci:get("passwall-ssh", "main", "transport_mode") or "ssh"
+        if mode ~= "slowdns" then
+            sys.call("/etc/init.d/passwall-ssh stop >/dev/null 2>&1 &")
+        end
+    end
+
+    luci.http.redirect(luci.dispatcher.build_url("admin", "services", "passwall-ssh") .. "#tab=config")
 end
 
 conf.extedit = luci.dispatcher.build_url("admin", "services", "passwall-ssh", "edit", "%s")
@@ -1445,7 +1578,6 @@ function conf.create(self, section)
     local random_id = "p_" .. string.sub(uuid, 1, 8)
 
     m.uci:section("passwall-ssh", "profile", random_id)
-    m.uci:set("passwall-ssh", random_id, "alias", "Nama Profil (Bebas Text)")
 
     m.uci:save("passwall-ssh")
     m.uci:commit("passwall-ssh")
