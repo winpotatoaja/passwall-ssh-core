@@ -1,6 +1,7 @@
 package udpcustom
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -15,26 +16,34 @@ const maxUDPDatagramSize = 65535
 // HoppingPacketStats contains packet metadata only. It deliberately excludes
 // packet payloads, usernames, passwords, and TLS contents.
 type HoppingPacketStats struct {
-	OutboundPackets         uint64
-	OutboundPayloadBytes    uint64
-	InboundDatagrams        uint64
-	InboundWireBytes        uint64
-	XPlusUnwrappedDatagrams uint64
-	DiscardedDatagrams      uint64
-	LastOutboundDestination string
-	LastInboundSource       string
-	LastInboundLogical      string
-	LastInboundHopIndex     int
-	LastInboundPlainBytes   int
+	OutboundPackets           uint64
+	OutboundPayloadBytes      uint64
+	InboundDatagrams          uint64
+	InboundWireBytes          uint64
+	XPlusUnwrappedDatagrams   uint64
+	DiscardedDatagrams        uint64
+	InboundQUICFixedBit       uint64
+	InboundQUICLongHeader     uint64
+	InboundQUICShortHeader    uint64
+	InboundQUICInvalidHeader  uint64
+	LastOutboundDestination   string
+	LastInboundSource         string
+	LastInboundLogical        string
+	LastInboundHopIndex       int
+	LastInboundPlainBytes     int
+	LastInboundQUICHeader     string
+	LastInboundQUICPrefix     string
 }
 
 func (s HoppingPacketStats) String() string {
 	return fmt.Sprintf(
-		"tx_packets=%d tx_payload_bytes=%d last_tx=%q rx_datagrams=%d rx_wire_bytes=%d xplus_unwrapped=%d discarded=%d last_rx_source=%q last_rx_logical=%q last_rx_hop_index=%d last_rx_plain_bytes=%d",
+		"tx_packets=%d tx_payload_bytes=%d last_tx=%q rx_datagrams=%d rx_wire_bytes=%d xplus_unwrapped=%d discarded=%d last_rx_source=%q last_rx_logical=%q last_rx_hop_index=%d last_rx_plain_bytes=%d rx_quic_fixed=%d rx_quic_long=%d rx_quic_short=%d rx_quic_invalid=%d last_rx_quic=%q last_rx_prefix=%q",
 		s.OutboundPackets, s.OutboundPayloadBytes, s.LastOutboundDestination,
 		s.InboundDatagrams, s.InboundWireBytes, s.XPlusUnwrappedDatagrams,
 		s.DiscardedDatagrams, s.LastInboundSource, s.LastInboundLogical,
 		s.LastInboundHopIndex, s.LastInboundPlainBytes,
+		s.InboundQUICFixedBit, s.InboundQUICLongHeader, s.InboundQUICShortHeader,
+		s.InboundQUICInvalidHeader, s.LastInboundQUICHeader, s.LastInboundQUICPrefix,
 	)
 }
 
@@ -144,6 +153,12 @@ func (c *HoppingPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 
 		plain, openErr := c.xplus.Open(c.readBuf[:n])
 		_, hopIndex := c.addressMap.Resolve(source)
+		header := inspectQUICHeader(plain)
+		prefixLen := len(plain)
+		if prefixLen > 12 {
+			prefixLen = 12
+		}
+		prefix := hex.EncodeToString(plain[:prefixLen])
 
 		c.statsMu.Lock()
 		c.stats.InboundDatagrams++
@@ -158,9 +173,22 @@ func (c *HoppingPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 			continue
 		}
 		c.stats.XPlusUnwrappedDatagrams++
+		if header.FixedBit {
+			c.stats.InboundQUICFixedBit++
+		}
+		if header.Form == "long" {
+			c.stats.InboundQUICLongHeader++
+		} else if header.Form == "short" {
+			c.stats.InboundQUICShortHeader++
+		}
+		if !header.StructurallyValid {
+			c.stats.InboundQUICInvalidHeader++
+		}
 		c.stats.LastInboundLogical = c.logicalAddr.String()
 		c.stats.LastInboundHopIndex = hopIndex
 		c.stats.LastInboundPlainBytes = len(plain)
+		c.stats.LastInboundQUICHeader = header.String()
+		c.stats.LastInboundQUICPrefix = prefix
 		c.statsMu.Unlock()
 
 		if len(plain) > len(p) {

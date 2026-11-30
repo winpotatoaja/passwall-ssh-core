@@ -18,7 +18,8 @@ This isolated Go prototype is based on reverse-engineering observations from HTT
 - TLS handshake, control stream ClientHello / ServerHello authentication, and UDP association creation.
 - Single, unfragmented UDP datagram send/receive using QUIC DATAGRAM.
 - Bounded stream deadlines for authentication and UDP association setup.
-- Truncated UDP packets shorter than the 16-byte XPlus salt are discarded before reaching quic-go. Packets with a complete salt are decrypted and then validated by QUIC.
+- Truncated UDP packets shorter than the 16-byte XPlus salt are discarded before reaching quic-go.
+- Inbound packet diagnostics inspect the post-XPlus QUIC header form, fixed bit, version, and connection-ID lengths. This is structural telemetry only, not cryptographic packet validation.
 
 ## Not implemented / not proven
 
@@ -39,7 +40,7 @@ The native integer fallback multiplies UpMbps and DownMbps by 100000 to obtain B
 
 ## Current validation status
 
-The latest diagnostic run passed `go test -race ./...`, `go vet ./...`, and `go build ./...`, but the live FastSSH probe timed out waiting for `ServerHello`. Its packet counters showed 5 outbound packets and 5 inbound datagrams. The adapter was incorrectly returning the physical source port as the QUIC peer address, although the QUIC connection was dialed using one fixed logical peer. The adapter and tests have now been changed to preserve that stable peer address while retaining the physical source port only as hop metadata. This fix is awaiting the next live CI result. The DNS destination setting was removed because it is not an HTTP Custom profile field and is not needed to test initial connection and authentication.
+The latest completed live probe passed unit tests, vet, and build, but timed out waiting for `ServerHello`. Its XPlus counter only proves that the salt/XOR transform ran; it does not prove that the resulting bytes are valid QUIC packets. This revision adds structural QUIC-header telemetry (fixed bit, long/short form, version, and connection-ID lengths) so the next live run can distinguish plausible QUIC packets from unrelated or incorrectly unwrapped data. The stable logical peer behavior remains in place. The native disassembly notes indicate per-datagram sequential port selection from a random starting index; the timer-based hopping found in the older Hysteria v1.3.5 source is not substituted for that native evidence. The DNS destination setting was removed because it is not an HTTP Custom profile field.
 
 ## FastSSH account probe
 
