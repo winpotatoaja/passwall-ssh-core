@@ -344,7 +344,7 @@ header_ui.cfgvalue = function()
 
     .hide-main-fields #cbi-passwall-ssh-main-enabled,
     .hide-main-fields #cbi-passwall-ssh-main-selected_profile,
-    .hide-main-fields #cbi-passwall-ssh-main-hostkey_pin 
+    .hide-main-fields #cbi-passwall-ssh-main-hostkey_pin, 
     .hide-main-fields #cbi-passwall-ssh-main-allow_insecure { display: none !important; }
 
     .hide-dns-fields #cbi-passwall-ssh-main-dns_proto,
