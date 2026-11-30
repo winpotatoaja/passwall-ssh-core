@@ -13,7 +13,7 @@ This isolated Go prototype reimplements the transport recovered from HTTP Custom
 - Native TCP forwarding through individual QUIC streams. Each request uses UDP=false, HostLen, Host, Port and reads the Hysteria v1 serverResponse before relaying data.
 - A local SOCKS5 frontend supporting TCP CONNECT and UDP ASSOCIATE.
 - A standalone SOCKS5 service command. Its default listener is 127.0.0.1:1080 and it does not provide local SOCKS username/password authentication.
-- A live SOCKS5 TCP CONNECT smoke test that sends an HTTP HEAD request to example.com:80. This is not the 10 MB download benchmark.
+- A live SOCKS5 TCP CONNECT smoke test to example.com:80 and a single HTTPS 10 MiB download through SOCKS5.
 
 ## Live UDP interoperability evidence
 
@@ -25,7 +25,7 @@ The FastSSH probe has passed these distinct checks against the configured endpoi
 | [#28](https://github.com/winpotatoaja/passwall-ssh-core/actions/runs/46437351371) | Small DNS UDP DATAGRAM round-trip: 61-byte DNS response, RCODE 0 |
 | [#34](https://github.com/winpotatoaja/passwall-ssh-core/actions/runs/46441242973) | Fragmented DNS request sent as two QUIC DATAGRAM frames; server returned a valid DNS response |
 | [#38](https://github.com/winpotatoaja/passwall-ssh-core/actions/runs/46443136439) | 1,187-byte DNS TXT answer returned in two datagram frames and reassembled by the client |
-| [#41](https://github.com/winpotatoaja/passwall-ssh-core/actions/runs/46444348280) | Authentication, UDP payload tests, reassembly, and sequential UDP port hopping passed together |
+| [#41](https://github.com/winpotatoaja/passwall-ssh-core/actions/runs/46444348280) | Authentication, UDP payload tests, reassembly, and sequential UDP port hopping passed together |\n| [#47](https://github.com/winpotatoaja/passwall-ssh-core/actions/runs/46456925850) | SOCKS5 CONNECT to example.com:80 returned HTTP 200; one HTTPS GET delivered exactly 10,485,760 bytes in 1.749 s (5.72 MiB/s) |
 
 These runs validate the tested endpoint and packet sizes. They do not prove all-network parity, arbitrary packet-loss recovery, heavy concurrency, IPv6 operation, or long-duration stability.
 
@@ -81,7 +81,7 @@ go run ./cmd/udpc-probe
 unset HC_UDP_PASSWORD
 \`\`\`
 
-The probe performs QUIC authentication, UDP association creation, small DNS round-trip, large DNS response reassembly, UDP hop-order verification, and finally SOCKS5 greeting + TCP CONNECT + HTTP HEAD. It does not download 10 MB.
+The probe performs QUIC authentication, UDP association creation, small DNS round-trip, large DNS response reassembly, UDP hop-order verification, SOCKS5 greeting + TCP CONNECT + HTTP HEAD, and one HTTPS GET of exactly 10 MiB through SOCKS5. The download has a 50-second timeout and is not retried.
 
 ## Run the local SOCKS5 service
 
