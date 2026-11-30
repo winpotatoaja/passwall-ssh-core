@@ -71,6 +71,19 @@ unset HC_UDP_PASSWORD
 
 Optional settings: `HC_UDP_SNI`, `HC_UDP_ALLOW_INSECURE=true`, `HC_UDP_DNS_TARGET=1.1.1.1:53`, `HC_UDP_SEND_BPS`, and `HC_UDP_RECV_BPS`. The parent probe context is 30 seconds; the QUIC/authentication setup has a default 10-second timeout, and the DNS reply wait is 7 seconds. Do not enable `HC_UDP_ALLOW_INSECURE` unless the working HTTP Custom profile explicitly disables certificate verification.
 
+## GitHub Actions FastSSH test
+
+A separate workflow was added at `.github/workflows/httpcustom-udp-fastssh-test.yml`. It is **manual-only** (`workflow_dispatch`); pushes and ordinary code edits do not start it.
+
+Before running it, add these repository secrets:
+
+- `HC_UDP_USERNAME`
+- `HC_UDP_PASSWORD`
+
+Open **Settings → Secrets and variables → Actions → New repository secret** for each value. The workflow checks that both exist without printing their values. It then builds/tests the Go package and runs the FastSSH probe. It never writes credentials into the repository or command-line arguments.
+
+To start a run, open the repository **Actions → HTTP Custom UDP - FastSSH account test → Run workflow**, select branch `analysis/httpcustom-udp-prototype-stage1`, and keep the default server `23.158.72.132` and UDP ports `1-65535` unless the working HTTP Custom profile uses different values. Leave SNI empty for Auto SNI. Only enable certificate bypass when the working profile also explicitly disables verification.
+
 ## Build and test
 
 ```sh
