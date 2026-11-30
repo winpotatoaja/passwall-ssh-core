@@ -1,6 +1,14 @@
 name: HTTP Custom UDP - FastSSH account test
 
 on:
+  # GitHub only exposes workflow_dispatch when this file also exists on the
+  # default branch. Keep this workflow branch-only and use the dedicated
+  # trigger file below instead of modifying main.
+  push:
+    branches:
+      - analysis/httpcustom-udp-prototype-stage1
+    paths:
+      - .github/fastssh-test-trigger.txt
   workflow_dispatch:
     inputs:
       server:
