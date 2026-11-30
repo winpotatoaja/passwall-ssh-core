@@ -1,62 +1,81 @@
-# HTTP Custom UDP Custom – protocol and transport foundation
+# HTTP Custom UDP Custom — protocol and transport foundation
 
-This isolated Go prototype is based on reverse-engineering observations from HTTP Custom 8.1.5's native libaio.so. It does not modify the production Passwall SSH core.
+This isolated Go prototype reimplements the UDP Custom transport behavior recovered from HTTP Custom 8.1.5's native `libaio.so`. It is an experiment and does not modify the production Passwall SSH core.
 
 ## Implemented
 
-- Native ClientHello encoder recovered from the HTTP Custom 8.1.5 `cs.clientRequest` type metadata: version, SendBPS, RecvBPS, UserLen, AuthLen, User bytes, Auth bytes. Both lengths precede both payloads.
-- Optional stock single-AuthLen Hysteria comparison encoder; it is not the native HTTP Custom request.
-- UDP association request/response codecs.
-- Hysteria-style UDP datagram codec.
+- Native ClientHello wire layout recovered from the `cs.clientRequest` type metadata: `Version | SendBPS | RecvBPS | UserLen | AuthLen | User | Auth`. Both 16-bit lengths precede both byte strings.
+- ServerHello and UDP association request/response codecs.
+- Hysteria v1-style UDP datagram wire format, including SessionID, host, port, message ID, fragment index/count, and payload length.
+- UDP fragmentation and reassembly. Sending first attempts one QUIC DATAGRAM; when quic-go reports it is too large, the client fragments the UDP message. A conservative 64-byte allowance is reserved for the enclosing QUIC packet header, packet number, and AEAD overhead.
+- A bounded receive-side fragment assembler that returns a UDP message only after all its fragments arrive.
 - XPlus salt + SHA-256 XOR wrapping.
-- Random initial UDP hop index followed by sequential round-robin sends.
-- Receive-side source-port lookup retained for hop-index diagnostics, while `ReadFrom` consistently reports the logical QUIC peer used by `Dial`.
-- HoppingPacketConn implementing net.PacketConn over one local UDP socket.
-- Host resolution, port-list/range expansion, and local UDP socket binding.
-- TLS settings observed in the native client: TLS 1.3 minimum, ALPN h3, manual SNI or Auto SNI fallback to server host, and explicit allow-insecure flag.
+- One local UDP socket with a random initial hop index and sequential per-packet port rotation, wrapping at the end of the configured port list.
+- Bounded metadata-only history of recent physical outbound hop ports; it records port numbers, not packet contents or credentials.
+- Receive-side source-port lookup retained for hop diagnostics, while `ReadFrom` consistently reports the logical QUIC peer used by `Dial`.
+- Host resolution, UDP port-list/range expansion, and local socket binding.
+- TLS 1.3 minimum, ALPN `h3`, manual SNI or Auto SNI fallback to the server host, and explicit Allow Insecure handling.
 - Native bandwidth conversion behavior.
-- QUIC client connection using the pinned Apernet quic-go fork.
-- TLS handshake, control stream ClientHello / ServerHello authentication, and UDP association creation.
-- Single, unfragmented UDP datagram send/receive using QUIC DATAGRAM.
-- Bounded stream deadlines for authentication and UDP association setup.
-- Truncated UDP packets shorter than the 16-byte XPlus salt are discarded before reaching quic-go.
-- Inbound packet diagnostics inspect the post-XPlus QUIC header form, fixed bit, version, and connection-ID lengths. This is structural telemetry only, not cryptographic packet validation.
-- QUIC qlog tracing can be emitted to a GitHub Actions artifact to inspect packet acceptance, ACKs, stream events, and connection-close reasons. qlog contains transport metadata, not account credentials or stream payload contents.
+- QUIC client pinned to the exact Apernet quic-go fork reported by the analyzed application.
+- QUIC/TLS handshake, native control-stream authentication, and UDP association creation.
+- QUIC DATAGRAM send/receive with live DNS payload probes in both directions.
+- qlog tracing uploaded as a GitHub Actions artifact. qlog provides transport-frame and packet metadata; it does not contain application stream payloads or account credentials.
 
-## Not implemented / not proven
+## Live interoperability evidence
 
-- SOCKS5 UDP ASSOCIATE listener and DNS/application traffic relay.
-- Native UDP fragmentation and reassembly; current send/receive path supports only unfragmented datagrams.
-- Reconnection, full receive-window/MTU-discovery parity, and native congestion-control parity.
-- Live interoperability with a FastSSH endpoint.
+The FastSSH probe has passed these distinct checks against the configured endpoint and test account:
 
-HoppingPacketConn is ready to be supplied as a net.PacketConn to a compatible QUIC transport. It selects physical UDP destination ports and applies XPlus outside the QUIC packets. Replies from changing physical source ports are exposed to QUIC as one stable logical peer; the physical source port and hop index are retained only for diagnostics.
+| Actions run | Evidence |
+|---|---|
+| [#24](https://github.com/winpotatoaja/passwall-ssh-core/actions/runs/46433654252) | Native ClientHello accepted; ServerHello and UDP association response received |
+| [#28](https://github.com/winpotatoaja/passwall-ssh-core/actions/runs/46437351371) | Small DNS UDP DATAGRAM round-trip: 61-byte DNS response, RCODE 0 |
+| [#34](https://github.com/winpotatoaja/passwall-ssh-core/actions/runs/46441242973) | Fragmented DNS request sent as two QUIC DATAGRAM frames; server reassembled it and returned a valid DNS response |
+| [#38](https://github.com/winpotatoaja/passwall-ssh-core/actions/runs/46443136439) | Large DNS TXT response of 1,187 bytes returned in two QUIC DATAGRAM frames and reassembled by the client |
+| [#41](https://github.com/winpotatoaja/passwall-ssh-core/actions/runs/46444348280) | Authentication, small payload, large response reassembly, and outbound sequential UDP port hopping passed together |
+
+In run #34, the 1,177-byte DNS request required two outgoing datagram fragments; qlog recorded the two frames and server acknowledgements. In run #38, the 1,187-byte DNS TXT response arrived in two datagram frames and was returned by the client as one complete UDP payload. In run #41, the client recorded twelve consecutive physical destination ports in order (the starting port is randomized), then its sequence verifier passed.
+
+These are successful live tests of the tested endpoint and packet sizes. They do not establish full protocol parity or stress behavior under arbitrary packet loss, concurrent large messages, every resolver, every FastSSH server, IPv6, or long-running network changes.
+
+## Not yet implemented or proven
+
+- SOCKS5 UDP ASSOCIATE listener and application/DNS traffic relay.
+- TCP proxying or a complete local proxy service.
+- Reconnection and session recovery after QUIC failure or network change.
+- Full parity for receive-window sizing, MTU discovery, congestion control, and every native client option.
+- Robust behavior under sustained load, packet loss, heavy concurrency, and long-running soak tests.
+- Full validation across IPv4/IPv6 networks and multiple FastSSH endpoints.
+
+The current prototype exposes one authenticated UDP association. A future SOCKS5 frontend must define how client associations are isolated: the upstream UDP Custom datagram identifies the destination, but does not carry a SOCKS client identifier. Multiple local clients therefore must not be multiplexed into one upstream association without an explicit routing design.
+
+## Native reverse-engineering notes
+
+The native control-stream call path recovered from `libaio.so` is:
+
+`ClientSession.StartConfig` → `StartClientContextWithReconnectHandler` → `cs.NewClientWithContext` → `cs.(*Client).connect` → `cs.(*Client).handleControlStream`.
+
+The native client writes version byte `0x03`, then serializes the `clientRequest` using `struc.PackWithOptions`. The recovered struct contains a 16-byte rate pair, `UserLen:uint16`, `AuthLen:uint16`, `User:[]byte`, and `Auth:[]byte`. The corrected native length-first layout passed the live FastSSH probe in run #24. The stock single-`AuthLen` Hysteria encoder remains available only as a comparison experiment.
+
+The UDP datagram format and fragmentation APIs were cross-checked against the Hysteria v1 dependency functions recovered from the native binary, including `udpMessage.HeaderSize`, `udpMessage.Size`, `fragUDPMessage`, and `defragger.Feed`. The prototype does not substitute Hysteria v2's different address encoding.
+
+Native port-hopping observations indicate one randomly selected starting index followed by sequential port selection for each outgoing datagram. The live run #41 recorded that sequential order. No timer-based hopping algorithm was substituted.
 
 ## QUIC dependency compatibility
 
-The analyzed HTTP Custom binary reports github.com/apernet/quic-go v0.59.1-0.20260425001925-6c6cc9bcb716. The exact dependency commit declares `go 1.24` in its go.mod; Go 1.24 is the minimum toolchain, while Go 1.26.8 is the compiler version recorded in the analyzed binary. This prototype pins that exact Apernet fork. The current local environment has Go 1.23.2, so it cannot compile this stage without a newer toolchain.
-
-## Native bandwidth behavior
-
-The native integer fallback multiplies UpMbps and DownMbps by 100000 to obtain B/s. The text parser uses binary K/M/G/T multipliers and divides by 8 when the suffix ends with lowercase b. ClientConfig.Fill() sets numeric fallbacks to 100 when the corresponding text and numeric values are both unset. This behavior is preserved rather than reinterpreting the names as standard decimal Mbps conversion.
-
-## Current validation status
-
-The qlog from runs #17 and #19 shows QUIC v1, TLS 1.3, ALPN `h3`, and a server ACK for the client control-stream packet, but no ServerHello. Run #18 tested a client FIN after ClientHello; the server then closed the QUIC connection with application error 1 (`protocol error`), so FIN remains disabled.
-
-Raw native `libaio.so` analysis now recovers the Go function table and the actual control-stream call path: `ClientSession.StartConfig` → `StartClientContextWithReconnectHandler` → `cs.NewClientWithContext` → `cs.(*Client).connect` → `cs.(*Client).handleControlStream`. The native function writes version byte `0x03`, then serializes a five-field `clientRequest` using `struc.PackWithOptions`. Its recovered struct layout is a 16-byte rate pair, `UserLen:uint16`, `AuthLen:uint16`, `User:[]byte`, and `Auth:[]byte`. Consequently the wire order is `Version | SendBPS | RecvBPS | UserLen | AuthLen | User | Auth`; the two length values are adjacent and precede both byte strings. The native probe now defaults to this exact layout. The stock single-AuthLen format remains selectable only as a comparison experiment.
-
-The prior run #17 split encoder interleaved each length with its payload, so it was not the native layout. Run #19's `username:password` single-AuthLen format was also not native. The corrected native length-first format passed the live FastSSH probe in Actions run #24 (commit `63f0a536`). The job completed successfully. Its qlog shows a 45-byte client control request on stream 0, a 26-byte server response on stream 0, a 5-byte UDP-association request on stream 4, and a 7-byte server association response on stream 4. Because the probe only exits successfully after ServerHello acceptance and an accepted UDP association, this confirms authentication and association interoperability with the tested endpoint/account. The test does not yet prove actual UDP DATAGRAM payload forwarding, fragmentation/reassembly, DNS behavior, or full SOCKS5 traffic. qlog artifacts are uploaded for every run. Native disassembly notes indicate per-datagram sequential port selection from a random starting index; the timer-based hopping found in older Hysteria v1.3.5 source is not substituted for that native evidence. The DNS destination setting was removed because it is not an HTTP Custom profile field.
+The analyzed HTTP Custom binary reports `github.com/apernet/quic-go v0.59.1-0.20260425001925-6c6cc9bcb716`. That exact dependency declares Go 1.24 in its `go.mod`; Go 1.24 is the minimum toolchain, while Go 1.26.8 is the compiler version recorded in the analyzed binary. This prototype pins the same Apernet fork.
 
 ## FastSSH account probe
 
-The probe reads credentials from environment variables and never prints the username or password. It performs only these checks:
+The probe reads credentials from environment variables and never prints the username or password. It performs:
 
 1. QUIC + TLS handshake.
 2. Account authentication (ServerHello accepted).
-3. UDP association creation (SessionID received).
+3. UDP association creation.
+4. Small DNS UDP DATAGRAM request/response.
+5. Large DNS TXT response and client-side fragment reassembly.
+6. Sequential outbound physical UDP port-hop verification.
 
-It does not invent a DNS resolver or send a test DNS query. The actual UDP destination is selected by the application traffic that uses the tunnel; it is not a fixed HTTP Custom profile field.
+The diagnostic destination defaults to `1.1.1.1:53` and can be changed with `HC_UDP_PROBE_TARGET`. This is only a test destination used by the probe; it is **not** an HTTP Custom profile DNS field or a new DNS setting.
 
 Example on a POSIX shell with Go 1.24 or newer:
 
@@ -71,26 +90,26 @@ read -r HC_UDP_PASSWORD
 stty echo
 printf '\n'
 export HC_UDP_PASSWORD
-# Set this only when HTTP Custom uses a manual SNI value:
+# Leave SNI empty for Auto SNI; set only when the working profile uses manual SNI.
 # export HC_UDP_SNI='your-server-name'
 go run ./cmd/udpc-probe
 unset HC_UDP_PASSWORD
 ```
 
-Optional settings: `HC_UDP_SNI`, `HC_UDP_ALLOW_INSECURE=true`, `HC_UDP_SEND_BPS`, and `HC_UDP_RECV_BPS`. The parent probe context is 30 seconds; QUIC/authentication setup has a default 10-second timeout. `HC_UDP_ALLOW_INSECURE=true` disables TLS certificate verification. Use it only when mirroring the known-good HTTP Custom profile with **Allow Insecure** enabled; this weakens protection against server impersonation.
+Optional settings: `HC_UDP_SNI`, `HC_UDP_ALLOW_INSECURE=true`, `HC_UDP_SEND_BPS`, `HC_UDP_RECV_BPS), and `HC_UDP_PROBE_TARGET`. The probe context is 30 seconds; QUIC/authentication setup has a default 10-second timeout. `HC_UDP_ALLOW_INSECURE=true` disables TLS certificate verification. Use it only when mirroring the known-good HTTP Custom profile with **Allow Insecure** enabled; this weakens protection against server impersonation.
 
 ## GitHub Actions FastSSH test
 
-The workflow at `.github/workflows/httpcustom-udp-fastssh-test.yml` is restricted to branch `analysis/httpcustom-udp-prototype-stage1` and runs automatically on **every push** to that branch, including source-code changes. It does not run for pushes to other branches.
+The workflow `.github/workflows/httpcustom-udp-fastssh-test.yml` runs automatically on pushes to branch `analysis/httpcustom-udp-prototype-stage1` only. It does not run for pushes to `main` or other branches.
 
-Before the first run, add these repository secrets:
+The workflow uses these repository Actions secrets:
 
 - `HC_UDP_USERNAME`
 - `HC_UDP_PASSWORD`
 
-Open **Settings → Secrets and variables → Actions → New repository secret** for each value. The workflow checks that both exist without printing their values. It then downloads dependencies, runs unit tests, vet and build, and runs the FastSSH probe. It never writes credentials into the repository or command-line arguments.
+The workflow checks that both exist without printing their values, downloads dependencies, runs race-enabled unit tests, `go vet`, and `go build`, then performs the live FastSSH probe. Credentials are not written into the repository or command-line arguments.
 
-The workflow defaults to server `23.158.72.132` and UDP ports `1-65535`. Leave SNI empty for Auto SNI. On every branch push, the workflow sets `HC_UDP_ALLOW_INSECURE=true` to match the working HTTP Custom profile. For manual `workflow_dispatch`, the Allow Insecure input defaults to true but can be unchecked. This bypasses TLS certificate verification, so use it only for this profile that was verified to connect with the same setting. The probe does not require a DNS target. No change to `main` is needed: the push trigger is scoped to the experiment branch.
+Defaults: server `23.158.72.132`, UDP ports `1-65535`, blank SNI (Auto SNI), and Allow Insecure enabled to match the known-good profile. For manual `workflow_dispatch`, Allow Insecure can be unchecked. No change to `main` is required for this experiment.
 
 ## Build and test
 
