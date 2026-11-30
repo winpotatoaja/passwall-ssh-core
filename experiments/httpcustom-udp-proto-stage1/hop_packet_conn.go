@@ -24,27 +24,31 @@ type HoppingPacketStats struct {
 	LastOutboundDestination string
 	LastInboundSource       string
 	LastInboundLogical      string
+	LastInboundHopIndex     int
 	LastInboundPlainBytes   int
 }
 
 func (s HoppingPacketStats) String() string {
 	return fmt.Sprintf(
-		"tx_packets=%d tx_payload_bytes=%d last_tx=%q rx_datagrams=%d rx_wire_bytes=%d xplus_unwrapped=%d discarded=%d last_rx_source=%q last_rx_logical=%q last_rx_plain_bytes=%d",
+		"tx_packets=%d tx_payload_bytes=%d last_tx=%q rx_datagrams=%d rx_wire_bytes=%d xplus_unwrapped=%d discarded=%d last_rx_source=%q last_rx_logical=%q last_rx_hop_index=%d last_rx_plain_bytes=%d",
 		s.OutboundPackets, s.OutboundPayloadBytes, s.LastOutboundDestination,
 		s.InboundDatagrams, s.InboundWireBytes, s.XPlusUnwrappedDatagrams,
 		s.DiscardedDatagrams, s.LastInboundSource, s.LastInboundLogical,
-		s.LastInboundPlainBytes,
+		s.LastInboundHopIndex, s.LastInboundPlainBytes,
 	)
 }
 
 // HoppingPacketConn adapts one local UDP socket to net.PacketConn. Outbound
 // QUIC packets are XPlus-wrapped and sent to the next configured endpoint.
-// Inbound packets are unwrapped and their source address is mapped by port.
+// Inbound packets are unwrapped, but are always reported to QUIC as coming
+// from the same logical peer used when the QUIC connection was dialed. The
+// physical source port is retained separately for hop diagnostics.
 type HoppingPacketConn struct {
-	conn       net.PacketConn
-	hopper     *PortHopper
-	addressMap *HopAddressMap
-	xplus      *XPlus
+	conn        net.PacketConn
+	hopper      *PortHopper
+	addressMap  *HopAddressMap
+	logicalAddr net.UDPAddr
+	xplus       *XPlus
 
 	writeMu sync.Mutex
 	readMu  sync.Mutex
@@ -66,12 +70,17 @@ func NewHoppingPacketConn(conn net.PacketConn, endpoints []net.UDPAddr, startInd
 	if err != nil {
 		return nil, err
 	}
+	// QUIC is dialed against endpoints[0] by ListenHoppingPacketConn. Keep
+	// that logical peer stable even though the underlying UDP port changes.
+	logicalAddr := cloneUDPAddr(endpoints[0])
+
 	return &HoppingPacketConn{
-		conn:       conn,
-		hopper:     hopper,
-		addressMap: addressMap,
-		xplus:      NewXPlus(),
-		readBuf:    make([]byte, maxUDPDatagramSize),
+		conn:        conn,
+		hopper:      hopper,
+		addressMap:  addressMap,
+		logicalAddr: logicalAddr,
+		xplus:       NewXPlus(),
+		readBuf:     make([]byte, maxUDPDatagramSize),
 	}, nil
 }
 
@@ -114,9 +123,9 @@ func (c *HoppingPacketConn) WriteTo(p []byte, _ net.Addr) (int, error) {
 	return len(p), nil
 }
 
-// ReadFrom discards packets without a valid XPlus envelope. quic-go treats a
-// non-temporary PacketConn read error as fatal, so unrelated UDP traffic on
-// wide port ranges must not terminate the QUIC receive loop.
+// ReadFrom discards packets shorter than the XPlus salt. All accepted packets
+// are returned with the stable logical peer address used by QUIC Dial. The
+// actual source UDP port is recorded separately as a hop index.
 func (c *HoppingPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 	if c == nil || c.conn == nil {
 		return 0, nil, net.ErrClosed
@@ -134,7 +143,7 @@ func (c *HoppingPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 		}
 
 		plain, openErr := c.xplus.Open(c.readBuf[:n])
-		logicalSource, _ := c.addressMap.Resolve(source)
+		_, hopIndex := c.addressMap.Resolve(source)
 
 		c.statsMu.Lock()
 		c.stats.InboundDatagrams++
@@ -143,21 +152,25 @@ func (c *HoppingPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 		if openErr != nil || len(plain) == 0 {
 			c.stats.DiscardedDatagrams++
 			c.stats.LastInboundLogical = ""
+			c.stats.LastInboundHopIndex = hopIndex
 			c.stats.LastInboundPlainBytes = 0
 			c.statsMu.Unlock()
 			continue
 		}
 		c.stats.XPlusUnwrappedDatagrams++
-		c.stats.LastInboundLogical = logicalSource.String()
+		c.stats.LastInboundLogical = c.logicalAddr.String()
+		c.stats.LastInboundHopIndex = hopIndex
 		c.stats.LastInboundPlainBytes = len(plain)
 		c.statsMu.Unlock()
 
 		if len(plain) > len(p) {
 			copy(p, plain[:len(p)])
-			return len(p), logicalSource, nil
+			logical := cloneUDPAddr(c.logicalAddr)
+			return len(p), &logical, nil
 		}
 		copy(p, plain)
-		return len(plain), logicalSource, nil
+		logical := cloneUDPAddr(c.logicalAddr)
+		return len(plain), &logical, nil
 	}
 }
 
