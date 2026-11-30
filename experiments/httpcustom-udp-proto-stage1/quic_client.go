@@ -270,27 +270,33 @@ func (c *Client) Err() error {
 	return c.streamErr
 }
 
-// SendUDP sends one UDP packet over QUIC DATAGRAM. It mirrors the native
-// Hysteria v1 behavior: try an unfragmented message first, then fragment only
-// when quic-go reports the current DATAGRAM payload limit.
+// SendUDP sends one UDP packet over QUIC DATAGRAM.
 func (c *Client) SendUDP(address string, payload []byte) error {
+	_, _, err := c.SendUDPWithStats(address, payload)
+	return err
+}
+
+// SendUDPWithStats sends one UDP packet and returns the number of QUIC
+// DATAGRAM frames queued and the maximum payload limit reported by quic-go.
+// A zero limit means the original unfragmented packet fit.
+func (c *Client) SendUDPWithStats(address string, payload []byte) (int, int, error) {
 	if c == nil || c.quicConn == nil {
-		return net.ErrClosed
+		return 0, 0, net.ErrClosed
 	}
 	host, portText, err := net.SplitHostPort(address)
 	if err != nil {
-		return fmt.Errorf("invalid UDP destination %q: %w", address, err)
+		return 0, 0, fmt.Errorf("invalid UDP destination %q: %w", address, err)
 	}
 	if host == "" {
-		return errors.New("UDP destination host is empty")
+		return 0, 0, errors.New("UDP destination host is empty")
 	}
 	port, err := strconv.ParseUint(portText, 10, 16)
 	if err != nil || port == 0 {
-		return fmt.Errorf("invalid UDP destination port %q", portText)
+		return 0, 0, fmt.Errorf("invalid UDP destination port %q", portText)
 	}
 	messageID, err := NewMessageID()
 	if err != nil {
-		return fmt.Errorf("generate UDP message ID: %w", err)
+		return 0, 0, fmt.Errorf("generate UDP message ID: %w", err)
 	}
 	message := UDPDatagram{
 		SessionID: c.sessionID,
@@ -302,35 +308,38 @@ func (c *Client) SendUDP(address string, payload []byte) error {
 	}
 	packet, err := message.MarshalBinary()
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	if err := c.quicConn.SendDatagram(packet); err == nil {
-		return nil
+		return 1, 0, nil
 	} else {
 		var tooLarge *quic.DatagramTooLargeError
 		if !errors.As(err, &tooLarge) {
-			return fmt.Errorf("send QUIC UDP datagram: %w", err)
+			return 0, 0, fmt.Errorf("send QUIC UDP datagram: %w", err)
 		}
 		if tooLarge.MaxDatagramPayloadSize <= 0 || tooLarge.MaxDatagramPayloadSize > 65535 {
-			return fmt.Errorf("invalid QUIC DATAGRAM payload limit %d", tooLarge.MaxDatagramPayloadSize)
+			return 0, 0, fmt.Errorf("invalid QUIC DATAGRAM payload limit %d", tooLarge.MaxDatagramPayloadSize)
 		}
-		fragments, fragErr := FragmentUDPDatagram(message, int(tooLarge.MaxDatagramPayloadSize))
+		limit := int(tooLarge.MaxDatagramPayloadSize)
+		fragments, fragErr := FragmentUDPDatagram(message, limit)
 		if fragErr != nil {
-			return fmt.Errorf("fragment UDP datagram for QUIC limit %d: %w", tooLarge.MaxDatagramPayloadSize, fragErr)
+			return 0, limit, fmt.Errorf("fragment UDP datagram for QUIC limit %d: %w", limit, fragErr)
 		}
 		if len(fragments) <= 1 {
-			return fmt.Errorf("QUIC rejected UDP datagram at limit %d, but fragmentation produced no smaller packets", tooLarge.MaxDatagramPayloadSize)
+			return 0, limit, fmt.Errorf("QUIC rejected UDP datagram at limit %d, but fragmentation produced no smaller packets", limit)
 		}
+		queued := 0
 		for i, fragment := range fragments {
 			fragmentPacket, marshalErr := fragment.MarshalBinary()
 			if marshalErr != nil {
-				return fmt.Errorf("encode UDP fragment %d/%d: %w", i+1, len(fragments), marshalErr)
+				return queued, limit, fmt.Errorf("encode UDP fragment %d/%d: %w", i+1, len(fragments), marshalErr)
 			}
 			if sendErr := c.quicConn.SendDatagram(fragmentPacket); sendErr != nil {
-				return fmt.Errorf("send UDP fragment %d/%d: %w", i+1, len(fragments), sendErr)
+				return queued, limit, fmt.Errorf("queue UDP fragment %d/%d: %w", i+1, len(fragments), sendErr)
 			}
+			queued++
 		}
-		return nil
+		return queued, limit, nil
 	}
 }
 

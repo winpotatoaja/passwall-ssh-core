@@ -96,9 +96,11 @@ func run() error {
 		return fmt.Errorf("build padded DNS query: %w", err)
 	}
 	fmt.Printf("Sending oversized UDP payload probe to %s (DNS example.com, %d bytes)...\n", target, len(largeQuery))
-	if err := client.SendUDP(target, largeQuery); err != nil {
+	queuedFragments, datagramLimit, err := client.SendUDPWithStats(target, largeQuery)
+	if err != nil {
 		return fmt.Errorf("send fragmented UDP DATAGRAM probe: %w", err)
 	}
+	fmt.Printf("Queued QUIC DATAGRAM frames: %d (reported max frame payload: %d bytes)\n", queuedFragments, datagramLimit)
 	largeReceiveCtx, largeReceiveCancel := context.WithTimeout(ctx, 8*time.Second)
 	defer largeReceiveCancel()
 	largeResponse, err := client.ReceiveUDP(largeReceiveCtx)
