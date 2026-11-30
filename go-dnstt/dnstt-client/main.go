@@ -263,13 +263,6 @@ func run(pubkey []byte, domain dns.Name, localAddr *net.TCPAddr, remoteAddr net.
 		defer autoQTypeController.StopHTTPcustomAutoQType()
 	}
 
-	ln, err := net.ListenTCP("tcp", localAddr)
-	if err != nil {
-		return fmt.Errorf("opening local listener: %v", err)
-	}
-	defer ln.Close()
-	log.Printf("local TCP listener ready at %s", ln.Addr())
-
 	if noiseHandshakeTimeout < 0 {
 		return fmt.Errorf("Noise handshake timeout cannot be negative")
 	}
@@ -362,6 +355,13 @@ func run(pubkey []byte, domain dns.Name, localAddr *net.TCPAddr, remoteAddr net.
 		return fmt.Errorf("opening smux session: %v", err)
 	}
 	defer sess.Close()
+
+	ln, err := net.ListenTCP("tcp", localAddr)
+	if err != nil {
+		return fmt.Errorf("opening local listener: %v", err)
+	}
+	defer ln.Close()
+	log.Printf("local TCP listener ready at %s", ln.Addr())
 
 	for {
 		local, err := ln.Accept()

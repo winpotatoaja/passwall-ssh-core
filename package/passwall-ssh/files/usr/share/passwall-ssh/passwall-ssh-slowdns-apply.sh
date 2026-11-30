@@ -51,14 +51,28 @@ main() {
     }
 
     [ -n "$DNS_TRANSPORT" ] || DNS_TRANSPORT="UDP"
-    DNS_TRANSPORT=$(printf '%s' "$DNS_TRANSPORT" | tr '[:lower:]' '[:upper:]')
+    DNS_TRANSPORT=$(printf '%s' "$DNS_TRANSPORT" | tr 'abcdefghijklmnopqrstuvwxyz' 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')
     [ -n "$DNS_RESOLVER" ] || DNS_RESOLVER="$DNS_UDP_IP"
     [ -n "$DNS_RESOLVER" ] || DNS_RESOLVER="1.1.1.1"
 
     case "$DNS_TRANSPORT" in
         UDP)
-            ipv4_ok "$DNS_RESOLVER" || {
-                log_error "The UDP DNS resolver must be a valid IPv4 address."
+            case "$DNS_RESOLVER" in
+                *:*)
+                    DNS_HOST=${DNS_RESOLVER%:*}
+                    DNS_PORT=${DNS_RESOLVER##*:}
+                    ;;
+                *)
+                    DNS_HOST="$DNS_RESOLVER"
+                    DNS_PORT="53"
+                    ;;
+            esac
+            host_ok "$DNS_HOST" || {
+                log_error "The UDP DNS resolver must be a valid IPv4 address or hostname (optionally followed by :port)."
+                return 1
+            }
+            valid_port "$DNS_PORT" || {
+                log_error "The UDP DNS port must be between 1 and 65535."
                 return 1
             }
             [ -n "$DNS_QTYPE" ] || DNS_QTYPE="AUTO"
