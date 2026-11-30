@@ -1,6 +1,10 @@
 package udpcustom
 
 import (
+	"context"
+	"errors"
+	"io"
+	"strings"
 	"testing"
 	"time"
 )
@@ -26,13 +30,6 @@ func TestEffectiveKeepAlivePeriodMatchesHysteriaDefault(t *testing.T) {
 	}
 }
 
-import (
-	"context"
-	"errors"
-	"io"
-	"strings"
-	"testing"
-)
 
 type shortWriter struct {
 	buf strings.Builder
