@@ -26,9 +26,7 @@ func TestClientHelloMarshal(t *testing.T) {
 		0, 1, 'p',
 	}
 	if !bytes.Equal(got, want) {
-		t.Fatalf("ClientHello bytes mismatch
- got: %x
-want: %x", got, want)
+		t.Fatalf("ClientHello bytes mismatch\n got: %x\nwant: %x", got, want)
 	}
 }
 
@@ -74,9 +72,7 @@ func TestUDPDatagramRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("round trip mismatch
- got: %#v
-want: %#v", got, want)
+		t.Fatalf("round trip mismatch\n got: %#v\nwant: %#v", got, want)
 	}
 }
 
