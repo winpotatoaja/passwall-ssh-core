@@ -64,7 +64,7 @@ Use [OPENWRT-TEST.md](OPENWRT-TEST.md) for device checks and the two-terminal te
 
 ## SOCKS5 behavior and limits
 
-TCP CONNECT opens one native Hysteria v1 QUIC stream per destination. The local SOCKS5 handler relays both directions and preserves TCP half-close behavior. Multiple TCP CONNECT sessions can use separate streams on the same authenticated QUIC connection.
+TCP CONNECT opens one native Hysteria v1 QUIC stream per destination. The local SOCKS5 handler relays both directions and closes both endpoints when either direction finishes, matching the Hysteria v1 relay lifecycle so completed QUIC streams are released. Multiple TCP CONNECT sessions can use separate streams on the same authenticated QUIC connection.
 
 UDP ASSOCIATE uses the UDP association already opened by the client. Live local SOCKS5-to-upstream-to-SOCKS5 DNS, NTP, and STUN relays passed in Actions run #51, sequentially over the same UDP ASSOCIATE. NTP uses the SOCKS5 domain-address target (`time.cloudflare.com:123`) and passes server-mode, stratum, originate-timestamp, and transmit-timestamp checks. STUN uses `stun.l.google.com:19302`; its Binding Success response passes transaction ID and XOR-MAPPED-ADDRESS validation. This initial implementation permits only one active local UDP ASSOCIATE at a time, because the current receive loop is bound to one upstream SessionID. SOCKS5 UDP fragmentation (the FRAG field) is rejected. It does not mix multiple local UDP clients into the same upstream association. The live test covers one IPv4 loopback client and three sequential UDP protocols; concurrent clients and sustained UDP load are not yet validated.
 
