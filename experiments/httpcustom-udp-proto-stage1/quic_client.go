@@ -44,6 +44,20 @@ type ClientConfig struct {
 	KeepAlivePeriod  time.Duration
 }
 
+
+// effectiveKeepAlivePeriod mirrors the native Hysteria v1 client default.
+// A keepalive at 2/5 of MaxIdleTimeout prevents an idle QUIC connection
+// from expiring while its long-lived UDP association is waiting for traffic.
+func effectiveKeepAlivePeriod(configured, idleTimeout time.Duration) time.Duration {
+	if configured > 0 {
+		return configured
+	}
+	if idleTimeout <= 0 {
+		idleTimeout = defaultQUICIdleTimeout
+	}
+	return idleTimeout * 2 / 5
+}
+
 // Client represents an authenticated QUIC connection with an open UDP
 // association. It does not yet expose a SOCKS5 listener.
 type Client struct {
@@ -85,6 +99,7 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
 	if idleTimeout <= 0 {
 		idleTimeout = defaultQUICIdleTimeout
 	}
+	keepAlivePeriod := effectiveKeepAlivePeriod(cfg.KeepAlivePeriod, idleTimeout)
 
 	packetConn, remoteAddr, err := ListenHoppingPacketConn(ctx, cfg.LocalAddress, cfg.ServerHost, cfg.PortSpec)
 	if err != nil {
@@ -108,7 +123,7 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
 	qconn, err := quic.Dial(dialCtx, packetConn, remoteAddr, tlsConfig, &quic.Config{
 		HandshakeIdleTimeout: handshakeTimeout,
 		MaxIdleTimeout:       idleTimeout,
-		KeepAlivePeriod:      cfg.KeepAlivePeriod,
+		KeepAlivePeriod:      keepAlivePeriod,
 		InitialPacketSize:    defaultQUICDatagramLimit,
 		EnableDatagrams:      true,
 		MaxDatagramFrameSize: defaultQUICDatagramLimit,
