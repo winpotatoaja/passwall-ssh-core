@@ -7,13 +7,13 @@ into Passwall and do not change any production service.
 
 Run on the OpenWrt device:
 
-\`\`\`sh
+~~~sh
 uname -m
-apk --print-arch 2>/dev/null
 cat /etc/openwrt_release
 free -h
 df -h /tmp
-\`\`\`
+command -v apk >/dev/null 2>&1 && apk --print-arch
+~~~
 
 Select the artifact only after checking the architecture:
 
@@ -26,26 +26,27 @@ the target kernel and CPU can execute it.
 
 ## 2. Transfer and verify
 
-Extract the selected archive on the router. For example, after uploading the
-archive to \`/tmp\`:
+Download the artifact from the GitHub Actions run, then transfer these files
+to \`/tmp\` on the router:
 
-\`\`\`sh
+- The archive matching the router architecture.
+- \`SHA256SUMS\`.
+
+On the router, check the archive before extracting it:
+
+~~~sh
 cd /tmp
+sha256sum -c SHA256SUMS
+~~~
+
+Extract the matching archive:
+
+~~~sh
 tar -xzf udpc-socks5-openwrt-mt7621-mipsel.tar.gz
 chmod 755 udpc-socks5
-./udpc-socks5 --help
-\`\`\`
+~~~
 
-This prototype does not implement a \`--help\` command. The last command is only
-a basic execution check and will report missing environment settings; it must
-not be mistaken for a successful FastSSH connection.
-
-Compare the extracted binary against the \`SHA256SUMS\` file from the same
-Actions artifact before running it:
-
-\`\`\`sh
-sha256sum udpc-socks5
-\`\`\`
+Change the archive name to the x86_64 archive when testing an x86_64 device.
 
 ## 3. Start the SOCKS5 prototype
 
@@ -53,7 +54,7 @@ Use the same server, username, password, port range, and TLS behavior as the
 known-working HTTP Custom profile. Do not copy credentials into a public log.
 The profile's SNI can remain empty for Auto SNI.
 
-\`\`\`sh
+~~~sh
 export HC_UDP_SERVER='23.158.72.132'
 export HC_UDP_PORTS='1-65535'
 export HC_UDP_USERNAME='YOUR_FASTSSH_USERNAME'
@@ -63,38 +64,40 @@ printf 'FastSSH password: '
 stty -echo
 read -r HC_UDP_PASSWORD
 stty echo
-printf '\\n'
+printf '\n'
 export HC_UDP_PASSWORD
 ./udpc-socks5
-\`\`\`
+~~~
 
 The service listens on loopback port 1080 by default and offers SOCKS5
 no-authentication locally. Keep it on loopback; do not bind it to LAN/WAN.
 Stop it with Ctrl-C. Clear the password from the shell environment after
 stopping the test:
 
-\`\`\`sh
+~~~sh
 unset HC_UDP_PASSWORD
-\`\`\`
+~~~
 
 ## 4. Verify the live tunnel
 
-Use a SOCKS5-capable client on the router or a second trusted machine directed
-at the router's loopback SOCKS5 endpoint. Test TCP CONNECT and UDP applications
-separately. This branch's GitHub probe already validates DNS, NTP, and STUN
-sequentially through one UDP ASSOCIATE, but that GitHub result does not prove
-the binary has run on the OpenWrt device.
+Use a SOCKS5-capable client on the same router, or use an SSH local
+port-forward from a second trusted computer. Do not expose the no-auth listener
+on a LAN/WAN interface just to make it reachable from another device.
+
+Test TCP CONNECT and UDP applications separately. The GitHub probe validates
+DNS, NTP, and STUN sequentially through one UDP ASSOCIATE, but that does not
+prove the binary has run on the OpenWrt device.
 
 Record:
 
-- Device model, \`uname -m\`, APK architecture, and OpenWrt release.
+- Device model, \`uname -m\`, APK architecture if present, and OpenWrt release.
 - Whether the binary starts and completes QUIC authentication.
 - Whether TCP CONNECT works.
-- DNS response status, NTP synchronization response, and STUN Binding Success.
+- DNS response status, NTP response, and STUN Binding Success.
 - Memory use and whether the process remains stable for at least 10 minutes.
 
-Do not expose the no-auth SOCKS5 listener to another network. Do not integrate
-this prototype into Passwall until the real-device test is complete.
+Do not integrate this prototype into Passwall until the real-device test is
+complete.
 
 ## Current limitations
 

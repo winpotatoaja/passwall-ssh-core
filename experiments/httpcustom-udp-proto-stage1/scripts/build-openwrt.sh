@@ -3,10 +3,12 @@ set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 PROJECT_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
-OUTPUT_DIR="\${1:-$PROJECT_DIR/dist/openwrt}"
+OUTPUT_DIR="$1"
+if [ -z "$OUTPUT_DIR" ]; then
+  OUTPUT_DIR="$PROJECT_DIR/dist/openwrt"
+fi
 
 mkdir -p "$OUTPUT_DIR/openwrt-x86_64" "$OUTPUT_DIR/openwrt-mt7621"
-
 cd "$PROJECT_DIR"
 
 printf '%s\n' "Building OpenWrt x86_64 (linux/amd64, static Go binary)..."
@@ -23,13 +25,13 @@ cp "$PROJECT_DIR/OPENWRT-TEST.md" "$OUTPUT_DIR/README-OPENWRT-TEST.md"
 
 (
   cd "$OUTPUT_DIR"
-  sha256sum \
-    openwrt-x86_64/udpc-socks5 \
-    openwrt-mt7621/udpc-socks5 > SHA256SUMS
   tar -czf udpc-socks5-openwrt-x86_64.tar.gz \
     -C openwrt-x86_64 udpc-socks5
   tar -czf udpc-socks5-openwrt-mt7621-mipsel.tar.gz \
     -C openwrt-mt7621 udpc-socks5
+  sha256sum \
+    udpc-socks5-openwrt-x86_64.tar.gz \
+    udpc-socks5-openwrt-mt7621-mipsel.tar.gz > SHA256SUMS
 )
 
 printf '%s\n' "Build outputs:"

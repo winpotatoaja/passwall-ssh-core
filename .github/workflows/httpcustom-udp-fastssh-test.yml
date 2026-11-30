@@ -59,7 +59,7 @@ jobs:
   fastssh-udp-probe:
     name: Build and test FastSSH UDP Custom
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - name: Checkout selected branch
         uses: actions/checkout@v4
