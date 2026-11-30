@@ -98,7 +98,7 @@ func TestBuildDNSQueryWithOptionsTXTAndEDNS(t *testing.T) {
 	if got := binary.BigEndian.Uint16(packet[10:12]); got != 1 {
 		t.Fatalf("additional record count=%d, want 1", got)
 	}
-	qnameLen := 1 + 1 + len("google") + 1 + len("com") + 1
+	qnameLen := 1 + len("google") + 1 + len("com") + 1
 	qtypeOffset := 12 + qnameLen
 	if got := binary.BigEndian.Uint16(packet[qtypeOffset:qtypeOffset+2]); got != 16 {
 		t.Fatalf("QTYPE=%d, want TXT (16)", got)
