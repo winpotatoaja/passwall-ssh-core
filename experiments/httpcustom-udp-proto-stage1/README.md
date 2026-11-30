@@ -41,7 +41,7 @@ UDP ASSOCIATE uses the UDP association already opened by the client. Live local 
 
 The SOCKS5 server offers the no-authentication method. The standalone command binds to loopback by default. Do not expose it on a LAN or public interface without adding a trusted access-control boundary.
 
-Live TCP CONNECT and UDP ASSOCIATE checks passed in Actions run #49. The TCP check returned HTTP/1.1 200 OK from example.com:80. The UDP test relayed a DNS query and an NTP request sequentially through one local SOCKS5 UDP association. DNS returned 61 bytes from 1.1.1.1:53 (RCODE 0). NTP returned 48 bytes from 162.159.200.123:123 (stratum 3).
+Live TCP CONNECT and UDP ASSOCIATE checks passed in Actions run #50. The TCP check returned HTTP/1.1 200 OK from example.com:80. The UDP test relayed a DNS query and an NTP request sequentially through one local SOCKS5 UDP association. DNS returned 61 bytes from 1.1.1.1:53 (RCODE 0). NTP returned 48 bytes from 162.159.200.123:123 (stratum 3).
 
 ## Native protocol notes
 
