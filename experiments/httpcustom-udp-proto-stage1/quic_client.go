@@ -107,7 +107,7 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
 		DisablePathManager:   true,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("QUIC handshake: %w", err)
+		return nil, fmt.Errorf("QUIC handshake: %w (UDP packet stats: %s)", err, packetConn.Stats())
 	}
 	keepQUIC := false
 	defer func() {
@@ -118,7 +118,7 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
 
 	control, err := qconn.OpenStreamSync(dialCtx)
 	if err != nil {
-		return nil, fmt.Errorf("open control stream: %w", err)
+		return nil, fmt.Errorf("open control stream: %w (UDP packet stats: %s)", err, packetConn.Stats())
 	}
 	if err := control.SetDeadline(time.Now().Add(handshakeTimeout)); err != nil {
 		return nil, fmt.Errorf("set control-stream deadline: %w", err)
@@ -133,12 +133,12 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
 		return nil, fmt.Errorf("encode ClientHello: %w", err)
 	}
 	if err := writeAll(control, hello); err != nil {
-		return nil, fmt.Errorf("write ClientHello: %w", err)
+		return nil, fmt.Errorf("write ClientHello: %w (UDP packet stats: %s)", err, packetConn.Stats())
 	}
 
 	serverHello, err := ReadServerHello(control)
 	if err != nil {
-		return nil, fmt.Errorf("read ServerHello: %w", err)
+		return nil, fmt.Errorf("read ServerHello: %w (ClientHello bytes=%d; UDP packet stats: %s)", err, len(hello), packetConn.Stats())
 	}
 	if !serverHello.Accepted {
 		keepQUIC = true
@@ -277,8 +277,7 @@ func (c *Client) SendUDP(address string, payload []byte) error {
 }
 
 // ReceiveUDP returns the next UDP datagram for this association. Fragmented
-// datagrams are rejected for now; native-compatible fragment reassembly is a
-// separate follow-up and is not silently misrepresented as implemented.
+// datagrams are rejected for now; reassembly is not implemented yet.
 func (c *Client) ReceiveUDP(ctx context.Context) (UDPDatagram, error) {
 	var zero UDPDatagram
 	if c == nil || c.quicConn == nil {
