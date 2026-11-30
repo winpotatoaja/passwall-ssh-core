@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -62,6 +63,33 @@ func run() error {
 
 	fmt.Println("PASS: QUIC handshake, account authentication, and UDP association")
 	fmt.Printf("UDP SessionID: %d\n", client.SessionID())
+
+	// This is a diagnostic payload destination only. It is not an HTTP Custom
+	// profile DNS setting; override it when the test environment blocks public DNS.
+	target := strings.TrimSpace(os.Getenv("HC_UDP_PROBE_TARGET"))
+	if target == "" {
+		target = "1.1.1.1:53"
+	}
+	queryID, query, err := makeDNSProbeQuery("example.com")
+	if err != nil {
+		return fmt.Errorf("build diagnostic DNS query: %w", err)
+	}
+	fmt.Printf("Sending UDP DATAGRAM round-trip probe to %s (DNS example.com)...\n", target)
+	if err := client.SendUDP(target, query); err != nil {
+		return fmt.Errorf("send UDP DATAGRAM probe: %w", err)
+	}
+	receiveCtx, receiveCancel := context.WithTimeout(ctx, 8*time.Second)
+	defer receiveCancel()
+	response, err := client.ReceiveUDP(receiveCtx)
+	if err != nil {
+		return fmt.Errorf("receive UDP DATAGRAM probe response from %s: %w", target, err)
+	}
+	rcode, err := validateDNSResponse(response.Data, queryID)
+	if err != nil {
+		return fmt.Errorf("validate UDP DATAGRAM DNS response: %w", err)
+	}
+	fmt.Printf("PASS: UDP DATAGRAM round-trip; reply_from=%s bytes=%d dns_rcode=%d\n",
+		net.JoinHostPort(response.Host, strconv.Itoa(int(response.Port))), len(response.Data), rcode)
 	return nil
 }
 
