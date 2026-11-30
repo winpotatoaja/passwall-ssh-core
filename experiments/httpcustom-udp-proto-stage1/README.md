@@ -25,7 +25,10 @@ The FastSSH probe has passed these distinct checks against the configured endpoi
 | [#28](https://github.com/winpotatoaja/passwall-ssh-core/actions/runs/46437351371) | Small DNS UDP DATAGRAM round-trip: 61-byte DNS response, RCODE 0 |
 | [#34](https://github.com/winpotatoaja/passwall-ssh-core/actions/runs/46441242973) | Fragmented DNS request sent as two QUIC DATAGRAM frames; server returned a valid DNS response |
 | [#38](https://github.com/winpotatoaja/passwall-ssh-core/actions/runs/46443136439) | 1,187-byte DNS TXT answer returned in two datagram frames and reassembled by the client |
-| [#41](https://github.com/winpotatoaja/passwall-ssh-core/actions/runs/46444348280) | Authentication, UDP payload tests, reassembly, and sequential UDP port hopping passed together |\n| [#47](https://github.com/winpotatoaja/passwall-ssh-core/actions/runs/46456925850) | SOCKS5 CONNECT to example.com:80 returned HTTP 200; one HTTPS GET delivered exactly 10,485,760 bytes in 1.749 s (5.72 MiB/s) |
+| [#41](https://github.com/winpotatoaja/passwall-ssh-core/actions/runs/46444348280) | Authentication, UDP payload tests, reassembly, and sequential UDP port hopping passed together |
+| [#47](https://github.com/winpotatoaja/passwall-ssh-core/actions/runs/46456925850) | SOCKS5 CONNECT returned HTTP 200; one HTTPS GET delivered exactly 10,485,760 bytes in 1.749 s (5.72 MiB/s) |
+| [#48](https://github.com/winpotatoaja/passwall-ssh-core/actions/runs/46457231748) | Repeat 10 MiB HTTPS GET via SOCKS5: 1.670 s (5.99 MiB/s) |
+| [#49](https://github.com/winpotatoaja/passwall-ssh-core/actions/runs/46466026195) | SOCKS5 UDP ASSOCIATE relayed a DNS query and returned a valid 61-byte answer; same run completed a 10 MiB HTTPS GET in 1.969 s (5.08 MiB/s) |
 
 These runs validate the tested endpoint and packet sizes. They do not prove all-network parity, arbitrary packet-loss recovery, heavy concurrency, IPv6 operation, or long-duration stability.
 
@@ -33,11 +36,11 @@ These runs validate the tested endpoint and packet sizes. They do not prove all-
 
 TCP CONNECT opens one native Hysteria v1 QUIC stream per destination. The local SOCKS5 handler relays both directions and preserves TCP half-close behavior. Multiple TCP CONNECT sessions can use separate streams on the same authenticated QUIC connection.
 
-UDP ASSOCIATE uses the UDP association already opened by the client. This initial implementation permits only one active local UDP ASSOCIATE at a time, because the current receive loop is bound to one upstream SessionID. SOCKS5 UDP fragmentation (the FRAG field) is rejected. It does not mix multiple local UDP clients into the same upstream association.
+UDP ASSOCIATE uses the UDP association already opened by the client. Live local SOCKS5-to-upstream-to-SOCKS5 DNS relay passed in Actions run #49. This initial implementation permits only one active local UDP ASSOCIATE at a time, because the current receive loop is bound to one upstream SessionID. SOCKS5 UDP fragmentation (the FRAG field) is rejected. It does not mix multiple local UDP clients into the same upstream association. The live test covers one IPv4 loopback client and one small DNS request/response; concurrent clients, arbitrary UDP applications, and sustained UDP load are not yet validated.
 
 The SOCKS5 server offers the no-authentication method. The standalone command binds to loopback by default. Do not expose it on a LAN or public interface without adding a trusted access-control boundary.
 
-The 10 MB download test has not been run yet. It must be a separate test after the SOCKS5 TCP CONNECT smoke test passes against the live endpoint. The smoke test above is only a small HTTP HEAD request.
+Live TCP CONNECT and UDP ASSOCIATE checks passed in Actions run #49. The TCP check returned HTTP/1.1 200 OK from example.com:80. The UDP test sent one DNS query through the local SOCKS5 relay and received a valid 61-byte response from 1.1.1.1:53 (RCODE 0).
 
 ## Native protocol notes
 
@@ -81,7 +84,7 @@ go run ./cmd/udpc-probe
 unset HC_UDP_PASSWORD
 ```
 
-The probe performs QUIC authentication, UDP association creation, small DNS round-trip, large DNS response reassembly, UDP hop-order verification, SOCKS5 greeting + TCP CONNECT + HTTP HEAD, and one HTTPS GET of exactly 10 MiB through SOCKS5. The download has a 50-second timeout and is not retried.
+The probe performs QUIC authentication, direct UDP DNS round-trip, large DNS response reassembly, UDP hop-order verification, SOCKS5 TCP CONNECT + HTTP HEAD, one HTTPS GET of exactly 10 MiB through SOCKS5, and a separate local SOCKS5 UDP ASSOCIATE DNS request/response. The download has a 50-second timeout and is not retried.
 
 ## Run the local SOCKS5 service
 
