@@ -133,6 +133,30 @@ func run() error {
 	return nil
 }
 
+func verifyHopSequence(observed, configured []int) error {
+	if len(configured) == 0 {
+		return fmt.Errorf("configured UDP port list is empty")
+	}
+	if len(observed) < 2 {
+		return fmt.Errorf("only %d outbound port samples are available", len(observed))
+	}
+	indexByPort := make(map[int]int, len(configured))
+	for i, port := range configured {
+		indexByPort[port] = i
+	}
+	for i := 1; i < len(observed); i++ {
+		index, ok := indexByPort[observed[i-1]]
+		if !ok {
+			return fmt.Errorf("observed port %d is outside configured list", observed[i-1])
+		}
+		expected := configured[(index+1)%len(configured)]
+		if observed[i] != expected {
+			return fmt.Errorf("hop %d -> %d is not sequential; expected %d", observed[i-1], observed[i], expected)
+		}
+	}
+	return nil
+}
+
 func uintEnv(name string, fallback uint64) (uint64, error) {
 	value := strings.TrimSpace(os.Getenv(name))
 	if value == "" {
