@@ -141,6 +141,7 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
 		return nil, fmt.Errorf("read ServerHello: %w", err)
 	}
 	if !serverHello.Accepted {
+		keepQUIC = true
 		_ = qconn.CloseWithError(quic.ApplicationErrorCode(2), "auth error")
 		return nil, fmt.Errorf("server rejected authentication: %s", serverHello.Message)
 	}
@@ -161,6 +162,7 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
 		return nil, fmt.Errorf("read UDP association response: %w", err)
 	}
 	if !association.Accepted {
+		keepQUIC = true
 		_ = qconn.CloseWithError(quic.ApplicationErrorCode(1), "UDP association rejected")
 		return nil, fmt.Errorf("server rejected UDP association: %s", association.Message)
 	}
