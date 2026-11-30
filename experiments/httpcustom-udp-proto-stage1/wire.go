@@ -3,7 +3,7 @@
 //
 // The codecs below are intentionally limited to structures confirmed during
 // native-binary analysis. QUIC dialing, TLS setup, reconnect logic, and the
-// receive-side hop-address mapping are not implemented in this stage.
+// end-to-end UDP receive loop are not implemented in this stage.
 package udpcustom
 
 import (
@@ -271,7 +271,7 @@ func NewPortHopperAt(addrs []net.UDPAddr, start int) (*PortHopper, error) {
 	}
 	copyAddrs := make([]net.UDPAddr, len(addrs))
 	for i := range addrs {
-		copyAddrs[i] = addrs[i]
+		copyAddrs[i] = cloneUDPAddr(addrs[i])
 		if addrs[i].Port < 1 || addrs[i].Port > 65535 {
 			return nil, fmt.Errorf("invalid UDP port at index %d: %d", i, addrs[i].Port)
 		}
@@ -282,7 +282,7 @@ func NewPortHopperAt(addrs []net.UDPAddr, start int) (*PortHopper, error) {
 func (h *PortHopper) Next() net.UDPAddr {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	addr := h.addrs[h.index]
+	addr := cloneUDPAddr(h.addrs[h.index])
 	h.index++
 	if h.index == len(h.addrs) {
 		h.index = 0
