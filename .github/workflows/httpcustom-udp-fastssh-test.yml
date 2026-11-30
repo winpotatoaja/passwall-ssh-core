@@ -5,6 +5,10 @@ on:
   push:
     branches:
       - analysis/httpcustom-udp-prototype-stage1
+    paths:
+      - 'experiments/httpcustom-udp-proto-stage1/**/*.go'
+      - 'experiments/httpcustom-udp-proto-stage1/go.mod'
+      - 'experiments/httpcustom-udp-proto-stage1/go.sum'
   workflow_dispatch:
     inputs:
       server:

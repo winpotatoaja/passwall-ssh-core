@@ -65,7 +65,7 @@ HC_UDP_SERVER must be supplied. The default port list is 1-65535. Leave SNI empt
 
 Example:
 
-\`\`\`sh
+```sh
 cd experiments/httpcustom-udp-proto-stage1
 export HC_UDP_SERVER=23.158.72.132
 export HC_UDP_PORTS=1-65535
@@ -74,18 +74,18 @@ printf 'FastSSH password: '
 stty -echo
 read -r HC_UDP_PASSWORD
 stty echo
-printf '\\n'
+printf '\n'
 export HC_UDP_PASSWORD
 export HC_UDP_ALLOW_INSECURE=true
 go run ./cmd/udpc-probe
 unset HC_UDP_PASSWORD
-\`\`\`
+```
 
 The probe performs QUIC authentication, UDP association creation, small DNS round-trip, large DNS response reassembly, UDP hop-order verification, SOCKS5 greeting + TCP CONNECT + HTTP HEAD, and one HTTPS GET of exactly 10 MiB through SOCKS5. The download has a 50-second timeout and is not retried.
 
 ## Run the local SOCKS5 service
 
-\`\`\`sh
+```sh
 cd experiments/httpcustom-udp-proto-stage1
 export HC_UDP_SERVER=23.158.72.132
 export HC_UDP_PORTS=1-65535
@@ -93,7 +93,7 @@ export HC_UDP_USERNAME='YOUR_FASTSSH_USERNAME'
 export HC_UDP_PASSWORD='YOUR_FASTSSH_PASSWORD'
 export HC_UDP_ALLOW_INSECURE=true
 go run ./cmd/udpc-socks5
-\`\`\`
+```
 
 Default listener: 127.0.0.1:1080. Optional HC_UDP_SOCKS5_LISTEN changes the bind address; the server has no local authentication, so keep it on loopback unless protected externally.
 
@@ -105,8 +105,8 @@ The workflow .github/workflows/httpcustom-udp-fastssh-test.yml runs on pushes to
 
 ## Build and unit tests
 
-\`\`\`sh
+```sh
 go test -race ./...
 go vet ./...
 go build ./...
-\`\`\`
+```
