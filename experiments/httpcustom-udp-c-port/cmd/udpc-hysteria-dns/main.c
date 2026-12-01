@@ -1,0 +1,107 @@
+#define _POSIX_C_SOURCE 200809L
+#include "udpc_quic_transport.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const char *env_or_default(const char *name, const char *fallback)
+{
+    const char *value = getenv(name);
+    return (value != NULL && value[0] != '\0') ? value : fallback;
+}
+
+static int read_u64_env(const char *name, uint64_t fallback, uint64_t *out)
+{
+    const char *value = getenv(name);
+    char *end = NULL;
+    unsigned long long parsed;
+    if (out == NULL) return -1;
+    if (value == NULL || value[0] == '\0') {
+        *out = fallback;
+        return 0;
+    }
+    errno = 0;
+    parsed = strtoull(value, &end, 10);
+    if (errno != 0 || end == value || *end != '\0') return -1;
+    *out = (uint64_t)parsed;
+    return 0;
+}
+
+static void write_dns_query(uint8_t query[29])
+{
+    static const uint8_t packet[29] = {
+        0x6c, 0x21, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x07, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
+        0x03, 'c', 'o', 'm', 0x00, 0x00, 0x01, 0x00, 0x01
+    };
+    memcpy(query, packet, sizeof(packet));
+}
+
+int main(void)
+{
+    struct udpc_hysteria_config config;
+    struct udpc_hysteria_client *client = NULL;
+    struct udpc_hysteria_result connect_result;
+    struct udpc_udp_datagram response;
+    uint8_t query[29];
+    size_t frames_queued = 0;
+    char error[512];
+    int success = 0;
+
+    memset(&config, 0, sizeof(config));
+    memset(&response, 0, sizeof(response));
+    config.transport.server_host = env_or_default("HC_UDP_SERVER", "");
+    config.transport.port_spec = env_or_default("HC_UDP_PORTS", "1-65535");
+    config.transport.server_name = env_or_default("HC_UDP_SNI", "");
+    config.transport.allow_insecure =
+        strcmp(env_or_default("HC_UDP_ALLOW_INSECURE", "false"), "true") == 0;
+    config.transport.timeout_ms = 10000;
+    config.username = env_or_default("HC_UDP_USERNAME", "");
+    config.password = env_or_default("HC_UDP_PASSWORD", "");
+
+    if (read_u64_env("HC_UDP_SEND_BPS", 10000000u, &config.send_bps) != 0 ||
+        read_u64_env("HC_UDP_RECV_BPS", 10000000u, &config.recv_bps) != 0) {
+        fprintf(stderr, "FAIL: HC_UDP_SEND_BPS and HC_UDP_RECV_BPS must be unsigned integers\n");
+        return 2;
+    }
+    if (udpc_hysteria_connect(&config, &client, &connect_result,
+                              error, sizeof(error)) != 0) {
+        fprintf(stderr, "FAIL: %s\n", error);
+        return 1;
+    }
+
+    write_dns_query(query);
+    if (udpc_hysteria_send_udp(client, "1.1.1.1", 53, query, sizeof(query),
+                               &frames_queued, error, sizeof(error)) != 0) {
+        fprintf(stderr, "FAIL: Hysteria UDP send: %s\n", error);
+        goto done;
+    }
+    if (udpc_hysteria_receive_udp(client, 8000, &response,
+                                  error, sizeof(error)) != 0) {
+        fprintf(stderr, "FAIL: Hysteria UDP receive: %s\n", error);
+        goto done;
+    }
+
+    if (response.host_len != sizeof("1.1.1.1") - 1u ||
+        memcmp(response.host, "1.1.1.1", response.host_len) != 0 ||
+        response.port != 53 || response.data_len < 12 ||
+        response.data[0] != query[0] || response.data[1] != query[1] ||
+        (response.data[2] & 0x80u) == 0 || (response.data[3] & 0x0fu) != 0) {
+        fprintf(stderr, "FAIL: DNS response did not match query ID/target/QR/RCODE checks\n");
+        goto done;
+    }
+
+    printf("PASS: Hysteria UDP DATAGRAM DNS round-trip; session_id=%u "
+           "target=1.1.1.1:53 frames=%zu response_bytes=%zu rcode=0 "
+           "connect_ms=%u\n",
+           connect_result.session_id, frames_queued, response.data_len,
+           connect_result.elapsed_ms);
+    success = 1;
+
+done:
+    udpc_udp_datagram_free(&response);
+    udpc_hysteria_close(client);
+    return success ? 0 : 1;
+}

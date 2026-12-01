@@ -46,6 +46,18 @@ int udpc_hysteria_connect(const struct udpc_hysteria_config *config,
                           char *error, size_t error_cap);
 void udpc_hysteria_close(struct udpc_hysteria_client *client);
 uint32_t udpc_hysteria_session_id(const struct udpc_hysteria_client *client);
+
+/* Send a UDP payload through the authenticated association. */
+int udpc_hysteria_send_udp(struct udpc_hysteria_client *client,
+                           const char *host, uint16_t port,
+                           const uint8_t *payload, size_t payload_len,
+                           size_t *frames_queued,
+                           char *error, size_t error_cap);
+/* Caller owns returned host/data and releases them with udpc_udp_datagram_free. */
+int udpc_hysteria_receive_udp(struct udpc_hysteria_client *client,
+                              unsigned int timeout_ms,
+                              struct udpc_udp_datagram *result,
+                              char *error, size_t error_cap);
 #ifdef __cplusplus
 }
 #endif
