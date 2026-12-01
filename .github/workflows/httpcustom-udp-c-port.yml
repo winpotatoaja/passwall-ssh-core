@@ -1,0 +1,27 @@
+name: HTTP Custom UDP — C port tests
+
+on:
+  push:
+    branches:
+      - experiment/httpcustom-udp-c-port
+    paths:
+      - '.github/workflows/httpcustom-udp-c-port.yml'
+      - 'experiments/httpcustom-udp-c-port/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  c-protocol-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install C development dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential libssl-dev
+      - name: Build and run C tests
+        working-directory: experiments/httpcustom-udp-c-port
+        run: make clean test
+      - name: Run address and undefined-behavior sanitizers
+        working-directory: experiments/httpcustom-udp-c-port
+        run: make clean test CFLAGS='-O1 -g -std=c11 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined' LDLIBS='-lcrypto -fsanitize=address,undefined'
