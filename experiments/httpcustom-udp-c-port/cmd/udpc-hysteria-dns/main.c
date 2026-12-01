@@ -30,6 +30,50 @@ static int read_u64_env(const char *name, uint64_t fallback, uint64_t *out)
     return 0;
 }
 
+#define DNS_MEDIUM_QUERY_SIZE 512u
+
+static void write_be16(uint8_t *out, uint16_t value)
+{
+    out[0] = (uint8_t)(value >> 8);
+    out[1] = (uint8_t)value;
+}
+
+static int random_dns_id(uint16_t *id)
+{
+    uint8_t bytes[2];
+    if (id == NULL || RAND_bytes(bytes, sizeof(bytes)) != 1)
+        return -1;
+    *id = (uint16_t)(((uint16_t)bytes[0] << 8) | bytes[1]);
+    return 0;
+}
+
+/* Build a 512-byte EDNS-padded A query for the single-frame transport test. */
+static int write_dns_query(uint8_t *query, size_t query_size)
+{
+    static const uint8_t base_query[29] = {
+        0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+        0x07, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
+        0x03, 'c', 'o', 'm', 0x00, 0x00, 0x01, 0x00, 0x01
+    };
+    size_t padding_len;
+    uint16_t id;
+    if (query == NULL || query_size < 44u || query_size > UINT16_MAX ||
+        random_dns_id(&id) != 0)
+        return -1;
+
+    padding_len = query_size - 44u;
+    memset(query, 0, query_size);
+    memcpy(query, base_query, sizeof(base_query));
+    write_be16(query, id);
+    query[29] = 0;
+    write_be16(query + 30, 41);                  /* OPT */
+    write_be16(query + 32, 4096);                /* EDNS UDP size */
+    write_be16(query + 38, (uint16_t)(4u + padding_len));
+    write_be16(query + 40, 12);                  /* EDNS Padding */
+    write_be16(query + 42, (uint16_t)padding_len);
+    return 0;
+}
+
 static int build_dns_txt_query(uint8_t *query, size_t capacity,
                               size_t *query_len, uint16_t *query_id)
 {
