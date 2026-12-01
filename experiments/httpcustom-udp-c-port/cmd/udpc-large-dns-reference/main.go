@@ -187,8 +187,8 @@ func main() {
         fmt.Fprintln(os.Stderr, "FAIL: Go padded outbound DNS send:", err)
         os.Exit(1)
     }
-    fmt.Printf("INFO: padded DNS query id=0x%04x bytes=%d fragments=%d "
-        + "reported_limit=%d sha256=%s\n",
+    fmt.Printf("INFO: padded DNS query id=0x%04x bytes=%d fragments=%d " +
+        "reported_limit=%d sha256=%s\n",
         paddedID, len(paddedQuery), frames, reportedLimit, hex.EncodeToString(paddedHash[:]))
     if len(paddedQuery) <= 1200 || frames < 2 {
         fmt.Fprintf(os.Stderr, "FAIL: padded DNS query did not force outbound fragmentation: bytes=%d fragments=%d\n",
@@ -204,8 +204,8 @@ func main() {
         fmt.Fprintln(os.Stderr, "FAIL: Go padded DNS response validation:", err)
         os.Exit(1)
     }
-    fmt.Printf("PASS: Go outbound fragmented UDP request; target=%s query_bytes=%d "
-        + "fragments=%d response_bytes=%d\n",
+    fmt.Printf("PASS: Go outbound fragmented UDP request; target=%s query_bytes=%d " +
+        "fragments=%d response_bytes=%d\n",
         net.JoinHostPort(paddedResponse.Host, strconv.Itoa(int(paddedResponse.Port))),
         len(paddedQuery), frames, len(paddedResponse.Data))
 }
