@@ -32,7 +32,9 @@ struct udpc_pending_datagram {
 
 #define UDPC_MAX_QUEUED_DATAGRAMS 128u
 #define UDPC_MAX_QUEUED_DATAGRAM_BYTES (512u * 1024u)
-#define UDPC_DATAGRAM_FRAME_OVERHEAD 32u
+/* Match the Go client: QUIC packet overhead reserve plus DATAGRAM type/length. */
+#define UDPC_QUIC_DATAGRAM_FRAME_HEADER 3u
+#define UDPC_DATAGRAM_FRAME_OVERHEAD 64u
 #define UDPC_DATAGRAM_OPERATION_TIMEOUT_MS 8000u
 
 struct quic_runtime {
@@ -1021,6 +1023,12 @@ static int send_one_quic_datagram(struct quic_runtime *rt,
             ngtcp2_conn_update_pkt_tx_time(rt->conn, now);
         }
         if (accepted != 0) {
+            /*
+             * The DATAGRAM may have been accepted into ngtcp2's queue while
+             * producing no packet yet. Flush queued output before returning.
+             */
+            if (flush_quic_packets(rt, error, error_cap) != 0)
+                break;
             rv = 0;
             break;
         }
@@ -1072,11 +1080,18 @@ int udpc_hysteria_send_udp(struct udpc_hysteria_client *client,
     }
     max_wire_size = (size_t)(remote_params->max_datagram_frame_size > UDPC_QUIC_DATAGRAM_LIMIT
         ? UDPC_QUIC_DATAGRAM_LIMIT : remote_params->max_datagram_frame_size);
-    if (max_wire_size <= UDPC_DATAGRAM_FRAME_OVERHEAD + 14u + host_len) {
+    /*
+     * RFC 9221 max_datagram_frame_size includes the DATAGRAM type and length.
+     * The Go reference reports payload=1197 for a 1200-byte frame limit, then
+     * reserves another 64 bytes for the enclosing QUIC packet overhead.
+     */
+    if (max_wire_size <= UDPC_QUIC_DATAGRAM_FRAME_HEADER +
+                         UDPC_DATAGRAM_FRAME_OVERHEAD + 14u + host_len) {
         set_error(error, error_cap, "negotiated QUIC DATAGRAM size is too small");
         return -1;
     }
-    max_wire_size -= UDPC_DATAGRAM_FRAME_OVERHEAD;
+    max_wire_size -= UDPC_QUIC_DATAGRAM_FRAME_HEADER +
+                     UDPC_DATAGRAM_FRAME_OVERHEAD;
 
     memset(&input, 0, sizeof(input));
     input.session_id = client->session_id;

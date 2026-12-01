@@ -29,7 +29,7 @@ static int read_u64_env(const char *name, uint64_t fallback, uint64_t *out)
     return 0;
 }
 
-#define DNS_QUERY_SIZE 1400u
+#define DNS_QUERY_SIZE 1177u
 
 static void write_be16(uint8_t *out, uint16_t value)
 {
@@ -44,7 +44,7 @@ static void write_dns_query(uint8_t query[DNS_QUERY_SIZE])
         0x07, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
         0x03, 'c', 'o', 'm', 0x00, 0x00, 0x01, 0x00, 0x01
     };
-    const size_t padding_len = DNS_QUERY_SIZE - 44u;
+    const size_t padding_len = DNS_QUERY_SIZE - 44u; /* 1,133 bytes */
 
     memset(query, 0, DNS_QUERY_SIZE);
     memcpy(query, base_query, sizeof(base_query));
@@ -98,7 +98,7 @@ int main(void)
         goto done;
     }
     if (frames_queued < 2u) {
-        fprintf(stderr, "FAIL: 1400-byte DNS query did not fragment (frames=%zu)\n", frames_queued);
+        fprintf(stderr, "FAIL: 1177-byte DNS query did not fragment (frames=%zu)\n", frames_queued);
         goto done;
     }
     if (udpc_hysteria_receive_udp(client, 8000, &response,
@@ -116,7 +116,7 @@ int main(void)
         goto done;
     }
 
-    printf("PASS: Hysteria UDP DATAGRAM DNS round-trip; session_id=%u "
+    printf("PASS: Hysteria fragmented UDP DATAGRAM DNS round-trip; session_id=%u "
            "target=1.1.1.1:53 query_bytes=%zu frames=%zu response_bytes=%zu rcode=0 "
            "connect_ms=%u\n",
            connect_result.session_id, sizeof(query), frames_queued, response.data_len,
