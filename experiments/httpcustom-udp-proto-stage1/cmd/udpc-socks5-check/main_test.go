@@ -182,3 +182,35 @@ func TestDiscoverSystemDNSResolversRejectsOnlyLoopback(t *testing.T) {
 		t.Fatal("expected an error when only local loopback DNS is configured")
 	}
 }
+
+
+func TestParseDNSCheckTargetOverride(t *testing.T) {
+	got, err := parseDNSCheckTargetOverride("1.1.1.1:53")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "1.1.1.1:53" {
+		t.Fatalf("target = %q, want 1.1.1.1:53", got)
+	}
+
+	got, err = parseDNSCheckTargetOverride("[2606:4700:4700::1111]:53")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "[2606:4700:4700::1111]:53" {
+		t.Fatalf("IPv6 target = %q", got)
+	}
+}
+
+func TestParseDNSCheckTargetOverrideRejectsUnsafeTargets(t *testing.T) {
+	for _, value := range []string{
+		"dns.google:53",
+		"1.1.1.1:5353",
+		"0.0.0.0:53",
+		"224.0.0.1:53",
+	} {
+		if _, err := parseDNSCheckTargetOverride(value); err == nil {
+			t.Errorf("parseDNSCheckTargetOverride(%q) unexpectedly succeeded", value)
+		}
+	}
+}
