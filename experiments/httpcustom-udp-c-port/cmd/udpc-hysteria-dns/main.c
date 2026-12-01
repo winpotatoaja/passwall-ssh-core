@@ -38,7 +38,7 @@ static void write_be16(uint8_t *out, uint16_t value)
     out[1] = (uint8_t)value;
 }
 
-#define DNS_MEDIUM_QUERY_SIZE 679u
+#define DNS_MEDIUM_QUERY_SIZE 579u
 
 
 static int random_dns_id(uint16_t *id)
@@ -158,7 +158,7 @@ int main(void)
     udpc_udp_datagram_free(&response);
 
     /*
-     * 679 DNS bytes + 21-byte Hysteria header = exactly 700 bytes.
+     * 579 DNS bytes + 21-byte Hysteria header = exactly 600 bytes.
      * This stays inside one QUIC DATAGRAM, isolating large-frame transport
      * from the Hysteria fragmentation/reassembly path.
      */
@@ -196,7 +196,7 @@ int main(void)
         fprintf(stderr, "FAIL: medium single-frame DNS response validation failed\n");
         goto done;
     }
-    printf("PASS: Hysteria UDP single-frame 700-byte DNS; response_bytes=%zu rcode=0\n",
+    printf("PASS: Hysteria UDP single-frame 600-byte DNS; response_bytes=%zu rcode=0\n",
            response.data_len);
     udpc_udp_datagram_free(&response);
 

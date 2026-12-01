@@ -26,7 +26,7 @@ API expected by ngtcp2's OpenSSL backend.
   max_datagram_frame_size; large payloads are fragmented before QUIC send.
 - Inbound QUIC DATAGRAM callback with a bounded queue, SessionID filtering,
   and Hysteria fragment reassembly.
-- Live DNS probes through the UDP association to 8.8.8.8:53, including a 700-byte single-frame diagnostic and a 1,177-byte fragmented request.
+- Live DNS probes through the UDP association to 8.8.8.8:53, including a 600-byte single-frame diagnostic and a 1,177-byte fragmented request.
 
 ## Build and test
 
