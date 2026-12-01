@@ -38,7 +38,7 @@ static void write_be16(uint8_t *out, uint16_t value)
     out[1] = (uint8_t)value;
 }
 
-#define DNS_MEDIUM_QUERY_SIZE 979u
+#define DNS_MEDIUM_QUERY_SIZE 491u
 
 
 static int random_dns_id(uint16_t *id)

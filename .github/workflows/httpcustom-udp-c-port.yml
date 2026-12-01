@@ -106,7 +106,7 @@ jobs:
           HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
         run: |
           timeout 20s .build/udpc-hysteria-connect
-      - name: Verify large padded UDP request with Go reference client
+      - name: Verify 512-byte padded UDP request with Go reference client
         working-directory: experiments/httpcustom-udp-proto-stage1
         timeout-minutes: 1
         env:
