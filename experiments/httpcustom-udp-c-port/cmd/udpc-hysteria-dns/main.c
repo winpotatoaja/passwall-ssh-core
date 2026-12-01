@@ -40,7 +40,7 @@ static void write_be16(uint8_t *out, uint16_t value)
 static void write_dns_query(uint8_t query[DNS_QUERY_SIZE])
 {
     static const uint8_t base_query[29] = {
-        0x6c, 0x21, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+        0x6c, 0x22, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
         0x07, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
         0x03, 'c', 'o', 'm', 0x00, 0x00, 0x01, 0x00, 0x01
     };
@@ -58,6 +58,16 @@ static void write_dns_query(uint8_t query[DNS_QUERY_SIZE])
     query[40] = 0x00; query[41] = 0x0c;
     write_be16(query + 42, (uint16_t)padding_len);
 }
+static void write_small_dns_query(uint8_t query[29])
+{
+    static const uint8_t packet[29] = {
+        0x6c, 0x21, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x07, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
+        0x03, 'c', 'o', 'm', 0x00, 0x00, 0x01, 0x00, 0x01
+    };
+    memcpy(query, packet, sizeof(packet));
+}
+
 int main(void)
 {
     struct udpc_hysteria_config config;
@@ -65,6 +75,7 @@ int main(void)
     struct udpc_hysteria_result connect_result;
     struct udpc_udp_datagram response;
     uint8_t query[DNS_QUERY_SIZE];
+    uint8_t small_query[29];
     size_t frames_queued = 0;
     char error[512];
     int success = 0;
@@ -91,12 +102,39 @@ int main(void)
         return 1;
     }
 
+    /* Establish a regular DNS flow first, as the proven Go probe does. */
+    write_small_dns_query(small_query);
+    if (udpc_hysteria_send_udp(client, "1.1.1.1", 53, small_query, sizeof(small_query),
+                               &frames_queued, error, sizeof(error)) != 0) {
+        fprintf(stderr, "FAIL: small DNS warm-up send: %s\n", error);
+        goto done;
+    }
+    if (udpc_hysteria_receive_udp(client, 8000, &response,
+                                  error, sizeof(error)) != 0) {
+        fprintf(stderr, "FAIL: small DNS warm-up receive: %s\n", error);
+        goto done;
+    }
+    if (response.host_len != sizeof("1.1.1.1") - 1u ||
+        memcmp(response.host, "1.1.1.1", response.host_len) != 0 ||
+        response.port != 53 || response.data_len < 12 ||
+        response.data[0] != small_query[0] || response.data[1] != small_query[1] ||
+        (response.data[2] & 0x80u) == 0 || (response.data[3] & 0x0fu) != 0) {
+        fprintf(stderr, "FAIL: small DNS warm-up response validation failed\n");
+        goto done;
+    }
+    printf("PASS: Hysteria UDP small DNS warm-up; response_bytes=%zu rcode=0\n",
+           response.data_len);
+    udpc_udp_datagram_free(&response);
+
+    frames_queued = 0;
     write_dns_query(query);
     if (udpc_hysteria_send_udp(client, "1.1.1.1", 53, query, sizeof(query),
                                &frames_queued, error, sizeof(error)) != 0) {
-        fprintf(stderr, "FAIL: Hysteria UDP send: %s\n", error);
+        fprintf(stderr, "FAIL: fragmented DNS send: %s\n", error);
         goto done;
     }
+    printf("INFO: padded DNS query bytes=%zu frames_queued=%zu\n",
+           sizeof(query), frames_queued);
     if (frames_queued < 2u) {
         fprintf(stderr, "FAIL: 1177-byte DNS query did not fragment (frames=%zu)\n", frames_queued);
         goto done;

@@ -1211,7 +1211,15 @@ int udpc_hysteria_receive_udp(struct udpc_hysteria_client *client,
             continue;
         }
         if (monotonic_ns() >= deadline_ns) {
-            set_error(error, error_cap, "timeout waiting for Hysteria UDP DATAGRAM");
+            if (error != NULL && error_cap > 0) {
+                (void)snprintf(error, error_cap,
+                    "timeout waiting for Hysteria UDP DATAGRAM "
+                    "(udp_rx=%llu quic_rx=%llu datagrams=%llu queued=%zu)",
+                    (unsigned long long)rt->rx_packets,
+                    (unsigned long long)rt->rx_quic_packets,
+                    (unsigned long long)rt->datagrams_received,
+                    rt->datagram_queue_count);
+            }
             return -1;
         }
         if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0)
