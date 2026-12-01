@@ -134,7 +134,7 @@ int main(void)
 
     memset(&config, 0, sizeof(config));
     memset(&response, 0, sizeof(response));
-    probe_host = env_or_default("HC_UDP_PROBE_HOST", probe_host);
+    probe_host = env_or_default("HC_UDP_PROBE_HOST", "1.1.1.1");
     probe_host_len = strlen(probe_host);
     if (probe_host_len == 0 || probe_host_len > 255u) {
         fprintf(stderr, "FAIL: HC_UDP_PROBE_HOST is invalid\n");
