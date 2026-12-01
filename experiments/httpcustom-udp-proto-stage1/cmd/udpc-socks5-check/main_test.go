@@ -106,10 +106,10 @@ func TestValidateSTUNResponse(t *testing.T) {
 func TestDiscoverSystemDNSResolversPrefersOpenWrtWANFile(t *testing.T) {
 	files := map[string][]byte{
 		"/tmp/resolv.conf.d/resolv.conf.auto": []byte(
-			"# Interface wan\\nnameserver 198.51.100.53\\nnameserver 2001:db8::53\\n",
+			"# Interface wan\nnameserver 198.51.100.53\nnameserver 2001:db8::53\n",
 		),
-		"/tmp/resolv.conf.auto": []byte("nameserver 203.0.113.53\\n"),
-		"/etc/resolv.conf":      []byte("nameserver 127.0.0.1\\n"),
+		"/tmp/resolv.conf.auto": []byte("nameserver 203.0.113.53\n"),
+		"/etc/resolv.conf":      []byte("nameserver 127.0.0.1\n"),
 	}
 	readFile := func(path string) ([]byte, error) {
 		if data, ok := files[path]; ok {
@@ -139,10 +139,10 @@ func TestDiscoverSystemDNSResolversPrefersOpenWrtWANFile(t *testing.T) {
 func TestDiscoverSystemDNSResolversSkipsDnsmasqLoopbackAndFallsBack(t *testing.T) {
 	files := map[string][]byte{
 		"/tmp/resolv.conf.d/resolv.conf.auto": []byte(
-			"nameserver 127.0.0.1\\nnameserver ::1\\n",
+			"nameserver 127.0.0.1\nnameserver ::1\n",
 		),
 		"/tmp/resolv.conf.auto": []byte(
-			"nameserver 192.0.2.53\\nnameserver 192.0.2.53\\nnameserver 192.0.2.54\\n",
+			"nameserver 192.0.2.53\nnameserver 192.0.2.53\nnameserver 192.0.2.54\n",
 		),
 	}
 	readFile := func(path string) ([]byte, error) {
@@ -173,7 +173,7 @@ func TestDiscoverSystemDNSResolversSkipsDnsmasqLoopbackAndFallsBack(t *testing.T
 func TestDiscoverSystemDNSResolversRejectsOnlyLoopback(t *testing.T) {
 	readFile := func(path string) ([]byte, error) {
 		if path == "/etc/resolv.conf" {
-			return []byte("nameserver 127.0.0.1\\nnameserver ::1\\n"), nil
+			return []byte("nameserver 127.0.0.1\nnameserver ::1\n"), nil
 		}
 		return nil, os.ErrNotExist
 	}
