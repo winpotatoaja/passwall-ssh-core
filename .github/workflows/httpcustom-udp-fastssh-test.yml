@@ -137,6 +137,9 @@ jobs:
           HC_UDP_RECV_BPS: "10000000"
           HC_UDP_SOCKS5_LISTEN: "127.0.0.1:1081"
           HC_UDP_SOCKS5_TARGET: "127.0.0.1:1081"
+          # GitHub runner's private 10.x resolver is unreachable from FastSSH.
+          # This override is CI-only; the OpenWrt device checker auto-detects WAN DNS.
+          HC_UDP_SOCKS5_CHECK_DNS_TARGET: "1.1.1.1:53"
           QLOGDIR: ${{ runner.temp }}/httpcustom-socks5-qlog
         run: |
           set -Eeuo pipefail
