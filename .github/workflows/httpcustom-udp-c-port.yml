@@ -18,6 +18,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Set up Go reference toolchain
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.x"
+          cache: false
       - name: Install C and GnuTLS build dependencies
         run: |
           sudo apt-get update
@@ -35,7 +40,8 @@ jobs:
         working-directory: experiments/httpcustom-udp-c-port
         run: |
           make -f quic-runtime.mk build-quic-handshake test-quic-transport
-          make -f quic-runtime.mk build-hysteria-connect test-hysteria-client
+          make -f quic-runtime.mk build-quic-handshake test-quic-transport
+          make -f quic-runtime.mk build-hysteria-connect build-hello-dump test-hysteria-client
       - name: Test live QUIC TLS handshake against FastSSH
         working-directory: experiments/httpcustom-udp-c-port
         timeout-minutes: 1
@@ -43,14 +49,35 @@ jobs:
           timeout 20s .build/udpc-quic-handshake 23.158.72.132 1-65535 - true
       - name: Verify Hysteria live-test credentials
         env:
-          HC_UDP_USERNAME: \${{ secrets.HC_UDP_USERNAME }}
-          HC_UDP_PASSWORD: \${{ secrets.HC_UDP_PASSWORD }}
+          HC_UDP_USERNAME: ${{ secrets.HC_UDP_USERNAME }}
+          HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
         run: |
           if [ -z "$HC_UDP_USERNAME" ] || [ -z "$HC_UDP_PASSWORD" ]; then
             echo "::error::HC_UDP_USERNAME or HC_UDP_PASSWORD repository secret is missing."
             exit 1
           fi
           echo "Hysteria test credentials are configured (values hidden)."
+      - name: Compare C ClientHello bytes with proven Go reference
+        working-directory: experiments/httpcustom-udp-c-port
+        env:
+          HC_UDP_USERNAME: ${{ secrets.HC_UDP_USERNAME }}
+          HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
+          HC_UDP_SEND_BPS: "10000000"
+          HC_UDP_RECV_BPS: "10000000"
+        run: |
+          set -eu
+          umask 077
+          C_HELLO="$(mktemp)"
+          GO_HELLO="$(mktemp)"
+          trap 'rm -f "$C_HELLO" "$GO_HELLO"' EXIT
+          .build/udpc-hello-dump > "$C_HELLO"
+          (cd ../httpcustom-udp-proto-stage1 && go run ./cmd/udpc-hello-reference) > "$GO_HELLO"
+          if ! cmp -s "$C_HELLO" "$GO_HELLO"; then
+            echo "::error::C ClientHello does not match the Go native reference byte-for-byte."
+            echo "C length: $(wc -c < "$C_HELLO"); Go length: $(wc -c < "$GO_HELLO")"
+            exit 1
+          fi
+          echo "PASS: C native ClientHello matches Go reference byte-for-byte (payload and credentials not printed)."
       - name: Test native Hysteria authentication and UDP association
         working-directory: experiments/httpcustom-udp-c-port
         timeout-minutes: 1
@@ -60,8 +87,8 @@ jobs:
           HC_UDP_ALLOW_INSECURE: "true"
           HC_UDP_SEND_BPS: "10000000"
           HC_UDP_RECV_BPS: "10000000"
-          HC_UDP_USERNAME: \${{ secrets.HC_UDP_USERNAME }}
-          HC_UDP_PASSWORD: \${{ secrets.HC_UDP_PASSWORD }}
+          HC_UDP_USERNAME: ${{ secrets.HC_UDP_USERNAME }}
+          HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
         run: |
           timeout 20s .build/udpc-hysteria-connect
       - name: Run address and undefined-behavior sanitizers on protocol codecs

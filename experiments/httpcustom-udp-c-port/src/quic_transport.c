@@ -39,8 +39,10 @@ struct quic_runtime {
     int64_t udp_stream_id;
     uint8_t control_rx[19u + UINT16_MAX];
     size_t control_rx_len;
+    size_t control_tx_accepted;
     uint8_t udp_rx[7u + UINT16_MAX];
     size_t udp_rx_len;
+    size_t udp_tx_accepted;
     uint8_t *control_tx;
     size_t control_tx_len;
     uint32_t session_id;
@@ -441,7 +443,7 @@ static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t erro
                 int reason_len = (int)ccerr->reasonlen;
                 if (reason_len > 180) reason_len = 180;
                 (void)snprintf(error, error_cap,
-                    "remote QUIC close during %s: type=%d code=%llu frame=0x%llx reason=%.*s control_rx=%zu udp_rx=%zu tx_packets=%llu rx_packets=%llu",
+                    "remote QUIC close during %s: type=%d code=%llu frame=0x%llx reason=%.*s control_rx=%zu udp_rx=%zu control_tx_accepted=%zu udp_tx_accepted=%zu tx_packets=%llu rx_packets=%llu",
                     rt->phase != NULL ? rt->phase : "unknown phase",
                     (int)ccerr->type,
                     (unsigned long long)ccerr->error_code,
@@ -449,6 +451,7 @@ static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t erro
                     reason_len,
                     ccerr->reason != NULL ? (const char *)ccerr->reason : "",
                     rt->control_rx_len, rt->udp_rx_len,
+                    rt->control_tx_accepted, rt->udp_tx_accepted,
                     (unsigned long long)rt->tx_packets,
                     (unsigned long long)rt->rx_packets);
             } else if (error != NULL && error_cap > 0) {
@@ -626,6 +629,8 @@ static int write_stream_request(struct quic_runtime *rt, int64_t stream_id,
                                 char *error, size_t error_cap)
 {
     size_t offset = 0;
+    size_t *accepted_total = (stream_id == rt->control_stream_id)
+                                ? &rt->control_tx_accepted : &rt->udp_tx_accepted;
     unsigned int attempts = 0;
     uint8_t *packet = (uint8_t *)malloc(UDPC_QUIC_MAX_PACKET);
     int result = -1;
@@ -673,6 +678,7 @@ static int write_stream_request(struct quic_runtime *rt, int64_t stream_id,
                 goto done;
             }
             offset += (size_t)accepted;
+            *accepted_total += (size_t)accepted;
         }
         if (nwrite > 0) {
             if (send_quic_packet(rt, packet, (size_t)nwrite, error, error_cap) != 0)

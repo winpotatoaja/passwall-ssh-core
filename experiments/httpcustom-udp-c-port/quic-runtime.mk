@@ -9,7 +9,7 @@ QUIC_RPATH := -Wl,-rpath,'$$ORIGIN/quic-deps/install/lib'
 PROTOCOL_SOURCES := src/wire.c src/udp_frag.c src/xplus_ports.c
 QUIC_SOURCES := src/quic_gnutls_tls.c src/quic_transport.c
 
-.PHONY: test-quic-transport build-quic-handshake build-hysteria-connect test-hysteria-client
+.PHONY: test-quic-transport build-quic-handshake build-hysteria-connect build-hello-dump test-hysteria-client
 build-quic-handshake:
 	mkdir -p .build
 	$(CC) -Iinclude $(QUIC_CFLAGS) $(CFLAGS) $(PROTOCOL_SOURCES) $(QUIC_SOURCES) cmd/udpc-quic-handshake/main.c -lcrypto $(QUIC_LIBS) $(QUIC_RPATH) -o .build/udpc-quic-handshake
@@ -18,6 +18,10 @@ test-quic-transport:
 	mkdir -p .build
 	$(CC) -Iinclude $(QUIC_CFLAGS) $(CFLAGS) $(PROTOCOL_SOURCES) $(QUIC_SOURCES) tests/test_quic_transport.c -lcrypto $(QUIC_LIBS) $(QUIC_RPATH) -o .build/test_quic_transport
 	.build/test_quic_transport
+
+build-hello-dump:
+	mkdir -p .build
+	$(CC) -Iinclude $(CFLAGS) src/wire.c cmd/udpc-hello-dump/main.c -lcrypto -o .build/udpc-hello-dump
 
 build-hysteria-connect:
 	mkdir -p .build
