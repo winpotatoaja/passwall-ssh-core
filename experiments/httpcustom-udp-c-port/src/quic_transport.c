@@ -358,9 +358,15 @@ static int initialize_ngtcp2(struct quic_runtime *rt, const char *server_name,
 
     ngtcp2_settings_default(&settings);
     settings.initial_ts = monotonic_ns();
-    settings.max_tx_udp_payload_size = UDPC_QUIC_DATAGRAM_LIMIT;
+    /*
+     * Match the Go reference: Initial QUIC packet is 1200 bytes, but PMTUD
+     * remains enabled and may raise the transmit ceiling to 1452 bytes.
+     * Disabling PMTUD and capping all TX packets at 1200 can prevent the
+     * peer from selecting the same DATAGRAM packetization as the Go client.
+     */
+    settings.max_tx_udp_payload_size = NGTCP2_MAX_PMTUD_UDP_PAYLOAD_SIZE;
     settings.handshake_timeout = 10 * NGTCP2_SECONDS;
-    settings.no_pmtud = 1;
+    settings.no_pmtud = 0;
 
     ngtcp2_transport_params_default(&params);
     params.initial_max_stream_data_bidi_local = 256u * 1024u;
