@@ -98,6 +98,7 @@ struct quic_runtime {
     size_t last_quic_packet_len;
     size_t last_xplus_packet_len;
     uint64_t next_datagram_id;
+    size_t max_udp_datagram_wire_size;
     struct udpc_defragger *defragger;
 };
 
@@ -911,6 +912,7 @@ int udpc_hysteria_connect(const struct udpc_hysteria_config *config,
 
     if (prepare_runtime(rt, &config->transport, error, error_cap) != 0)
         goto fail;
+    rt->max_udp_datagram_wire_size = config->max_udp_datagram_wire_size;
     start_ns = monotonic_ns();
     if (wait_for_quic_handshake(rt, start_ns, timeout_ms, error, error_cap) != 0)
         goto fail;
@@ -1215,9 +1217,14 @@ int udpc_hysteria_send_udp(struct udpc_hysteria_client *client,
     }
     max_wire_size -= UDPC_QUIC_DATAGRAM_FRAME_HEADER +
                      UDPC_DATAGRAM_FRAME_OVERHEAD;
-    /* Diagnostic conservative cap: test actual QUIC/XPlus path below MTU headroom. */
-    if (max_wire_size > UDPC_HYSTERIA_DATAGRAM_PAYLOAD_BUDGET)
-        max_wire_size = UDPC_HYSTERIA_DATAGRAM_PAYLOAD_BUDGET;
+    /* Keep the default conservative cap, with an optional lower diagnostic cap. */
+    {
+        size_t configured_cap = rt->max_udp_datagram_wire_size != 0
+            ? rt->max_udp_datagram_wire_size
+            : UDPC_HYSTERIA_DATAGRAM_PAYLOAD_BUDGET;
+        if (max_wire_size > configured_cap)
+            max_wire_size = configured_cap;
+    }
 
     memset(&input, 0, sizeof(input));
     input.session_id = client->session_id;

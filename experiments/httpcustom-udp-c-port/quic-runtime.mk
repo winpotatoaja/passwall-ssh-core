@@ -9,7 +9,7 @@ QUIC_RPATH := -Wl,-rpath,'$$ORIGIN/quic-deps/install/lib'
 PROTOCOL_SOURCES := src/wire.c src/udp_frag.c src/xplus_ports.c
 QUIC_SOURCES := src/quic_gnutls_tls.c src/quic_transport.c
 
-.PHONY: test-quic-transport build-quic-handshake build-hysteria-connect build-hello-dump test-hysteria-client build-hysteria-dns build-datagram-dump test-hysteria-datagram
+.PHONY: test-quic-transport build-quic-handshake build-hysteria-connect build-hello-dump test-hysteria-client build-hysteria-dns build-hysteria-udp-echo build-datagram-dump test-hysteria-datagram
 build-quic-handshake:
 	mkdir -p .build
 	$(CC) -Iinclude $(QUIC_CFLAGS) $(CFLAGS) $(PROTOCOL_SOURCES) $(QUIC_SOURCES) cmd/udpc-quic-handshake/main.c -lcrypto $(QUIC_LIBS) $(QUIC_RPATH) -o .build/udpc-quic-handshake
@@ -44,3 +44,8 @@ test-hysteria-datagram:
 	mkdir -p .build
 	$(CC) -Iinclude $(QUIC_CFLAGS) $(CFLAGS) $(PROTOCOL_SOURCES) $(QUIC_SOURCES) tests/test_hysteria_datagram.c -lcrypto $(QUIC_LIBS) $(QUIC_RPATH) -o .build/test_hysteria_datagram
 	.build/test_hysteria_datagram
+
+
+build-hysteria-udp-echo:
+	mkdir -p .build
+	$(CC) -Iinclude $(QUIC_CFLAGS) $(CFLAGS) $(PROTOCOL_SOURCES) $(QUIC_SOURCES) cmd/udpc-hysteria-udp-echo/main.c -lcrypto $(QUIC_LIBS) $(QUIC_RPATH) -o .build/udpc-hysteria-udp-echo

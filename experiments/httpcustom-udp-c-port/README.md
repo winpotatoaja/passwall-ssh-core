@@ -26,7 +26,9 @@ API expected by ngtcp2's OpenSSL backend.
   max_datagram_frame_size; large payloads are fragmented before QUIC send.
 - Inbound QUIC DATAGRAM callback with a bounded queue, SessionID filtering,
   and Hysteria fragment reassembly.
-- Live DNS probes through the UDP association to 8.8.8.8:53, including a 512-byte DNS payload diagnostic and a 1,177-byte fragmented request.
+- Live DNS probes through the UDP association to 1.1.1.1:53, including a small DNS request and a fragmented 1,187-byte TXT response.
+- A public UDP echo diagnostic comparing the Go reference with C using deterministic printable-ASCII payloads.
+- A configurable Hysteria UDP wire-size cap for controlled fragmentation tests; zero retains the conservative default cap.
 
 ## Build and test
 
@@ -70,3 +72,29 @@ long-duration stability.
 - Physical-router tests after CI checks pass.
 
 Do not deploy this stage into Passwall or replace the Go prototype.
+
+
+## Public UDP Echo fragmentation diagnostic
+
+The workflow also uses the Nordic Developer Academy public UDP echo service:
+
+    udp-echo.nordicsemi.academy:2444
+
+The service is third-party infrastructure, not a project-owned server. Its published
+server implementation reads at most 1,024 bytes per received UDP datagram and
+decodes the message as UTF-8 before echoing it with a timestamp and a
+`Message: ` prefix. Therefore these probes use printable ASCII only and a
+900-byte maximum request payload. They validate the echoed suffix rather than
+expecting the entire response to equal the original request.
+
+The Go reference sends 64-byte and 900-byte payloads using its normal packet
+budget. The C diagnostic sends the same deterministic payloads, but caps each
+Hysteria UDP wire fragment at 500 bytes. This intentionally forces the 900-byte
+C request into two Hysteria fragments while the 64-byte C request stays
+unfragmented. A response containing the exact 900-byte payload is evidence
+that the server accepted and reassembled the two-fragment C message before
+forwarding it to the echo service.
+
+This third-party test has no server-side packet capture or logs available to
+us. A timeout is inconclusive if the public service or the route to it is
+unavailable; it is not, by itself, proof of a C fragmentation defect.

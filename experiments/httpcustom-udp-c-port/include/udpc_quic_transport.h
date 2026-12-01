@@ -60,6 +60,8 @@ struct udpc_hysteria_config {
     const char *password;
     uint64_t send_bps;
     uint64_t recv_bps;
+    /* Optional Hysteria UDP wire-size cap; 0 uses the conservative default. */
+    size_t max_udp_datagram_wire_size;
 };
 struct udpc_hysteria_result {
     uint32_t session_id;
