@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <openssl/rand.h>
 
 static const char *env_or_default(const char *name, const char *fallback)
 {
@@ -40,6 +41,15 @@ static void write_be16(uint8_t *out, uint16_t value)
 #define DNS_MEDIUM_QUERY_SIZE 979u
 
 
+static int random_dns_id(uint16_t *id)
+{
+    uint8_t bytes[2];
+    if (id == NULL || RAND_bytes(bytes, sizeof(bytes)) != 1)
+        return -1;
+    *id = (uint16_t)(((uint16_t)bytes[0] << 8) | bytes[1]);
+    return 0;
+}
+
 static void write_dns_query_sized(uint8_t *query, size_t query_size, uint16_t id)
 {
     static const uint8_t base_query[29] = {
@@ -62,18 +72,26 @@ static void write_dns_query_sized(uint8_t *query, size_t query_size, uint16_t id
     write_be16(query + 42, (uint16_t)padding_len);
 }
 
-static void write_dns_query(uint8_t query[DNS_QUERY_SIZE])
+static int write_dns_query(uint8_t *query, size_t query_size)
 {
-    write_dns_query_sized(query, DNS_QUERY_SIZE, 0x6c22);
+    uint16_t id;
+    if (random_dns_id(&id) != 0)
+        return -1;
+    write_dns_query_sized(query, query_size, id);
+    return 0;
 }
-static void write_small_dns_query(uint8_t query[29])
+static int write_small_dns_query(uint8_t query[29])
 {
     static const uint8_t packet[29] = {
-        0x6c, 0x21, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x07, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
         0x03, 'c', 'o', 'm', 0x00, 0x00, 0x01, 0x00, 0x01
     };
+    uint16_t id;
     memcpy(query, packet, sizeof(packet));
+    if (random_dns_id(&id) != 0) return -1;
+    write_be16(query, id);
+    return 0;
 }
 
 int main(void)
@@ -113,7 +131,10 @@ int main(void)
     }
 
     /* Establish a regular DNS flow first, as the proven Go probe does. */
-    write_small_dns_query(small_query);
+    if (write_small_dns_query(small_query) != 0) {
+        fprintf(stderr, "FAIL: generate small DNS transaction ID\n");
+        goto done;
+    }
     if (udpc_hysteria_send_udp(client, "1.1.1.1", 53, small_query, sizeof(small_query),
                                &frames_queued, error, sizeof(error)) != 0) {
         fprintf(stderr, "FAIL: small DNS warm-up send: %s\n", error);
@@ -141,7 +162,10 @@ int main(void)
      * This stays inside one QUIC DATAGRAM, isolating large-frame transport
      * from the Hysteria fragmentation/reassembly path.
      */
-    write_dns_query_sized(medium_query, sizeof(medium_query), 0x6c22);
+    if (write_dns_query(medium_query, sizeof(medium_query)) != 0) {
+        fprintf(stderr, "FAIL: generate medium DNS transaction ID\n");
+        goto done;
+    }
     frames_queued = 0;
     udpc_hysteria_get_transport_stats(client, &stats_before);
     if (udpc_hysteria_send_udp(client, "1.1.1.1", 53, medium_query, sizeof(medium_query),
@@ -178,7 +202,10 @@ int main(void)
 
     frames_queued = 0;
     udpc_hysteria_get_transport_stats(client, &stats_before);
-    write_dns_query(query);
+    if (write_dns_query(query, sizeof(query)) != 0) {
+        fprintf(stderr, "FAIL: generate padded DNS transaction ID\n");
+        goto done;
+    }
     if (udpc_hysteria_send_udp(client, "1.1.1.1", 53, query, sizeof(query),
                                &frames_queued, error, sizeof(error)) != 0) {
         fprintf(stderr, "FAIL: fragmented DNS send: %s\n", error);
