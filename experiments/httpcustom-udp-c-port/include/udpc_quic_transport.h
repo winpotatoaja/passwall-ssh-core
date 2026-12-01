@@ -23,6 +23,17 @@ int udpc_quic_handshake_run(const struct udpc_quic_handshake_config *config,
                             struct udpc_quic_handshake_result *result,
                             char *error, size_t error_cap);
 
+struct udpc_hysteria_transport_stats {
+    uint64_t tx_packets;
+    uint64_t rx_packets;
+    uint64_t quic_rx_packets;
+    uint64_t datagrams_received;
+    uint64_t datagrams_accepted;
+    size_t last_datagram_wire_len;
+    size_t last_quic_packet_len;
+    size_t last_xplus_packet_len;
+};
+
 struct udpc_hysteria_client;
 struct udpc_hysteria_config {
     struct udpc_quic_handshake_config transport;
@@ -47,6 +58,9 @@ int udpc_hysteria_connect(const struct udpc_hysteria_config *config,
                           char *error, size_t error_cap);
 void udpc_hysteria_close(struct udpc_hysteria_client *client);
 uint32_t udpc_hysteria_session_id(const struct udpc_hysteria_client *client);
+void udpc_hysteria_get_transport_stats(
+    const struct udpc_hysteria_client *client,
+    struct udpc_hysteria_transport_stats *stats);
 
 /* Send a UDP payload through the authenticated association. */
 int udpc_hysteria_send_udp(struct udpc_hysteria_client *client,

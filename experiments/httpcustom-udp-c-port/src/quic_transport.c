@@ -71,6 +71,10 @@ struct quic_runtime {
     size_t datagram_queue_count;
     size_t datagram_queue_bytes;
     uint64_t datagrams_received;
+    uint64_t datagrams_accepted;
+    size_t last_datagram_wire_len;
+    size_t last_quic_packet_len;
+    size_t last_xplus_packet_len;
     uint64_t next_datagram_id;
     struct udpc_defragger *defragger;
 };
@@ -962,6 +966,25 @@ uint32_t udpc_hysteria_session_id(const struct udpc_hysteria_client *client)
     return client ? client->session_id : 0;
 }
 
+void udpc_hysteria_get_transport_stats(
+    const struct udpc_hysteria_client *client,
+    struct udpc_hysteria_transport_stats *stats)
+{
+    const struct quic_runtime *rt;
+    if (stats == NULL) return;
+    memset(stats, 0, sizeof(*stats));
+    if (client == NULL) return;
+    rt = &client->rt;
+    stats->tx_packets = rt->tx_packets;
+    stats->rx_packets = rt->rx_packets;
+    stats->quic_rx_packets = rt->rx_quic_packets;
+    stats->datagrams_received = rt->datagrams_received;
+    stats->datagrams_accepted = rt->datagrams_accepted;
+    stats->last_datagram_wire_len = rt->last_datagram_wire_len;
+    stats->last_quic_packet_len = rt->last_quic_packet_len;
+    stats->last_xplus_packet_len = rt->last_xplus_packet_len;
+}
+
 
 static struct udpc_pending_datagram *pop_pending_datagram(struct quic_runtime *rt)
 {
@@ -1019,11 +1042,15 @@ static int send_one_quic_datagram(struct quic_runtime *rt,
             break;
         }
         if (nwrite > 0) {
+            rt->last_quic_packet_len = (size_t)nwrite;
             if (send_quic_packet(rt, packet, (size_t)nwrite, error, error_cap) != 0)
                 break;
+            rt->last_xplus_packet_len = (size_t)nwrite + UDPC_XPLUS_SALT_SIZE;
             ngtcp2_conn_update_pkt_tx_time(rt->conn, now);
         }
         if (accepted != 0) {
+            rt->datagrams_accepted++;
+            rt->last_datagram_wire_len = wire_len;
             /*
              * The DATAGRAM may have been accepted into ngtcp2's queue while
              * producing no packet yet. Flush queued output before returning.

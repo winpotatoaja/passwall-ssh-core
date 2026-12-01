@@ -37,26 +37,40 @@ static void write_be16(uint8_t *out, uint16_t value)
     out[1] = (uint8_t)value;
 }
 
-static void write_dns_query(uint8_t query[DNS_QUERY_SIZE])
+#define DNS_QUERY_SIZE 1177u
+#define DNS_MEDIUM_QUERY_SIZE 979u
+
+static void write_be16(uint8_t *out, uint16_t value)
+{
+    out[0] = (uint8_t)(value >> 8);
+    out[1] = (uint8_t)value;
+}
+
+static void write_dns_query_sized(uint8_t *query, size_t query_size, uint16_t id)
 {
     static const uint8_t base_query[29] = {
-        0x6c, 0x22, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+        0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
         0x07, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
         0x03, 'c', 'o', 'm', 0x00, 0x00, 0x01, 0x00, 0x01
     };
-    const size_t padding_len = DNS_QUERY_SIZE - 44u; /* 1,133 bytes */
+    size_t padding_len = query_size - 44u;
 
-    memset(query, 0, DNS_QUERY_SIZE);
+    memset(query, 0, query_size);
     memcpy(query, base_query, sizeof(base_query));
+    write_be16(query, id);
 
-    /* EDNS0 OPT RR: advertise 4096-byte UDP and add RFC 7830 padding. */
-    query[29] = 0x00;
-    query[30] = 0x00; query[31] = 0x29;
-    query[32] = 0x10; query[33] = 0x00;
+    query[29] = 0;
+    query[30] = 0; query[31] = 41;
+    query[32] = 0x10; query[33] = 0;
     memset(query + 34, 0, 4);
     write_be16(query + 38, (uint16_t)(4u + padding_len));
-    query[40] = 0x00; query[41] = 0x0c;
+    query[40] = 0; query[41] = 12;
     write_be16(query + 42, (uint16_t)padding_len);
+}
+
+static void write_dns_query(uint8_t query[DNS_QUERY_SIZE])
+{
+    write_dns_query_sized(query, DNS_QUERY_SIZE, 0x6c22);
 }
 static void write_small_dns_query(uint8_t query[29])
 {
@@ -74,7 +88,9 @@ int main(void)
     struct udpc_hysteria_client *client = NULL;
     struct udpc_hysteria_result connect_result;
     struct udpc_udp_datagram response;
+    struct udpc_hysteria_transport_stats stats_before, stats_after;
     uint8_t query[DNS_QUERY_SIZE];
+    uint8_t medium_query[DNS_MEDIUM_QUERY_SIZE];
     uint8_t small_query[29];
     size_t frames_queued = 0;
     char error[512];
@@ -123,6 +139,46 @@ int main(void)
         goto done;
     }
     printf("PASS: Hysteria UDP small DNS warm-up; response_bytes=%zu rcode=0\n",
+           response.data_len);
+    udpc_udp_datagram_free(&response);
+
+    /*
+     * 979 DNS bytes + 21-byte Hysteria header = exactly 1,000 bytes.
+     * This stays inside one QUIC DATAGRAM, isolating large-frame transport
+     * from the Hysteria fragmentation/reassembly path.
+     */
+    write_dns_query_sized(medium_query, sizeof(medium_query), 0x6c22);
+    frames_queued = 0;
+    udpc_hysteria_get_transport_stats(client, &stats_before);
+    if (udpc_hysteria_send_udp(client, "1.1.1.1", 53, medium_query, sizeof(medium_query),
+                               &frames_queued, error, sizeof(error)) != 0) {
+        fprintf(stderr, "FAIL: medium single-frame DNS send: %s\n", error);
+        goto done;
+    }
+    udpc_hysteria_get_transport_stats(client, &stats_after);
+    printf("INFO: medium DNS bytes=%zu frames=%zu tx_packet_delta=%llu "
+           "quic_packet=%zu xplus_packet=%zu\\n",
+           sizeof(medium_query), frames_queued,
+           (unsigned long long)(stats_after.tx_packets - stats_before.tx_packets),
+           stats_after.last_quic_packet_len, stats_after.last_xplus_packet_len);
+    if (frames_queued != 1u) {
+        fprintf(stderr, "FAIL: medium DNS query expected exactly one Hysteria frame (frames=%zu)\n", frames_queued);
+        goto done;
+    }
+    if (udpc_hysteria_receive_udp(client, 8000, &response,
+                                  error, sizeof(error)) != 0) {
+        fprintf(stderr, "FAIL: medium single-frame DNS receive: %s\n", error);
+        goto done;
+    }
+    if (response.host_len != sizeof("1.1.1.1") - 1u ||
+        memcmp(response.host, "1.1.1.1", response.host_len) != 0 ||
+        response.port != 53 || response.data_len < 12 ||
+        response.data[0] != medium_query[0] || response.data[1] != medium_query[1] ||
+        (response.data[2] & 0x80u) == 0 || (response.data[3] & 0x0fu) != 0) {
+        fprintf(stderr, "FAIL: medium single-frame DNS response validation failed\n");
+        goto done;
+    }
+    printf("PASS: Hysteria UDP single-frame 1,000-byte DNS; response_bytes=%zu rcode=0\n",
            response.data_len);
     udpc_udp_datagram_free(&response);
 
