@@ -86,9 +86,19 @@ cd /tmp
 ~~~
 
 The checker defaults to 127.0.0.1:1080. Set HC_UDP_SOCKS5_TARGET only when the
-local SOCKS5 listener uses a different address. It verifies TCP CONNECT and
-then sends DNS, NTP, and STUN requests sequentially through one SOCKS5 UDP
-ASSOCIATE. Each response is checked before a PASS line is printed.
+local SOCKS5 listener uses a different address. For DNS, it automatically reads
+the router's upstream WAN resolver list from
+/tmp/resolv.conf.d/resolv.conf.auto (OpenWrt 24.10/25.12), falling back to the
+legacy /tmp/resolv.conf.auto path. It deliberately ignores 127.0.0.1 and ::1
+from /etc/resolv.conf because those are local dnsmasq addresses, not upstream
+ISP resolvers. No DNS address needs to be entered manually. It verifies TCP
+CONNECT and then sends DNS, NTP, and STUN requests sequentially through one
+SOCKS5 UDP ASSOCIATE. Each response is checked before a PASS line is printed.
+
+If the WAN resolver file contains a private modem/router address, the remote
+Hysteria server may not be able to reach that address from outside the ISP
+network. In that case the DNS test reports the resolver timeout; it does not
+silently substitute a public DNS service.
 
 Do not expose the no-auth listener on a LAN/WAN interface just to make it
 reachable from another device. A second computer should use an SSH local
