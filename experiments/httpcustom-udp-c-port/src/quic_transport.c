@@ -34,6 +34,7 @@ struct quic_runtime {
     struct udpc_quic_tls tls;
     struct udpc_port_hopper hopper;
     int handshake_complete;
+    const char *phase;
     int64_t control_stream_id;
     int64_t udp_stream_id;
     uint8_t control_rx[19u + UINT16_MAX];
@@ -409,9 +410,29 @@ static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t erro
     free(plain);
     if (rv == NGTCP2_ERR_DISCARD_PKT) return 0;
     if (rv != 0) {
-        if (error && error_cap)
-            (void)snprintf(error, error_cap, "ngtcp2_conn_read_pkt: %s",
+        if (rv == NGTCP2_ERR_DRAINING || rv == NGTCP2_ERR_CLOSING) {
+            const ngtcp2_ccerr *ccerr = ngtcp2_conn_get_ccerr(rt->conn);
+            if (ccerr != NULL && error != NULL && error_cap > 0) {
+                int reason_len = (int)ccerr->reasonlen;
+                if (reason_len > 180) reason_len = 180;
+                (void)snprintf(error, error_cap,
+                    "remote QUIC close during %s: type=%d code=%llu frame=0x%llx reason=%.*s",
+                    rt->phase != NULL ? rt->phase : "unknown phase",
+                    (int)ccerr->type,
+                    (unsigned long long)ccerr->error_code,
+                    (unsigned long long)ccerr->frame_type,
+                    reason_len,
+                    ccerr->reason != NULL ? (const char *)ccerr->reason : "");
+            } else if (error != NULL && error_cap > 0) {
+                (void)snprintf(error, error_cap, "remote QUIC close during %s: %s",
+                    rt->phase != NULL ? rt->phase : "unknown phase",
+                    ngtcp2_strerror(rv));
+            }
+        } else if (error && error_cap) {
+            (void)snprintf(error, error_cap, "ngtcp2_conn_read_pkt during %s: %s",
+                           rt->phase != NULL ? rt->phase : "unknown phase",
                            ngtcp2_strerror(rv));
+        }
         if (rt->callback_error[0] != '\0')
             set_error(error, error_cap, rt->callback_error);
         return -1;
@@ -488,6 +509,7 @@ static int prepare_runtime(struct quic_runtime *rt,
 
     memset(rt, 0, sizeof(*rt));
     rt->fd = -1;
+    rt->phase = "QUIC handshake";
     rt->control_stream_id = -1;
     rt->udp_stream_id = -1;
 
@@ -740,6 +762,7 @@ int udpc_hysteria_connect(const struct udpc_hysteria_config *config,
         goto fail;
     }
 
+    rt->phase = "Hysteria ClientHello";
     if (ngtcp2_conn_open_bidi_stream(rt->conn, &stream_id, NULL) != 0) {
         set_error(error, error_cap, "open Hysteria control stream");
         goto fail;
@@ -769,6 +792,7 @@ int udpc_hysteria_connect(const struct udpc_hysteria_config *config,
         goto fail;
     }
 
+    rt->phase = "Hysteria UDP association";
     if (ngtcp2_conn_open_bidi_stream(rt->conn, &stream_id, NULL) != 0) {
         set_error(error, error_cap, "open Hysteria UDP association stream");
         goto fail;
