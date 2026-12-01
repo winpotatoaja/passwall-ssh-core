@@ -37,14 +37,8 @@ static void write_be16(uint8_t *out, uint16_t value)
     out[1] = (uint8_t)value;
 }
 
-#define DNS_QUERY_SIZE 1177u
 #define DNS_MEDIUM_QUERY_SIZE 979u
 
-static void write_be16(uint8_t *out, uint16_t value)
-{
-    out[0] = (uint8_t)(value >> 8);
-    out[1] = (uint8_t)value;
-}
 
 static void write_dns_query_sized(uint8_t *query, size_t query_size, uint16_t id)
 {
