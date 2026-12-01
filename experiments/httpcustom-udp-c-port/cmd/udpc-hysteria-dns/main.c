@@ -126,12 +126,20 @@ int main(void)
     char txt_hash_hex[SHA256_DIGEST_LENGTH * 2u + 1u];
     size_t i;
     int txt_rcode;
+    const char *probe_host;
+    size_t probe_host_len;
     size_t frames_queued = 0;
     char error[512];
     int success = 0;
 
     memset(&config, 0, sizeof(config));
     memset(&response, 0, sizeof(response));
+    probe_host = env_or_default("HC_UDP_PROBE_HOST", probe_host);
+    probe_host_len = strlen(probe_host);
+    if (probe_host_len == 0 || probe_host_len > 255u) {
+        fprintf(stderr, "FAIL: HC_UDP_PROBE_HOST is invalid\n");
+        return 2;
+    }
     config.transport.server_host = env_or_default("HC_UDP_SERVER", "");
     config.transport.port_spec = env_or_default("HC_UDP_PORTS", "1-65535");
     config.transport.server_name = env_or_default("HC_UDP_SNI", "");
@@ -157,7 +165,7 @@ int main(void)
         fprintf(stderr, "FAIL: generate small DNS transaction ID\n");
         goto done;
     }
-    if (udpc_hysteria_send_udp(client, "8.8.8.8", 53, small_query, sizeof(small_query),
+    if (udpc_hysteria_send_udp(client, probe_host, 53, small_query, sizeof(small_query),
                                &frames_queued, error, sizeof(error)) != 0) {
         fprintf(stderr, "FAIL: small DNS warm-up send: %s\n", error);
         goto done;
@@ -167,8 +175,8 @@ int main(void)
         fprintf(stderr, "FAIL: small DNS warm-up receive: %s\n", error);
         goto done;
     }
-    if (response.host_len != sizeof("8.8.8.8") - 1u ||
-        memcmp(response.host, "8.8.8.8", response.host_len) != 0 ||
+    if (response.host_len != probe_host_len ||
+        memcmp(response.host, probe_host, response.host_len) != 0 ||
         response.port != 53 || response.data_len < 12 ||
         response.data[0] != small_query[0] || response.data[1] != small_query[1] ||
         (response.data[2] & 0x80u) == 0 || (response.data[3] & 0x0fu) != 0) {
@@ -194,7 +202,7 @@ int main(void)
     SHA256(txt_query, txt_query_len, txt_query_hash);
     for (i = 0; i < SHA256_DIGEST_LENGTH; i++)
         (void)snprintf(txt_hash_hex + i * 2u, 3u, "%02x", txt_query_hash[i]);
-    if (udpc_hysteria_send_udp(client, "8.8.8.8", 53, txt_query, txt_query_len,
+    if (udpc_hysteria_send_udp(client, probe_host, 53, txt_query, txt_query_len,
                                &frames_queued, error, sizeof(error)) != 0) {
         fprintf(stderr, "FAIL: large TXT DNS query send: %s\n", error);
         goto done;
@@ -213,8 +221,8 @@ int main(void)
         goto done;
     }
     txt_rcode = validate_dns_response(&response, txt_query_id);
-    if (response.host_len != sizeof("8.8.8.8") - 1u ||
-        memcmp(response.host, "8.8.8.8", response.host_len) != 0 ||
+    if (response.host_len != probe_host_len ||
+        memcmp(response.host, probe_host, response.host_len) != 0 ||
         response.port != 53 || txt_rcode < 0) {
         fprintf(stderr, "FAIL: large TXT DNS response validation failed\n");
         goto done;
@@ -227,10 +235,10 @@ int main(void)
     }
 
     printf("PASS: Hysteria inbound fragmented UDP response reassembled; "
-           "session_id=%u target=8.8.8.8:53 query_bytes=%zu response_bytes=%zu "
+           "session_id=%u target=%s:53 query_bytes=%zu response_bytes=%zu "
            "rcode=%d connect_ms=%u\n",
            connect_result.session_id, txt_query_len, response.data_len,
-           txt_rcode, connect_result.elapsed_ms);
+           probe_host, txt_rcode, connect_result.elapsed_ms);
     success = 1;
 
 done:
