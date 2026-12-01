@@ -157,7 +157,7 @@ int main(void)
     }
     udpc_hysteria_get_transport_stats(client, &stats_after);
     printf("INFO: medium DNS bytes=%zu frames=%zu tx_packet_delta=%llu "
-           "quic_packet=%zu xplus_packet=%zu\\n",
+           "quic_packet=%zu xplus_packet=%zu\n",
            sizeof(medium_query), frames_queued,
            (unsigned long long)(stats_after.tx_packets - stats_before.tx_packets),
            stats_after.last_quic_packet_len, stats_after.last_xplus_packet_len);
@@ -183,14 +183,21 @@ int main(void)
     udpc_udp_datagram_free(&response);
 
     frames_queued = 0;
+    udpc_hysteria_get_transport_stats(client, &stats_before);
     write_dns_query(query);
     if (udpc_hysteria_send_udp(client, "1.1.1.1", 53, query, sizeof(query),
                                &frames_queued, error, sizeof(error)) != 0) {
         fprintf(stderr, "FAIL: fragmented DNS send: %s\n", error);
         goto done;
     }
-    printf("INFO: padded DNS query bytes=%zu frames_queued=%zu\n",
-           sizeof(query), frames_queued);
+    udpc_hysteria_get_transport_stats(client, &stats_after);
+    printf("INFO: padded DNS query bytes=%zu frames=%zu accepted_delta=%llu "
+           "tx_packet_delta=%llu last_wire=%zu last_quic=%zu last_xplus=%zu\n",
+           sizeof(query), frames_queued,
+           (unsigned long long)(stats_after.datagrams_accepted - stats_before.datagrams_accepted),
+           (unsigned long long)(stats_after.tx_packets - stats_before.tx_packets),
+           stats_after.last_datagram_wire_len, stats_after.last_quic_packet_len,
+           stats_after.last_xplus_packet_len);
     if (frames_queued < 2u) {
         fprintf(stderr, "FAIL: 1177-byte DNS query did not fragment (frames=%zu)\n", frames_queued);
         goto done;
