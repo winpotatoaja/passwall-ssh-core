@@ -40,6 +40,8 @@ struct udpc_hysteria_transport_stats {
     size_t max_callback_datagram_len;
     uint64_t rx_discard_packets;
     uint64_t rx_error_packets;
+    uint64_t rx_xplus_error_packets;
+    uint64_t rx_truncated_packets;
     size_t last_rx_wrapped_len;
     size_t max_rx_wrapped_len;
     size_t last_rx_quic_payload_len;

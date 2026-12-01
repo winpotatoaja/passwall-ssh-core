@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -19,6 +20,7 @@
 #include <ngtcp2/ngtcp2_crypto.h>
 
 #define UDPC_QUIC_MAX_PACKET NGTCP2_MAX_UDP_PAYLOAD_SIZE
+#define UDPC_QUIC_MAX_RECV_PACKET NGTCP2_DEFAULT_MAX_RECV_UDP_PAYLOAD_SIZE
 #define UDPC_QUIC_DEFAULT_TIMEOUT_MS 10000u
 #define UDPC_QUIC_IDLE_TIMEOUT_MS 30000u
 #define UDPC_QUIC_DATAGRAM_LIMIT 1200u
@@ -85,6 +87,8 @@ struct quic_runtime {
     size_t max_callback_datagram_len;
     uint64_t rx_discard_packets;
     uint64_t rx_error_packets;
+    uint64_t rx_xplus_error_packets;
+    uint64_t rx_truncated_packets;
     size_t last_rx_wrapped_len;
     size_t max_rx_wrapped_len;
     size_t last_rx_quic_payload_len;
@@ -485,12 +489,13 @@ static int flush_quic_packets(struct quic_runtime *rt, char *error, size_t error
 
 static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t error_cap)
 {
-    size_t wrapped_cap = UDPC_QUIC_MAX_PACKET + UDPC_XPLUS_SALT_SIZE;
+    size_t wrapped_cap = UDPC_QUIC_MAX_RECV_PACKET + UDPC_XPLUS_SALT_SIZE;
     uint8_t *wrapped = (uint8_t *)malloc(wrapped_cap);
     uint8_t *plain = NULL;
     size_t plain_len = 0;
     struct sockaddr_in source;
-    socklen_t source_len = sizeof(source);
+    struct iovec iov;
+    struct msghdr msg;
     ssize_t nread;
     ngtcp2_pkt_info pi;
     int rv;
@@ -499,8 +504,15 @@ static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t erro
         set_error(error, error_cap, "allocate inbound QUIC packet buffer");
         return -1;
     }
-    nread = recvfrom(rt->fd, wrapped, wrapped_cap, 0,
-                     (struct sockaddr *)&source, &source_len);
+    memset(&msg, 0, sizeof(msg));
+    iov.iov_base = wrapped;
+    iov.iov_len = wrapped_cap;
+    msg.msg_name = &source;
+    msg.msg_namelen = sizeof(source);
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    /* MSG_TRUNC lets Linux report datagrams larger than the supplied buffer. */
+    nread = recvmsg(rt->fd, &msg, MSG_TRUNC);
     if (nread < 0) {
         int saved_errno = errno;
         free(wrapped);
@@ -510,7 +522,7 @@ static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t erro
             (void)snprintf(error, error_cap, "receive QUIC UDP packet: %s", strerror(saved_errno));
         return -1;
     }
-    if (source.sin_family != AF_INET ||
+    if (msg.msg_namelen < sizeof(source) || source.sin_family != AF_INET ||
         source.sin_addr.s_addr != rt->server_addr.sin_addr.s_addr ||
         !source_port_is_configured(&rt->hopper, ntohs(source.sin_port))) {
         free(wrapped);
@@ -521,7 +533,13 @@ static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t erro
     rt->last_rx_wrapped_len = (size_t)nread;
     if ((size_t)nread > rt->max_rx_wrapped_len)
         rt->max_rx_wrapped_len = (size_t)nread;
+    if ((msg.msg_flags & MSG_TRUNC) != 0 || (size_t)nread > wrapped_cap) {
+        rt->rx_truncated_packets++;
+        free(wrapped);
+        return 0;
+    }
     if (udpc_xplus_open(wrapped, (size_t)nread, &plain, &plain_len) != 0) {
+        rt->rx_xplus_error_packets++;
         free(wrapped);
         return 0;
     }
@@ -1044,6 +1062,8 @@ void udpc_hysteria_get_transport_stats(
     stats->max_callback_datagram_len = rt->max_callback_datagram_len;
     stats->rx_discard_packets = rt->rx_discard_packets;
     stats->rx_error_packets = rt->rx_error_packets;
+    stats->rx_xplus_error_packets = rt->rx_xplus_error_packets;
+    stats->rx_truncated_packets = rt->rx_truncated_packets;
     stats->last_rx_wrapped_len = rt->last_rx_wrapped_len;
     stats->max_rx_wrapped_len = rt->max_rx_wrapped_len;
     stats->last_rx_quic_payload_len = rt->last_rx_quic_payload_len;
@@ -1329,7 +1349,8 @@ int udpc_hysteria_receive_udp(struct udpc_hysteria_client *client,
                     "(udp_rx=%llu quic_rx=%llu callbacks=%llu queued_datagrams=%llu "
                     "oversize_drop=%llu queue_drop=%llu decode_fail=%llu session_mismatch=%llu "
                     "fragments_fed=%llu reassembled=%llu last_len=%zu max_len=%zu queue=%zu "
-                    "rx_discard=%llu rx_error=%llu last_udp=%zu max_udp=%zu "
+                    "rx_discard=%llu rx_error=%llu xplus_error=%llu truncated=%llu "
+                    "last_udp=%zu max_udp=%zu "
                     "last_quic=%zu max_quic=%zu local_dgram_tp=%llu peer_dgram_tp=%llu)",
                     (unsigned long long)rt->rx_packets,
                     (unsigned long long)rt->rx_quic_packets,
@@ -1346,6 +1367,8 @@ int udpc_hysteria_receive_udp(struct udpc_hysteria_client *client,
                     rt->datagram_queue_count,
                     (unsigned long long)rt->rx_discard_packets,
                     (unsigned long long)rt->rx_error_packets,
+                    (unsigned long long)rt->rx_xplus_error_packets,
+                    (unsigned long long)rt->rx_truncated_packets,
                     rt->last_rx_wrapped_len,
                     rt->max_rx_wrapped_len,
                     rt->last_rx_quic_payload_len,
