@@ -38,6 +38,14 @@ struct udpc_hysteria_transport_stats {
     uint64_t datagram_messages_reassembled;
     size_t last_callback_datagram_len;
     size_t max_callback_datagram_len;
+    uint64_t rx_discard_packets;
+    uint64_t rx_error_packets;
+    size_t last_rx_wrapped_len;
+    size_t max_rx_wrapped_len;
+    size_t last_rx_quic_payload_len;
+    size_t max_rx_quic_payload_len;
+    uint64_t local_max_datagram_frame_size;
+    uint64_t peer_max_datagram_frame_size;
     size_t last_datagram_wire_len;
     size_t last_quic_packet_len;
     size_t last_xplus_packet_len;

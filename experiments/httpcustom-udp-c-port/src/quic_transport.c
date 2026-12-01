@@ -83,6 +83,13 @@ struct quic_runtime {
     uint64_t datagram_messages_reassembled;
     size_t last_callback_datagram_len;
     size_t max_callback_datagram_len;
+    uint64_t rx_discard_packets;
+    uint64_t rx_error_packets;
+    size_t last_rx_wrapped_len;
+    size_t max_rx_wrapped_len;
+    size_t last_rx_quic_payload_len;
+    size_t max_rx_quic_payload_len;
+    uint64_t local_max_datagram_frame_size;
     size_t last_datagram_wire_len;
     size_t last_quic_packet_len;
     size_t last_xplus_packet_len;
@@ -373,6 +380,7 @@ static int initialize_ngtcp2(struct quic_runtime *rt, const char *server_name,
      */
     params.max_datagram_frame_size =
         UDPC_QUIC_DATAGRAM_LIMIT + UDPC_QUIC_DATAGRAM_FRAME_HEADER;
+    rt->local_max_datagram_frame_size = params.max_datagram_frame_size;
 
     rv = ngtcp2_conn_client_new(&rt->conn, &dcid, &scid, &rt->path,
                                 NGTCP2_PROTO_VER_V1, &callbacks, &settings,
@@ -504,6 +512,9 @@ static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t erro
     }
 
     rt->rx_packets++;
+    rt->last_rx_wrapped_len = (size_t)nread;
+    if ((size_t)nread > rt->max_rx_wrapped_len)
+        rt->max_rx_wrapped_len = (size_t)nread;
     if (udpc_xplus_open(wrapped, (size_t)nread, &plain, &plain_len) != 0) {
         free(wrapped);
         return 0;
@@ -513,14 +524,21 @@ static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t erro
         free(plain);
         return 0;
     }
+    rt->last_rx_quic_payload_len = plain_len;
+    if (plain_len > rt->max_rx_quic_payload_len)
+        rt->max_rx_quic_payload_len = plain_len;
 
     memset(&pi, 0, sizeof(pi));
     pi.ecn = NGTCP2_ECN_NOT_ECT;
     rv = ngtcp2_conn_read_pkt(rt->conn, &rt->path, &pi,
                               plain, plain_len, monotonic_ns());
     free(plain);
-    if (rv == NGTCP2_ERR_DISCARD_PKT) return 0;
+    if (rv == NGTCP2_ERR_DISCARD_PKT) {
+        rt->rx_discard_packets++;
+        return 0;
+    }
     if (rv != 0) {
+        rt->rx_error_packets++;
         if (rv == NGTCP2_ERR_DRAINING || rv == NGTCP2_ERR_CLOSING) {
             const ngtcp2_ccerr *ccerr = ngtcp2_conn_get_ccerr(rt->conn);
             if (ccerr != NULL && error != NULL && error_cap > 0) {
@@ -1018,6 +1036,19 @@ void udpc_hysteria_get_transport_stats(
     stats->datagram_messages_reassembled = rt->datagram_messages_reassembled;
     stats->last_callback_datagram_len = rt->last_callback_datagram_len;
     stats->max_callback_datagram_len = rt->max_callback_datagram_len;
+    stats->rx_discard_packets = rt->rx_discard_packets;
+    stats->rx_error_packets = rt->rx_error_packets;
+    stats->last_rx_wrapped_len = rt->last_rx_wrapped_len;
+    stats->max_rx_wrapped_len = rt->max_rx_wrapped_len;
+    stats->last_rx_quic_payload_len = rt->last_rx_quic_payload_len;
+    stats->max_rx_quic_payload_len = rt->max_rx_quic_payload_len;
+    stats->local_max_datagram_frame_size = rt->local_max_datagram_frame_size;
+    {
+        const ngtcp2_transport_params *peer =
+            ngtcp2_conn_get_remote_transport_params(rt->conn);
+        stats->peer_max_datagram_frame_size =
+            peer != NULL ? peer->max_datagram_frame_size : 0;
+    }
     stats->last_datagram_wire_len = rt->last_datagram_wire_len;
     stats->last_quic_packet_len = rt->last_quic_packet_len;
     stats->last_xplus_packet_len = rt->last_xplus_packet_len;
@@ -1291,7 +1322,9 @@ int udpc_hysteria_receive_udp(struct udpc_hysteria_client *client,
                     "timeout waiting for Hysteria UDP DATAGRAM "
                     "(udp_rx=%llu quic_rx=%llu callbacks=%llu queued_datagrams=%llu "
                     "oversize_drop=%llu queue_drop=%llu decode_fail=%llu session_mismatch=%llu "
-                    "fragments_fed=%llu reassembled=%llu last_len=%zu max_len=%zu queue=%zu)",
+                    "fragments_fed=%llu reassembled=%llu last_len=%zu max_len=%zu queue=%zu "
+                    "rx_discard=%llu rx_error=%llu last_udp=%zu max_udp=%zu "
+                    "last_quic=%zu max_quic=%zu local_dgram_tp=%llu peer_dgram_tp=%llu)",
                     (unsigned long long)rt->rx_packets,
                     (unsigned long long)rt->rx_quic_packets,
                     (unsigned long long)rt->datagram_callbacks,
@@ -1304,7 +1337,16 @@ int udpc_hysteria_receive_udp(struct udpc_hysteria_client *client,
                     (unsigned long long)rt->datagram_messages_reassembled,
                     rt->last_callback_datagram_len,
                     rt->max_callback_datagram_len,
-                    rt->datagram_queue_count);
+                    rt->datagram_queue_count,
+                    (unsigned long long)rt->rx_discard_packets,
+                    (unsigned long long)rt->rx_error_packets,
+                    rt->last_rx_wrapped_len,
+                    rt->max_rx_wrapped_len,
+                    rt->last_rx_quic_payload_len,
+                    rt->max_rx_quic_payload_len,
+                    (unsigned long long)rt->local_max_datagram_frame_size,
+                    (unsigned long long)(ngtcp2_conn_get_remote_transport_params(rt->conn) != NULL
+                        ? ngtcp2_conn_get_remote_transport_params(rt->conn)->max_datagram_frame_size : 0));
             }
             return -1;
         }
