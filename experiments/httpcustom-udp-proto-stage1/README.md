@@ -57,7 +57,7 @@ Actions run [#53](https://github.com/winpotatoaja/passwall-ssh-core/actions/runs
 
 The runner verified all four executables with file. The MT7621 build was reported as MIPS32 version 1. It is a cross-compiled candidate only; it has not yet been executed on a physical MT7621 router.
 
-The checker connects to the local SOCKS5 service at 127.0.0.1:1080 by default. It verifies a TCP CONNECT to example.com:80 and then sends DNS, NTP, and STUN over one local UDP ASSOCIATE. The response fields are validated and a PASS line is printed for each check.
+The checker connects to the local SOCKS5 service at 127.0.0.1:1080 by default. Its DNS check automatically reads the router's upstream WAN resolver list from /tmp/resolv.conf.d/resolv.conf.auto (OpenWrt 24.10/25.12), with /tmp/resolv.conf.auto as a legacy fallback. It ignores localhost dnsmasq entries and does not require a manually entered DNS address. It verifies a TCP CONNECT to example.com:80 and then sends DNS, NTP, and STUN over one local UDP ASSOCIATE. The response fields are validated and a PASS line is printed for each check. If the ISP supplies a private resolver reachable only on the local WAN, the remote tunnel server may be unable to reach it; the checker reports that failure instead of silently switching to a public resolver.
 
 The run uploaded artifact httpcustom-udp-socks5-openwrt-46470492109 containing x86_64 and MT7621 tar.gz archives, a README, and SHA256SUMS. Both archive checksums were independently verified after download. Artifact retention is seven days.
 
