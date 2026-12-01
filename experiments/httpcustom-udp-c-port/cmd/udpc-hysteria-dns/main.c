@@ -81,6 +81,44 @@ static int build_dns_txt_query(uint8_t *query, size_t capacity,
     return 0;
 }
 
+static int build_dns_padded_query(uint8_t *query, size_t capacity,
+                                  size_t *query_len, uint16_t *query_id)
+{
+    static const uint8_t qname[] = {
+        6, 'g', 'o', 'o', 'g', 'l', 'e',
+        3, 'c', 'o', 'm', 0
+    };
+    const uint16_t id = 0x4d5b;
+    const size_t padding_len = 1300u;
+    const size_t opt_pos = 12u + sizeof(qname) + 4u;
+    const size_t total_len = opt_pos + 11u + 4u + padding_len;
+
+    if (query == NULL || query_len == NULL || query_id == NULL ||
+        capacity < total_len || padding_len > UINT16_MAX - 4u)
+        return -1;
+
+    memset(query, 0, total_len);
+    write_be16(query, id);
+    write_be16(query + 2, 0x0100);
+    write_be16(query + 4, 1);
+    write_be16(query + 10, 1);
+    memcpy(query + 12, qname, sizeof(qname));
+
+    write_be16(query + 12u + sizeof(qname), 1); /* A */
+    write_be16(query + 14u + sizeof(qname), 1); /* IN */
+
+    query[opt_pos] = 0;
+    write_be16(query + opt_pos + 1u, 41);
+    write_be16(query + opt_pos + 3u, 4096);
+    write_be16(query + opt_pos + 9u, (uint16_t)(4u + padding_len));
+    write_be16(query + opt_pos + 11u, 12); /* EDNS Padding */
+    write_be16(query + opt_pos + 13u, (uint16_t)padding_len);
+
+    *query_len = total_len;
+    *query_id = id;
+    return 0;
+}
+
 static int validate_dns_response(const struct udpc_udp_datagram *response,
                                  uint16_t expected_id)
 {
@@ -124,6 +162,11 @@ int main(void)
     uint16_t txt_query_id = 0;
     uint8_t txt_query_hash[SHA256_DIGEST_LENGTH];
     char txt_hash_hex[SHA256_DIGEST_LENGTH * 2u + 1u];
+    uint8_t padded_query[1400];
+    size_t padded_query_len = 0;
+    uint16_t padded_query_id = 0;
+    uint8_t padded_query_hash[SHA256_DIGEST_LENGTH];
+    char padded_hash_hex[SHA256_DIGEST_LENGTH * 2u + 1u];
     size_t i;
     int txt_rcode;
     const char *probe_host;
@@ -239,6 +282,46 @@ int main(void)
            "rcode=%d connect_ms=%u\n",
            connect_result.session_id, probe_host, txt_query_len, response.data_len,
            txt_rcode, connect_result.elapsed_ms);
+    udpc_udp_datagram_free(&response);
+    memset(&response, 0, sizeof(response));
+
+    if (build_dns_padded_query(padded_query, sizeof(padded_query),
+                               &padded_query_len, &padded_query_id) != 0) {
+        fprintf(stderr, "FAIL: build padded DNS A query\n");
+        goto done;
+    }
+    SHA256(padded_query, padded_query_len, padded_query_hash);
+    for (i = 0; i < SHA256_DIGEST_LENGTH; i++)
+        (void)snprintf(padded_hash_hex + i * 2u, 3u, "%02x", padded_query_hash[i]);
+    frames_queued = 0;
+    if (udpc_hysteria_send_udp(client, probe_host, 53, padded_query, padded_query_len,
+                               &frames_queued, error, sizeof(error)) != 0) {
+        fprintf(stderr, "FAIL: padded outbound DNS send: %s\n", error);
+        goto done;
+    }
+    printf("INFO: padded DNS query id=0x%04x bytes=%zu fragments=%zu sha256=%s\n",
+           padded_query_id, padded_query_len, frames_queued, padded_hash_hex);
+    if (padded_query_len <= 1200u || frames_queued < 2u) {
+        fprintf(stderr, "FAIL: padded DNS query did not force outbound fragmentation "
+                        "(bytes=%zu fragments=%zu)\n",
+                padded_query_len, frames_queued);
+        goto done;
+    }
+    if (udpc_hysteria_receive_udp(client, 8000, &response,
+                                  error, sizeof(error)) != 0) {
+        fprintf(stderr, "FAIL: padded outbound DNS response: %s\n", error);
+        goto done;
+    }
+    txt_rcode = validate_dns_response(&response, padded_query_id);
+    if (response.host_len != probe_host_len ||
+        memcmp(response.host, probe_host, response.host_len) != 0 ||
+        response.port != 53 || txt_rcode < 0) {
+        fprintf(stderr, "FAIL: padded outbound DNS response validation failed\n");
+        goto done;
+    }
+    printf("PASS: Hysteria outbound fragmented UDP request; target=%s:53 "
+           "query_bytes=%zu fragments=%zu response_bytes=%zu rcode=%d\n",
+           probe_host, padded_query_len, frames_queued, response.data_len, txt_rcode);
     success = 1;
 
 done:

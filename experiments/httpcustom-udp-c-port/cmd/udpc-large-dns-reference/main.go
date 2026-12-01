@@ -29,7 +29,10 @@ func paddedDNSQuery(name string, paddingBytes int) (uint16, []byte, error) {
     if _, err := rand.Read(idBytes[:]); err != nil {
         return 0, nil, err
     }
-    id := binary.BigEndian.Uint16(idBytes[:])
+    return paddedDNSQueryWithID(name, binary.BigEndian.Uint16(idBytes[:]), paddingBytes)
+}
+
+func paddedDNSQueryWithID(name string, id uint16, paddingBytes int) (uint16, []byte, error) {
     labels := strings.Split(strings.TrimSuffix(name, "."), ".")
     qname := make([]byte, 0, len(name)+2)
     for _, label := range labels {
@@ -172,4 +175,37 @@ func main() {
     fmt.Printf("PASS: Go inbound fragmented UDP response; target=%s query_bytes=%d response_bytes=%d\n",
         net.JoinHostPort(txtResponse.Host, strconv.Itoa(int(txtResponse.Port))),
         len(txtQuery), len(txtResponse.Data))
+
+    paddedID, paddedQuery, err := paddedDNSQueryWithID("google.com", 0x4d5b, 1300)
+    if err != nil {
+        fmt.Fprintln(os.Stderr, "FAIL: build padded outbound DNS query:", err)
+        os.Exit(1)
+    }
+    paddedHash := sha256.Sum256(paddedQuery)
+    frames, reportedLimit, err := client.SendUDPWithStats(target, paddedQuery)
+    if err != nil {
+        fmt.Fprintln(os.Stderr, "FAIL: Go padded outbound DNS send:", err)
+        os.Exit(1)
+    }
+    fmt.Printf("INFO: padded DNS query id=0x%04x bytes=%d fragments=%d "
+        + "reported_limit=%d sha256=%s\n",
+        paddedID, len(paddedQuery), frames, reportedLimit, hex.EncodeToString(paddedHash[:]))
+    if len(paddedQuery) <= 1200 || frames < 2 {
+        fmt.Fprintf(os.Stderr, "FAIL: padded DNS query did not force outbound fragmentation: bytes=%d fragments=%d\n",
+            len(paddedQuery), frames)
+        os.Exit(1)
+    }
+    paddedResponse, err := client.ReceiveUDP(ctx)
+    if err != nil {
+        fmt.Fprintln(os.Stderr, "FAIL: Go padded DNS response:", err)
+        os.Exit(1)
+    }
+    if err := validateDNS(paddedResponse.Data, paddedID); err != nil {
+        fmt.Fprintln(os.Stderr, "FAIL: Go padded DNS response validation:", err)
+        os.Exit(1)
+    }
+    fmt.Printf("PASS: Go outbound fragmented UDP request; target=%s query_bytes=%d "
+        + "fragments=%d response_bytes=%d\n",
+        net.JoinHostPort(paddedResponse.Host, strconv.Itoa(int(paddedResponse.Port))),
+        len(paddedQuery), frames, len(paddedResponse.Data))
 }
