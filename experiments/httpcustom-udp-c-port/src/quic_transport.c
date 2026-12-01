@@ -1265,7 +1265,7 @@ int udpc_hysteria_receive_udp(struct udpc_hysteria_client *client,
                 free(entry);
                 if (ready) {
                     rt->datagram_messages_reassembled++;
-                    if (error != NULL && error_cap > 0) error[0] = '\\0';
+                    if (error != NULL && error_cap > 0) error[0] = '\0';
                     return 0;
                 }
             } else {
