@@ -74,6 +74,15 @@ struct quic_runtime {
     size_t datagram_queue_bytes;
     uint64_t datagrams_received;
     uint64_t datagrams_accepted;
+    uint64_t datagram_callbacks;
+    uint64_t datagrams_oversize_dropped;
+    uint64_t datagrams_queue_dropped;
+    uint64_t datagrams_decode_failed;
+    uint64_t datagrams_session_mismatch;
+    uint64_t datagram_fragments_fed;
+    uint64_t datagram_messages_reassembled;
+    size_t last_callback_datagram_len;
+    size_t max_callback_datagram_len;
     size_t last_datagram_wire_len;
     size_t last_quic_packet_len;
     size_t last_xplus_packet_len;
@@ -188,14 +197,24 @@ static int quic_recv_datagram_cb(ngtcp2_conn *conn, uint32_t flags,
 
     (void)conn;
     (void)flags;
-    if (rt == NULL || data == NULL || datalen == 0 ||
-        datalen > UDPC_QUIC_RX_DATAGRAM_LIMIT)
+    if (rt == NULL) return 0;
+    rt->datagram_callbacks++;
+    rt->last_callback_datagram_len = datalen;
+    if (datalen > rt->max_callback_datagram_len)
+        rt->max_callback_datagram_len = datalen;
+    if (data == NULL || datalen == 0)
         return 0;
+    if (datalen > UDPC_QUIC_RX_DATAGRAM_LIMIT) {
+        rt->datagrams_oversize_dropped++;
+        return 0;
+    }
 
     if (rt->datagram_queue_count >= UDPC_MAX_QUEUED_DATAGRAMS ||
         datalen > UDPC_MAX_QUEUED_DATAGRAM_BYTES ||
-        rt->datagram_queue_bytes > UDPC_MAX_QUEUED_DATAGRAM_BYTES - datalen)
+        rt->datagram_queue_bytes > UDPC_MAX_QUEUED_DATAGRAM_BYTES - datalen) {
+        rt->datagrams_queue_dropped++;
         return 0;
+    }
 
     entry = (struct udpc_pending_datagram *)calloc(1, sizeof(*entry));
     if (entry == NULL) return NGTCP2_ERR_CALLBACK_FAILURE;
@@ -345,11 +364,8 @@ static int initialize_ngtcp2(struct quic_runtime *rt, const char *server_name,
     params.initial_max_streams_uni = 16;
     params.max_idle_timeout = UDPC_QUIC_IDLE_TIMEOUT_MS * NGTCP2_MILLISECONDS;
     params.active_connection_id_limit = 7;
-    /*
-     * This advertises how much the client can RECEIVE, not its preferred
-     * outgoing packet size. The RX callback/queue can safely bound up to 64 KiB.
-     */
-    params.max_datagram_frame_size = UDPC_QUIC_RX_DATAGRAM_LIMIT;
+    /* Match the proven Go client: MaxDatagramFrameSize = 1200 bytes. */
+    params.max_datagram_frame_size = UDPC_QUIC_DATAGRAM_LIMIT;
 
     rv = ngtcp2_conn_client_new(&rt->conn, &dcid, &scid, &rt->path,
                                 NGTCP2_PROTO_VER_V1, &callbacks, &settings,
@@ -986,6 +1002,15 @@ void udpc_hysteria_get_transport_stats(
     stats->quic_rx_packets = rt->rx_quic_packets;
     stats->datagrams_received = rt->datagrams_received;
     stats->datagrams_accepted = rt->datagrams_accepted;
+    stats->datagram_callbacks = rt->datagram_callbacks;
+    stats->datagrams_oversize_dropped = rt->datagrams_oversize_dropped;
+    stats->datagrams_queue_dropped = rt->datagrams_queue_dropped;
+    stats->datagrams_decode_failed = rt->datagrams_decode_failed;
+    stats->datagrams_session_mismatch = rt->datagrams_session_mismatch;
+    stats->datagram_fragments_fed = rt->datagram_fragments_fed;
+    stats->datagram_messages_reassembled = rt->datagram_messages_reassembled;
+    stats->last_callback_datagram_len = rt->last_callback_datagram_len;
+    stats->max_callback_datagram_len = rt->max_callback_datagram_len;
     stats->last_datagram_wire_len = rt->last_datagram_wire_len;
     stats->last_quic_packet_len = rt->last_quic_packet_len;
     stats->last_xplus_packet_len = rt->last_xplus_packet_len;
@@ -1227,7 +1252,12 @@ int udpc_hysteria_receive_udp(struct udpc_hysteria_client *client,
             struct udpc_udp_datagram fragment;
             int ready = 0;
             int decoded = udpc_decode_udp_datagram(entry->data, entry->len, &fragment);
-            if (decoded == 0 && fragment.session_id == client->session_id) {
+            if (decoded != 0) {
+                rt->datagrams_decode_failed++;
+            } else if (fragment.session_id != client->session_id) {
+                rt->datagrams_session_mismatch++;
+            } else {
+                rt->datagram_fragments_fed++;
                 if (udpc_defragger_feed(rt->defragger, &fragment,
                         monotonic_ns() / NGTCP2_MILLISECONDS, result, &ready) != 0) {
                     free(entry->data);
@@ -1238,6 +1268,7 @@ int udpc_hysteria_receive_udp(struct udpc_hysteria_client *client,
                 free(entry->data);
                 free(entry);
                 if (ready) {
+                    rt->datagram_messages_reassembled++;
                     if (error != NULL && error_cap > 0) error[0] = '\0';
                     return 0;
                 }
@@ -1251,10 +1282,21 @@ int udpc_hysteria_receive_udp(struct udpc_hysteria_client *client,
             if (error != NULL && error_cap > 0) {
                 (void)snprintf(error, error_cap,
                     "timeout waiting for Hysteria UDP DATAGRAM "
-                    "(udp_rx=%llu quic_rx=%llu datagrams=%llu queued=%zu)",
+                    "(udp_rx=%llu quic_rx=%llu callbacks=%llu queued_datagrams=%llu "
+                    "oversize_drop=%llu queue_drop=%llu decode_fail=%llu session_mismatch=%llu "
+                    "fragments_fed=%llu reassembled=%llu last_len=%zu max_len=%zu queue=%zu)",
                     (unsigned long long)rt->rx_packets,
                     (unsigned long long)rt->rx_quic_packets,
+                    (unsigned long long)rt->datagram_callbacks,
                     (unsigned long long)rt->datagrams_received,
+                    (unsigned long long)rt->datagrams_oversize_dropped,
+                    (unsigned long long)rt->datagrams_queue_dropped,
+                    (unsigned long long)rt->datagrams_decode_failed,
+                    (unsigned long long)rt->datagrams_session_mismatch,
+                    (unsigned long long)rt->datagram_fragments_fed,
+                    (unsigned long long)rt->datagram_messages_reassembled,
+                    rt->last_callback_datagram_len,
+                    rt->max_callback_datagram_len,
                     rt->datagram_queue_count);
             }
             return -1;

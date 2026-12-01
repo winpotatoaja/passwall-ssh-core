@@ -29,6 +29,15 @@ struct udpc_hysteria_transport_stats {
     uint64_t quic_rx_packets;
     uint64_t datagrams_received;
     uint64_t datagrams_accepted;
+    uint64_t datagram_callbacks;
+    uint64_t datagrams_oversize_dropped;
+    uint64_t datagrams_queue_dropped;
+    uint64_t datagrams_decode_failed;
+    uint64_t datagrams_session_mismatch;
+    uint64_t datagram_fragments_fed;
+    uint64_t datagram_messages_reassembled;
+    size_t last_callback_datagram_len;
+    size_t max_callback_datagram_len;
     size_t last_datagram_wire_len;
     size_t last_quic_packet_len;
     size_t last_xplus_packet_len;
