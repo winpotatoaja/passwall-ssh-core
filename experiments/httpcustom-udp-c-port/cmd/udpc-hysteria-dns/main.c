@@ -237,8 +237,8 @@ int main(void)
     printf("PASS: Hysteria inbound fragmented UDP response reassembled; "
            "session_id=%u target=%s:53 query_bytes=%zu response_bytes=%zu "
            "rcode=%d connect_ms=%u\n",
-           connect_result.session_id, txt_query_len, response.data_len,
-           probe_host, txt_rcode, connect_result.elapsed_ms);
+           connect_result.session_id, probe_host, txt_query_len, response.data_len,
+           txt_rcode, connect_result.elapsed_ms);
     success = 1;
 
 done:
