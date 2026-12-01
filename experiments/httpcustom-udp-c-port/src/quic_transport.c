@@ -34,6 +34,17 @@ struct quic_runtime {
     struct udpc_quic_tls tls;
     struct udpc_port_hopper hopper;
     int handshake_complete;
+    int64_t control_stream_id;
+    int64_t udp_stream_id;
+    uint8_t control_rx[19u + UINT16_MAX];
+    size_t control_rx_len;
+    uint8_t udp_rx[7u + UINT16_MAX];
+    size_t udp_rx_len;
+    uint8_t *control_tx;
+    size_t control_tx_len;
+    uint32_t session_id;
+    uint64_t server_send_bps;
+    uint64_t server_recv_bps;
     char callback_error[256];
     uint64_t tx_packets;
     uint64_t rx_packets;
@@ -146,6 +157,62 @@ static int quic_recv_datagram_cb(ngtcp2_conn *conn, uint32_t flags,
     return 0;
 }
 
+static int quic_recv_stream_data_cb(ngtcp2_conn *conn, uint32_t flags,
+                                    int64_t stream_id, uint64_t offset,
+                                    const uint8_t *data, size_t datalen,
+                                    void *user_data, void *stream_user_data)
+{
+    struct quic_runtime *rt = (struct quic_runtime *)user_data;
+    uint8_t *buffer = NULL;
+    size_t *buffer_len = NULL;
+    size_t capacity = 0;
+    size_t start, end, overlap;
+
+    (void)conn;
+    (void)flags;
+    (void)stream_user_data;
+
+    if (stream_id == rt->control_stream_id) {
+        buffer = rt->control_rx;
+        buffer_len = &rt->control_rx_len;
+        capacity = sizeof(rt->control_rx);
+    } else if (stream_id == rt->udp_stream_id) {
+        buffer = rt->udp_rx;
+        buffer_len = &rt->udp_rx_len;
+        capacity = sizeof(rt->udp_rx);
+    } else {
+        return 0;
+    }
+
+#if SIZE_MAX < UINT64_MAX
+    if (offset > SIZE_MAX) {
+        set_error(rt->callback_error, sizeof(rt->callback_error), "QUIC stream offset overflow");
+        return NGTCP2_ERR_CALLBACK_FAILURE;
+    }
+#endif
+    start = (size_t)offset;
+    if (datalen > SIZE_MAX - start) {
+        set_error(rt->callback_error, sizeof(rt->callback_error), "QUIC stream data length overflow");
+        return NGTCP2_ERR_CALLBACK_FAILURE;
+    }
+    end = start + datalen;
+    if (end > capacity || start > *buffer_len) {
+        set_error(rt->callback_error, sizeof(rt->callback_error), "QUIC stream response exceeds buffer or has a gap");
+        return NGTCP2_ERR_CALLBACK_FAILURE;
+    }
+
+    overlap = (*buffer_len > start) ? *buffer_len - start : 0;
+    if (overlap > datalen) overlap = datalen;
+    if (overlap > 0 && memcmp(buffer + start, data, overlap) != 0) {
+        set_error(rt->callback_error, sizeof(rt->callback_error), "QUIC stream overlap mismatch");
+        return NGTCP2_ERR_CALLBACK_FAILURE;
+    }
+    if (datalen > overlap)
+        memcpy(buffer + start + overlap, data + overlap, datalen - overlap);
+    if (end > *buffer_len) *buffer_len = end;
+    return 0;
+}
+
 static int quic_handshake_completed_cb(ngtcp2_conn *conn, void *user_data)
 {
     struct quic_runtime *rt = (struct quic_runtime *)user_data;
@@ -171,6 +238,7 @@ static int initialize_ngtcp2(struct quic_runtime *rt, const char *server_name,
     memset(&callbacks, 0, sizeof(callbacks));
     callbacks.client_initial = ngtcp2_crypto_client_initial_cb;
     callbacks.recv_crypto_data = ngtcp2_crypto_recv_crypto_data_cb;
+    callbacks.recv_stream_data = quic_recv_stream_data_cb;
     callbacks.handshake_completed = quic_handshake_completed_cb;
     callbacks.encrypt = ngtcp2_crypto_encrypt_cb;
     callbacks.decrypt = ngtcp2_crypto_decrypt_cb;
@@ -231,6 +299,7 @@ static int initialize_ngtcp2(struct quic_runtime *rt, const char *server_name,
     if (udpc_quic_tls_init(&rt->tls, server_name, allow_insecure,
                            error, error_cap) != 0) return -1;
     if (udpc_quic_tls_bind(&rt->tls, rt->conn, error, error_cap) != 0) return -1;
+    ngtcp2_conn_set_keep_alive_timeout(rt->conn, 12 * NGTCP2_SECONDS);
     return 0;
 }
 
