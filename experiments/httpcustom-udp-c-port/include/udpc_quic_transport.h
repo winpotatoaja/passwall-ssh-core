@@ -2,6 +2,7 @@
 #define UDPC_QUIC_TRANSPORT_H
 #include <stddef.h>
 #include <stdint.h>
+#include "udpc_protocol.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -23,7 +24,6 @@ int udpc_quic_handshake_run(const struct udpc_quic_handshake_config *config,
                             char *error, size_t error_cap);
 
 struct udpc_hysteria_client;
-struct udpc_udp_datagram;
 struct udpc_hysteria_config {
     struct udpc_quic_handshake_config transport;
     const char *username;
