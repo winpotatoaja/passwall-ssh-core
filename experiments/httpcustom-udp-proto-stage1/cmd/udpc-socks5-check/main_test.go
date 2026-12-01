@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"net"
+	"os"
 	"testing"
 	"time"
 )
@@ -98,5 +99,86 @@ func TestValidateSTUNResponse(t *testing.T) {
 	}
 	if !ip.Equal(net.IPv4(203, 0, 113, 7)) || port != 54321 {
 		t.Fatalf("mapped address = %s:%d", ip, port)
+	}
+}
+
+
+func TestDiscoverSystemDNSResolversPrefersOpenWrtWANFile(t *testing.T) {
+	files := map[string][]byte{
+		"/tmp/resolv.conf.d/resolv.conf.auto": []byte(
+			"# Interface wan\\nnameserver 198.51.100.53\\nnameserver 2001:db8::53\\n",
+		),
+		"/tmp/resolv.conf.auto": []byte("nameserver 203.0.113.53\\n"),
+		"/etc/resolv.conf":      []byte("nameserver 127.0.0.1\\n"),
+	}
+	readFile := func(path string) ([]byte, error) {
+		if data, ok := files[path]; ok {
+			return data, nil
+		}
+		return nil, os.ErrNotExist
+	}
+
+	got, source, err := discoverSystemDNSResolversFrom(readFile, systemDNSResolverFiles[:3])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if source != "/tmp/resolv.conf.d/resolv.conf.auto" {
+		t.Fatalf("source = %q, want OpenWrt WAN resolver file", source)
+	}
+	want := []string{"198.51.100.53:53", "[2001:db8::53]:53"}
+	if len(got) != len(want) {
+		t.Fatalf("resolvers = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("resolvers = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestDiscoverSystemDNSResolversSkipsDnsmasqLoopbackAndFallsBack(t *testing.T) {
+	files := map[string][]byte{
+		"/tmp/resolv.conf.d/resolv.conf.auto": []byte(
+			"nameserver 127.0.0.1\\nnameserver ::1\\n",
+		),
+		"/tmp/resolv.conf.auto": []byte(
+			"nameserver 192.0.2.53\\nnameserver 192.0.2.53\\nnameserver 192.0.2.54\\n",
+		),
+	}
+	readFile := func(path string) ([]byte, error) {
+		if data, ok := files[path]; ok {
+			return data, nil
+		}
+		return nil, os.ErrNotExist
+	}
+
+	got, source, err := discoverSystemDNSResolversFrom(readFile, systemDNSResolverFiles[:2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if source != "/tmp/resolv.conf.auto" {
+		t.Fatalf("source = %q, want legacy OpenWrt resolver file", source)
+	}
+	want := []string{"192.0.2.53:53", "192.0.2.54:53"}
+	if len(got) != len(want) {
+		t.Fatalf("resolvers = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("resolvers = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestDiscoverSystemDNSResolversRejectsOnlyLoopback(t *testing.T) {
+	readFile := func(path string) ([]byte, error) {
+		if path == "/etc/resolv.conf" {
+			return []byte("nameserver 127.0.0.1\\nnameserver ::1\\n"), nil
+		}
+		return nil, os.ErrNotExist
+	}
+	_, _, err := discoverSystemDNSResolversFrom(readFile, []string{"/etc/resolv.conf"})
+	if err == nil {
+		t.Fatal("expected an error when only local loopback DNS is configured")
 	}
 }
