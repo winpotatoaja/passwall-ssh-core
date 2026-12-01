@@ -87,7 +87,7 @@ func main() {
     }
     defer client.Close()
 
-    id, query, err := paddedDNSQuery("example.com", 468)
+    id, query, err := paddedDNSQuery("example.com", 656)
     if err != nil {
         fmt.Fprintln(os.Stderr, "FAIL: build Go DNS query:", err)
         os.Exit(1)
@@ -109,7 +109,7 @@ func main() {
         fmt.Fprintln(os.Stderr, "FAIL: Go DNS response validation")
         os.Exit(1)
     }
-    fmt.Printf("PASS: Go live 512-byte padded UDP DNS; target=%s query_bytes=%d reply_bytes=%d\n",
+    fmt.Printf("PASS: Go live 700-byte padded UDP DNS; target=%s query_bytes=%d reply_bytes=%d\n",
         net.JoinHostPort(response.Host, strconv.Itoa(int(response.Port))),
         len(query), len(response.Data))
 }
