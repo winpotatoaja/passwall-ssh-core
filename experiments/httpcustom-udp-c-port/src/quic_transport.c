@@ -35,6 +35,7 @@ struct udpc_pending_datagram {
 /* Match the Go client: QUIC packet overhead reserve plus DATAGRAM type/length. */
 #define UDPC_QUIC_DATAGRAM_FRAME_HEADER 3u
 #define UDPC_DATAGRAM_FRAME_OVERHEAD 64u
+#define UDPC_HYSTERIA_DATAGRAM_PAYLOAD_BUDGET 1000u
 #define UDPC_DATAGRAM_OPERATION_TIMEOUT_MS 8000u
 
 struct quic_runtime {
@@ -1092,6 +1093,9 @@ int udpc_hysteria_send_udp(struct udpc_hysteria_client *client,
     }
     max_wire_size -= UDPC_QUIC_DATAGRAM_FRAME_HEADER +
                      UDPC_DATAGRAM_FRAME_OVERHEAD;
+    /* Diagnostic conservative cap: test actual QUIC/XPlus path below MTU headroom. */
+    if (max_wire_size > UDPC_HYSTERIA_DATAGRAM_PAYLOAD_BUDGET)
+        max_wire_size = UDPC_HYSTERIA_DATAGRAM_PAYLOAD_BUDGET;
 
     memset(&input, 0, sizeof(input));
     input.session_id = client->session_id;

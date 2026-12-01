@@ -9,7 +9,7 @@ import (
 )
 
 const querySize = 1177
-const fragmentBudget = 1133
+const fragmentBudget = 1000
 
 func buildProbeQuery() []byte {
     headerAndQuestion := []byte{

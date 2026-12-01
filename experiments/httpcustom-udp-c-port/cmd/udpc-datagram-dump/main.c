@@ -5,7 +5,7 @@
 #include <string.h>
 
 #define PROBE_QUERY_SIZE 1177u
-#define PROBE_FRAGMENT_BUDGET 1133u
+#define PROBE_FRAGMENT_BUDGET 1000u
 #define PROBE_HOST "1.1.1.1"
 
 static void write_be16(uint8_t *out, uint16_t value)
