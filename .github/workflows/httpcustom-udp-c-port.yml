@@ -31,14 +31,39 @@ jobs:
       - name: Compile and test ngtcp2 GnuTLS TLS adapter
         working-directory: experiments/httpcustom-udp-c-port
         run: make -f quic.mk test-quic
-      - name: Build C QUIC handshake client
+      - name: Build C QUIC and Hysteria clients
         working-directory: experiments/httpcustom-udp-c-port
-        run: make -f quic-runtime.mk build-quic-handshake test-quic-transport
+        run: |
+          make -f quic-runtime.mk build-quic-handshake test-quic-transport
+          make -f quic-runtime.mk build-hysteria-connect test-hysteria-client
       - name: Test live QUIC TLS handshake against FastSSH
         working-directory: experiments/httpcustom-udp-c-port
         timeout-minutes: 1
         run: |
           timeout 20s .build/udpc-quic-handshake 23.158.72.132 1-65535 - true
+      - name: Verify Hysteria live-test credentials
+        env:
+          HC_UDP_USERNAME: \${{ secrets.HC_UDP_USERNAME }}
+          HC_UDP_PASSWORD: \${{ secrets.HC_UDP_PASSWORD }}
+        run: |
+          if [ -z "$HC_UDP_USERNAME" ] || [ -z "$HC_UDP_PASSWORD" ]; then
+            echo "::error::HC_UDP_USERNAME or HC_UDP_PASSWORD repository secret is missing."
+            exit 1
+          fi
+          echo "Hysteria test credentials are configured (values hidden)."
+      - name: Test native Hysteria authentication and UDP association
+        working-directory: experiments/httpcustom-udp-c-port
+        timeout-minutes: 1
+        env:
+          HC_UDP_SERVER: "23.158.72.132"
+          HC_UDP_PORTS: "1-65535"
+          HC_UDP_ALLOW_INSECURE: "true"
+          HC_UDP_SEND_BPS: "10000000"
+          HC_UDP_RECV_BPS: "10000000"
+          HC_UDP_USERNAME: \${{ secrets.HC_UDP_USERNAME }}
+          HC_UDP_PASSWORD: \${{ secrets.HC_UDP_PASSWORD }}
+        run: |
+          timeout 20s .build/udpc-hysteria-connect
       - name: Run address and undefined-behavior sanitizers on protocol codecs
         working-directory: experiments/httpcustom-udp-c-port
         run: |

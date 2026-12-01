@@ -382,10 +382,385 @@ static void cleanup_runtime(struct quic_runtime *rt)
         ngtcp2_conn_del(rt->conn);
         rt->conn = NULL;
     }
+    if (rt->control_tx != NULL) {
+        memset(rt->control_tx, 0, rt->control_tx_len);
+        free(rt->control_tx);
+        rt->control_tx = NULL;
+    }
     udpc_quic_tls_destroy(&rt->tls);
     if (rt->fd >= 0) close(rt->fd);
     rt->fd = -1;
     udpc_port_hopper_destroy(&rt->hopper);
+}
+
+struct udpc_hysteria_client {
+    struct quic_runtime rt;
+    uint32_t session_id;
+};
+
+static const uint8_t udpc_udp_association_request_bytes[5] = {1, 0, 0, 0, 0};
+
+static int prepare_runtime(struct quic_runtime *rt,
+                           const struct udpc_quic_handshake_config *config,
+                           char *error, size_t error_cap)
+{
+    uint16_t *ports = NULL;
+    size_t port_count = 0;
+    uint8_t random_start[4];
+    size_t start_index;
+    const char *server_name;
+
+    if (rt == NULL || config == NULL || config->server_host == NULL ||
+        config->server_host[0] == '\0' || config->port_spec == NULL ||
+        config->port_spec[0] == '\0') {
+        set_error(error, error_cap, "server host and UDP port specification are required");
+        return -1;
+    }
+
+    memset(rt, 0, sizeof(*rt));
+    rt->fd = -1;
+    rt->control_stream_id = -1;
+    rt->udp_stream_id = -1;
+
+    server_name = (config->server_name != NULL && config->server_name[0] != '\0')
+                    ? config->server_name : config->server_host;
+    if (udpc_parse_port_spec(config->port_spec, &ports, &port_count) != 0) {
+        set_error(error, error_cap, "invalid UDP port specification");
+        return -1;
+    }
+    if (resolve_server_ipv4(config->server_host, &rt->server_addr, error, error_cap) != 0) {
+        free(ports);
+        return -1;
+    }
+    if (gnutls_rnd(GNUTLS_RND_NONCE, random_start, sizeof(random_start)) < 0) {
+        free(ports);
+        set_error(error, error_cap, "generate initial port hop index");
+        return -1;
+    }
+    start_index = ((size_t)random_start[0] << 24) |
+                  ((size_t)random_start[1] << 16) |
+                  ((size_t)random_start[2] << 8) | random_start[3];
+    start_index %= port_count;
+    udpc_port_hopper_init(&rt->hopper, ports, port_count, start_index);
+
+    if (create_udp_socket(rt, error, error_cap) != 0) return -1;
+    rt->logical_remote = rt->server_addr;
+    rt->logical_remote.sin_port = htons(rt->hopper.ports[0]);
+
+    if (initialize_ngtcp2(rt, server_name, config->allow_insecure,
+                          error, error_cap) != 0) return -1;
+    if (flush_quic_packets(rt, error, error_cap) != 0) return -1;
+    return 0;
+}
+
+static int pump_quic_event(struct quic_runtime *rt, uint64_t deadline_ns,
+                           char *error, size_t error_cap)
+{
+    uint64_t expiry = ngtcp2_conn_get_expiry(rt->conn);
+    uint64_t wait_until = deadline_ns;
+    int ready;
+
+    if (expiry < wait_until) wait_until = expiry;
+    ready = wait_for_quic_event(rt, wait_until);
+    if (ready < 0) {
+        if (error && error_cap)
+            (void)snprintf(error, error_cap, "poll UDP socket: %s", strerror(errno));
+        return -1;
+    }
+    if (ready > 0 && receive_quic_packet(rt, error, error_cap) != 0)
+        return -1;
+
+    if (expiry != UINT64_MAX && monotonic_ns() >= expiry) {
+        int rv = ngtcp2_conn_handle_expiry(rt->conn, monotonic_ns());
+        if (rv != 0) {
+            if (error && error_cap)
+                (void)snprintf(error, error_cap, "QUIC timer expiry: %s", ngtcp2_strerror(rv));
+            return -1;
+        }
+    }
+    if (rt->callback_error[0] != '\0') {
+        set_error(error, error_cap, rt->callback_error);
+        return -1;
+    }
+    return flush_quic_packets(rt, error, error_cap);
+}
+
+static int wait_for_quic_handshake(struct quic_runtime *rt, uint64_t start_ns,
+                                   unsigned int timeout_ms,
+                                   char *error, size_t error_cap)
+{
+    while (!rt->handshake_complete && elapsed_ms(start_ns) < timeout_ms) {
+        uint64_t deadline_ns = start_ns + (uint64_t)timeout_ms * NGTCP2_MILLISECONDS;
+        if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0)
+            return -1;
+    }
+    if (!rt->handshake_complete) {
+        set_error(error, error_cap, "QUIC TLS handshake timed out");
+        return -1;
+    }
+    return 0;
+}
+
+static int write_stream_request(struct quic_runtime *rt, int64_t stream_id,
+                                const uint8_t *data, size_t datalen,
+                                uint64_t deadline_ns,
+                                char *error, size_t error_cap)
+{
+    size_t offset = 0;
+    unsigned int attempts = 0;
+
+    while (offset < datalen) {
+        uint8_t packet[UDPC_QUIC_MAX_PACKET];
+        ngtcp2_pkt_info pi;
+        ngtcp2_ssize accepted = -1;
+        ngtcp2_ssize nwrite;
+        uint64_t now = monotonic_ns();
+
+        if (now >= deadline_ns) {
+            set_error(error, error_cap, "timeout writing Hysteria control stream");
+            return -1;
+        }
+        if (++attempts > 512) {
+            set_error(error, error_cap, "too many attempts writing Hysteria control stream");
+            return -1;
+        }
+
+        memset(&pi, 0, sizeof(pi));
+        nwrite = ngtcp2_conn_write_stream(rt->conn, &rt->path, &pi,
+                                          packet, sizeof(packet), &accepted,
+                                          0, stream_id, data + offset,
+                                          datalen - offset, now);
+        if (nwrite == NGTCP2_ERR_STREAM_DATA_BLOCKED ||
+            nwrite == NGTCP2_ERR_STREAM_ID_BLOCKED) {
+            if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0)
+                return -1;
+            continue;
+        }
+        if (nwrite < 0) {
+            if (error && error_cap)
+                (void)snprintf(error, error_cap, "ngtcp2_conn_write_stream: %s",
+                               ngtcp2_strerror((int)nwrite));
+            return -1;
+        }
+        if (accepted > 0) {
+            if ((uint64_t)accepted > datalen - offset) {
+                set_error(error, error_cap, "ngtcp2 accepted too many stream bytes");
+                return -1;
+            }
+            offset += (size_t)accepted;
+        }
+        if (nwrite > 0) {
+            if (send_quic_packet(rt, packet, (size_t)nwrite, error, error_cap) != 0)
+                return -1;
+            ngtcp2_conn_update_pkt_tx_time(rt->conn, now);
+        }
+        if (nwrite == 0) {
+            if (flush_quic_packets(rt, error, error_cap) != 0)
+                return -1;
+            if (accepted <= 0 && pump_quic_event(rt, deadline_ns, error, error_cap) != 0)
+                return -1;
+        }
+    }
+    return flush_quic_packets(rt, error, error_cap);
+}
+
+static uint16_t read_be16(const uint8_t *p)
+{
+    return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
+}
+
+static int wait_for_response(struct quic_runtime *rt,
+                             uint8_t *buffer, size_t *received,
+                             size_t header_len, size_t msg_len_offset,
+                             uint64_t deadline_ns,
+                             size_t *response_len,
+                             char *error, size_t error_cap)
+{
+    size_t needed;
+    while (*received < header_len) {
+        if (monotonic_ns() >= deadline_ns) {
+            set_error(error, error_cap, "timeout waiting for Hysteria stream response header");
+            return -1;
+        }
+        if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0) return -1;
+    }
+    needed = header_len + (size_t)read_be16(buffer + msg_len_offset);
+    if (needed > (header_len == 19 ? sizeof(rt->control_rx) : sizeof(rt->udp_rx))) {
+        set_error(error, error_cap, "Hysteria stream response length exceeds buffer");
+        return -1;
+    }
+    while (*received < needed) {
+        if (monotonic_ns() >= deadline_ns) {
+            set_error(error, error_cap, "timeout waiting for Hysteria stream response payload");
+            return -1;
+        }
+        if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0) return -1;
+    }
+    *response_len = needed;
+    return 0;
+}
+
+int udpc_hysteria_connect(const struct udpc_hysteria_config *config,
+                          struct udpc_hysteria_client **client_out,
+                          struct udpc_hysteria_result *result,
+                          char *error, size_t error_cap)
+{
+    struct udpc_hysteria_client *client;
+    struct quic_runtime *rt;
+    struct udpc_client_hello hello;
+    struct udpc_server_hello server_hello;
+    struct udpc_udp_association_response association;
+    size_t hello_capacity, response_len;
+    size_t username_len, password_len;
+    int64_t stream_id;
+    uint64_t start_ns, deadline_ns;
+    unsigned int timeout_ms;
+    uint64_t send_bps, recv_bps;
+
+    if (client_out != NULL) *client_out = NULL;
+    if (result != NULL) memset(result, 0, sizeof(*result));
+    if (config == NULL || client_out == NULL ||
+        config->transport.server_host == NULL ||
+        config->transport.port_spec == NULL ||
+        config->username == NULL || config->password == NULL ||
+        config->username[0] == '\0' || config->password[0] == '\0') {
+        set_error(error, error_cap, "server, UDP ports, username, and password are required");
+        return -1;
+    }
+
+    client = (struct udpc_hysteria_client *)calloc(1, sizeof(*client));
+    if (client == NULL) {
+        set_error(error, error_cap, "allocate Hysteria client");
+        return -1;
+    }
+    rt = &client->rt;
+    rt->fd = -1;
+    timeout_ms = config->transport.timeout_ms ? config->transport.timeout_ms : 10000u;
+
+    if (prepare_runtime(rt, &config->transport, error, error_cap) != 0)
+        goto fail;
+    start_ns = monotonic_ns();
+    if (wait_for_quic_handshake(rt, start_ns, timeout_ms, error, error_cap) != 0)
+        goto fail;
+
+    username_len = strlen(config->username);
+    password_len = strlen(config->password);
+    if (username_len > UINT16_MAX || password_len > UINT16_MAX ||
+        username_len > SIZE_MAX - 21u || password_len > SIZE_MAX - 21u - username_len) {
+        set_error(error, error_cap, "username or password is too long");
+        goto fail;
+    }
+    hello_capacity = 21u + username_len + password_len;
+    rt->control_tx = (uint8_t *)malloc(hello_capacity);
+    if (rt->control_tx == NULL) {
+        set_error(error, error_cap, "allocate Hysteria ClientHello");
+        goto fail;
+    }
+
+    send_bps = config->send_bps ? config->send_bps : 10000000u;
+    recv_bps = config->recv_bps ? config->recv_bps : 10000000u;
+    hello.send_bps = send_bps;
+    hello.recv_bps = recv_bps;
+    hello.user = (const uint8_t *)config->username;
+    hello.user_len = username_len;
+    hello.auth = (const uint8_t *)config->password;
+    hello.auth_len = password_len;
+    if (udpc_encode_client_hello(&hello, rt->control_tx, hello_capacity,
+                                 &rt->control_tx_len) != 0) {
+        set_error(error, error_cap, "encode native Hysteria ClientHello");
+        goto fail;
+    }
+
+    if (ngtcp2_conn_open_bidi_stream(rt->conn, &stream_id, NULL) != 0) {
+        set_error(error, error_cap, "open Hysteria control stream");
+        goto fail;
+    }
+    rt->control_stream_id = stream_id;
+    rt->control_rx_len = 0;
+    deadline_ns = monotonic_ns() + (uint64_t)timeout_ms * NGTCP2_MILLISECONDS;
+    if (write_stream_request(rt, stream_id, rt->control_tx, rt->control_tx_len,
+                             deadline_ns, error, error_cap) != 0)
+        goto fail;
+    if (wait_for_response(rt, rt->control_rx, &rt->control_rx_len,
+                          19, 17, deadline_ns, &response_len,
+                          error, error_cap) != 0)
+        goto fail;
+
+    if (udpc_decode_server_hello(rt->control_rx, response_len, &server_hello) != 0) {
+        set_error(error, error_cap, "decode Hysteria ServerHello");
+        goto fail;
+    }
+    rt->server_send_bps = server_hello.send_bps;
+    rt->server_recv_bps = server_hello.recv_bps;
+    if (!server_hello.accepted) {
+        if (error && error_cap)
+            (void)snprintf(error, error_cap, "FastSSH rejected ClientHello: %.*s",
+                           (int)server_hello.message_len,
+                           server_hello.message_len ? (const char *)server_hello.message : "");
+        goto fail;
+    }
+
+    if (ngtcp2_conn_open_bidi_stream(rt->conn, &stream_id, NULL) != 0) {
+        set_error(error, error_cap, "open Hysteria UDP association stream");
+        goto fail;
+    }
+    rt->udp_stream_id = stream_id;
+    rt->udp_rx_len = 0;
+    deadline_ns = monotonic_ns() + (uint64_t)timeout_ms * NGTCP2_MILLISECONDS;
+    if (write_stream_request(rt, stream_id, udpc_udp_association_request_bytes,
+                             sizeof(udpc_udp_association_request_bytes),
+                             deadline_ns, error, error_cap) != 0)
+        goto fail;
+    if (wait_for_response(rt, rt->udp_rx, &rt->udp_rx_len,
+                          7, 5, deadline_ns, &response_len,
+                          error, error_cap) != 0)
+        goto fail;
+
+    if (udpc_decode_udp_association_response(rt->udp_rx, response_len,
+                                             &association) != 0) {
+        set_error(error, error_cap, "decode Hysteria UDP association response");
+        goto fail;
+    }
+    if (!association.accepted) {
+        if (error && error_cap)
+            (void)snprintf(error, error_cap, "FastSSH rejected UDP association: %.*s",
+                           (int)association.message_len,
+                           association.message_len ? (const char *)association.message : "");
+        goto fail;
+    }
+
+    rt->session_id = association.session_id;
+    client->session_id = association.session_id;
+    if (result != NULL) {
+        result->session_id = association.session_id;
+        result->client_send_bps = send_bps;
+        result->client_recv_bps = recv_bps;
+        result->server_send_bps = server_hello.send_bps;
+        result->server_recv_bps = server_hello.recv_bps;
+        result->tx_packets = rt->tx_packets;
+        result->rx_packets = rt->rx_packets;
+        result->elapsed_ms = elapsed_ms(start_ns);
+    }
+    if (error != NULL && error_cap > 0) error[0] = '\0';
+    *client_out = client;
+    return 0;
+
+fail:
+    cleanup_runtime(rt);
+    free(client);
+    return -1;
+}
+
+void udpc_hysteria_close(struct udpc_hysteria_client *client)
+{
+    if (client == NULL) return;
+    cleanup_runtime(&client->rt);
+    free(client);
+}
+
+uint32_t udpc_hysteria_session_id(const struct udpc_hysteria_client *client)
+{
+    return client ? client->session_id : 0;
 }
 
 int udpc_quic_handshake_run(const struct udpc_quic_handshake_config *config,

@@ -21,6 +21,31 @@ struct udpc_quic_handshake_result {
 int udpc_quic_handshake_run(const struct udpc_quic_handshake_config *config,
                             struct udpc_quic_handshake_result *result,
                             char *error, size_t error_cap);
+
+struct udpc_hysteria_client;
+struct udpc_hysteria_config {
+    struct udpc_quic_handshake_config transport;
+    const char *username;
+    const char *password;
+    uint64_t send_bps;
+    uint64_t recv_bps;
+};
+struct udpc_hysteria_result {
+    uint32_t session_id;
+    uint64_t client_send_bps;
+    uint64_t client_recv_bps;
+    uint64_t server_send_bps;
+    uint64_t server_recv_bps;
+    uint64_t tx_packets;
+    uint64_t rx_packets;
+    unsigned int elapsed_ms;
+};
+int udpc_hysteria_connect(const struct udpc_hysteria_config *config,
+                          struct udpc_hysteria_client **client_out,
+                          struct udpc_hysteria_result *result,
+                          char *error, size_t error_cap);
+void udpc_hysteria_close(struct udpc_hysteria_client *client);
+uint32_t udpc_hysteria_session_id(const struct udpc_hysteria_client *client);
 #ifdef __cplusplus
 }
 #endif
