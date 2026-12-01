@@ -40,7 +40,7 @@ jobs:
         working-directory: experiments/httpcustom-udp-c-port
         run: |
           make -f quic-runtime.mk build-quic-handshake test-quic-transport
-          make -f quic-runtime.mk build-hysteria-connect build-hello-dump build-hysteria-dns test-hysteria-client test-hysteria-datagram
+          make -f quic-runtime.mk build-hysteria-connect build-hello-dump build-hysteria-dns build-datagram-dump test-hysteria-client test-hysteria-datagram
       - name: Test live QUIC TLS handshake against FastSSH
         working-directory: experiments/httpcustom-udp-c-port
         timeout-minutes: 1
@@ -77,6 +77,22 @@ jobs:
             exit 1
           fi
           echo "PASS: C native ClientHello matches Go reference byte-for-byte (payload and credentials not printed)."
+      - name: Compare C UDP fragment bytes with Go reference
+        working-directory: experiments/httpcustom-udp-c-port
+        run: |
+          set -eu
+          umask 077
+          C_FRAGMENTS="$(mktemp)"
+          GO_FRAGMENTS="$(mktemp)"
+          trap 'rm -f "$C_FRAGMENTS" "$GO_FRAGMENTS"' EXIT
+          .build/udpc-datagram-dump > "$C_FRAGMENTS"
+          (cd ../httpcustom-udp-proto-stage1 && go run ../httpcustom-udp-c-port/cmd/udpc-datagram-reference/main.go) > "$GO_FRAGMENTS"
+          if ! cmp -s "$C_FRAGMENTS" "$GO_FRAGMENTS"; then
+            echo "::error::C Hysteria UDP fragment bytes differ from Go reference."
+            echo "C length: $(wc -c < "$C_FRAGMENTS"); Go length: $(wc -c < "$GO_FRAGMENTS")"
+            exit 1
+          fi
+          echo "PASS: C UDP fragments match Go reference byte-for-byte (payload bytes not printed)."
       - name: Test native Hysteria authentication and UDP association
         working-directory: experiments/httpcustom-udp-c-port
         timeout-minutes: 1
