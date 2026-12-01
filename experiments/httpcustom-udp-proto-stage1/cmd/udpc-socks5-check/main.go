@@ -197,7 +197,32 @@ var systemDNSResolverFiles = []string{
 }
 
 func discoverSystemDNSResolvers() ([]string, string, error) {
+	// GitHub Actions must use a public test endpoint: its runner's private
+	// resolver (often 10.x/172.x) is not reachable from the remote tunnel
+	// server. Do not set this variable on OpenWrt; device runs auto-detect WAN DNS.
+	if override := strings.TrimSpace(os.Getenv("HC_UDP_SOCKS5_CHECK_DNS_TARGET")); override != "" {
+		target, err := parseDNSCheckTargetOverride(override)
+		if err != nil {
+			return nil, "", err
+		}
+		return []string{target}, "CI-only DNS check override", nil
+	}
 	return discoverSystemDNSResolversFrom(os.ReadFile, systemDNSResolverFiles)
+}
+
+func parseDNSCheckTargetOverride(value string) (string, error) {
+	host, portText, err := net.SplitHostPort(strings.TrimSpace(value))
+	if err != nil {
+		return "", fmt.Errorf("invalid CI DNS check target %q: %w", value, err)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || ip.IsUnspecified() || ip.IsMulticast() {
+		return "", fmt.Errorf("CI DNS check target must be a unicast IP literal: %q", host)
+	}
+	if portText != "53" {
+		return "", fmt.Errorf("CI DNS check target must use port 53: %q", value)
+	}
+	return net.JoinHostPort(ip.String(), "53"), nil
 }
 
 func discoverSystemDNSResolversFrom(readFile func(string) ([]byte, error), paths []string) ([]string, string, error) {
