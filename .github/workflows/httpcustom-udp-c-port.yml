@@ -13,8 +13,9 @@ permissions:
   contents: read
 
 jobs:
-  c-protocol-and-quic-tls-tests:
+  c-protocol-and-quic-transport-tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Install C and GnuTLS build dependencies
@@ -30,6 +31,14 @@ jobs:
       - name: Compile and test ngtcp2 GnuTLS TLS adapter
         working-directory: experiments/httpcustom-udp-c-port
         run: make -f quic.mk test-quic
+      - name: Build C QUIC handshake client
+        working-directory: experiments/httpcustom-udp-c-port
+        run: make -f quic-runtime.mk build-quic-handshake test-quic-transport
+      - name: Test live QUIC TLS handshake against FastSSH
+        working-directory: experiments/httpcustom-udp-c-port
+        timeout-minutes: 1
+        run: |
+          timeout 20s .build/udpc-quic-handshake 23.158.72.132 1-65535 - true
       - name: Run address and undefined-behavior sanitizers on protocol codecs
         working-directory: experiments/httpcustom-udp-c-port
         run: |
