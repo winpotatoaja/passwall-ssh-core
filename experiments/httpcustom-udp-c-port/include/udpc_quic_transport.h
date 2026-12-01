@@ -23,6 +23,7 @@ int udpc_quic_handshake_run(const struct udpc_quic_handshake_config *config,
                             char *error, size_t error_cap);
 
 struct udpc_hysteria_client;
+struct udpc_udp_datagram;
 struct udpc_hysteria_config {
     struct udpc_quic_handshake_config transport;
     const char *username;

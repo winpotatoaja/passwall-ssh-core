@@ -1027,8 +1027,7 @@ static int send_one_quic_datagram(struct quic_runtime *rt,
         if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0)
             break;
     }
-    if (attempts >= 512u && rv != 0 && error != NULL && error_cap > 0 &&
-        error[0] == '\0')
+    if (attempts > 512u && rv != 0)
         set_error(error, error_cap, "too many attempts queueing QUIC DATAGRAM");
     free(packet);
     return rv;
