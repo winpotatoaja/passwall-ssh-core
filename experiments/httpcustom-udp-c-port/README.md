@@ -56,8 +56,8 @@ release them with udpc_udp_datagram_free().
 A successful live DNS run proves one real Hysteria UDP DATAGRAM round-trip
 through the selected FastSSH endpoint, including authentication, association,
 SessionID matching, and DNS response validation. It does not prove general
-UDP interoperability for every destination, large-datagram fragmentation
-against the live peer, TCP forwarding, SOCKS5 operation, throughput, or
+UDP interoperability for every destination, inbound large-datagram fragmentation
+from the live peer, TCP forwarding, SOCKS5 operation, throughput, or
 long-duration stability.
 
 ## Remaining work
