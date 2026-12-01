@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <gnutls/gnutls.h>
 #include <ngtcp2/ngtcp2.h>
+#include <ngtcp2/ngtcp2_crypto.h>
 #include <ngtcp2/ngtcp2_crypto_gnutls.h>
 #ifdef __cplusplus
 extern "C" {
