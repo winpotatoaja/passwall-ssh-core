@@ -92,7 +92,7 @@ func main() {
         fmt.Fprintln(os.Stderr, "FAIL: build Go DNS query:", err)
         os.Exit(1)
     }
-    target := env("HC_UDP_PROBE_TARGET", "1.1.1.1:53")
+    target := env("HC_UDP_PROBE_TARGET", "8.8.8.8:53")
     if err := client.SendUDP(target, query); err != nil {
         fmt.Fprintln(os.Stderr, "FAIL: Go UDP send:", err)
         os.Exit(1)

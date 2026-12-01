@@ -115,6 +115,7 @@ jobs:
           HC_UDP_ALLOW_INSECURE: "true"
           HC_UDP_SEND_BPS: "10000000"
           HC_UDP_RECV_BPS: "10000000"
+          HC_UDP_PROBE_TARGET: "8.8.8.8:53"
           HC_UDP_USERNAME: ${{ secrets.HC_UDP_USERNAME }}
           HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
         run: |

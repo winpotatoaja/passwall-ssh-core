@@ -135,7 +135,7 @@ int main(void)
         fprintf(stderr, "FAIL: generate small DNS transaction ID\n");
         goto done;
     }
-    if (udpc_hysteria_send_udp(client, "1.1.1.1", 53, small_query, sizeof(small_query),
+    if (udpc_hysteria_send_udp(client, "8.8.8.8", 53, small_query, sizeof(small_query),
                                &frames_queued, error, sizeof(error)) != 0) {
         fprintf(stderr, "FAIL: small DNS warm-up send: %s\n", error);
         goto done;
@@ -145,8 +145,8 @@ int main(void)
         fprintf(stderr, "FAIL: small DNS warm-up receive: %s\n", error);
         goto done;
     }
-    if (response.host_len != sizeof("1.1.1.1") - 1u ||
-        memcmp(response.host, "1.1.1.1", response.host_len) != 0 ||
+    if (response.host_len != sizeof("8.8.8.8") - 1u ||
+        memcmp(response.host, "8.8.8.8", response.host_len) != 0 ||
         response.port != 53 || response.data_len < 12 ||
         response.data[0] != small_query[0] || response.data[1] != small_query[1] ||
         (response.data[2] & 0x80u) == 0 || (response.data[3] & 0x0fu) != 0) {
@@ -168,7 +168,7 @@ int main(void)
     }
     frames_queued = 0;
     udpc_hysteria_get_transport_stats(client, &stats_before);
-    if (udpc_hysteria_send_udp(client, "1.1.1.1", 53, medium_query, sizeof(medium_query),
+    if (udpc_hysteria_send_udp(client, "8.8.8.8", 53, medium_query, sizeof(medium_query),
                                &frames_queued, error, sizeof(error)) != 0) {
         fprintf(stderr, "FAIL: medium single-frame DNS send: %s\n", error);
         goto done;
@@ -188,8 +188,8 @@ int main(void)
         fprintf(stderr, "FAIL: medium single-frame DNS receive: %s\n", error);
         goto done;
     }
-    if (response.host_len != sizeof("1.1.1.1") - 1u ||
-        memcmp(response.host, "1.1.1.1", response.host_len) != 0 ||
+    if (response.host_len != sizeof("8.8.8.8") - 1u ||
+        memcmp(response.host, "8.8.8.8", response.host_len) != 0 ||
         response.port != 53 || response.data_len < 12 ||
         response.data[0] != medium_query[0] || response.data[1] != medium_query[1] ||
         (response.data[2] & 0x80u) == 0 || (response.data[3] & 0x0fu) != 0) {
@@ -206,7 +206,7 @@ int main(void)
         fprintf(stderr, "FAIL: generate padded DNS transaction ID\n");
         goto done;
     }
-    if (udpc_hysteria_send_udp(client, "1.1.1.1", 53, query, sizeof(query),
+    if (udpc_hysteria_send_udp(client, "8.8.8.8", 53, query, sizeof(query),
                                &frames_queued, error, sizeof(error)) != 0) {
         fprintf(stderr, "FAIL: fragmented DNS send: %s\n", error);
         goto done;
@@ -229,8 +229,8 @@ int main(void)
         goto done;
     }
 
-    if (response.host_len != sizeof("1.1.1.1") - 1u ||
-        memcmp(response.host, "1.1.1.1", response.host_len) != 0 ||
+    if (response.host_len != sizeof("8.8.8.8") - 1u ||
+        memcmp(response.host, "8.8.8.8", response.host_len) != 0 ||
         response.port != 53 || response.data_len < 12 ||
         response.data[0] != query[0] || response.data[1] != query[1] ||
         (response.data[2] & 0x80u) == 0 || (response.data[3] & 0x0fu) != 0) {
@@ -239,7 +239,7 @@ int main(void)
     }
 
     printf("PASS: Hysteria fragmented UDP DATAGRAM DNS round-trip; session_id=%u "
-           "target=1.1.1.1:53 query_bytes=%zu frames=%zu response_bytes=%zu rcode=0 "
+           "target=8.8.8.8:53 query_bytes=%zu frames=%zu response_bytes=%zu rcode=0 "
            "connect_ms=%u\n",
            connect_result.session_id, sizeof(query), frames_queued, response.data_len,
            connect_result.elapsed_ms);

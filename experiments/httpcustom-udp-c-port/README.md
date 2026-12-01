@@ -26,7 +26,7 @@ API expected by ngtcp2's OpenSSL backend.
   max_datagram_frame_size; large payloads are fragmented before QUIC send.
 - Inbound QUIC DATAGRAM callback with a bounded queue, SessionID filtering,
   and Hysteria fragment reassembly.
-- Live DNS probes through the UDP association to 1.1.1.1:53, including a 1,000-byte single-frame diagnostic and a 1,177-byte fragmented request.
+- Live DNS probes through the UDP association to 8.8.8.8:53, including a 1,000-byte single-frame diagnostic and a 1,177-byte fragmented request.
 
 ## Build and test
 
@@ -46,7 +46,7 @@ HC_UDP_SEND_BPS, and HC_UDP_RECV_BPS. Then run:
     .build/udpc-hysteria-dns
 
 The probe authenticates, opens the UDP association, sends an A query for
-example.com to 1.1.1.1:53, receives a response through QUIC DATAGRAM, and
+example.com to 8.8.8.8:53, receives a response through QUIC DATAGRAM, and
 validates the DNS transaction ID, response bit, and RCODE. It does not print
 credentials. The receive API returns owned host/data buffers; callers must
 release them with udpc_udp_datagram_free().
