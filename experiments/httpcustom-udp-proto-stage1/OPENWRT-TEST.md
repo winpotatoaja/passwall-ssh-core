@@ -91,7 +91,9 @@ the router's upstream WAN resolver list from
 /tmp/resolv.conf.d/resolv.conf.auto (OpenWrt 24.10/25.12), falling back to the
 legacy /tmp/resolv.conf.auto path. It deliberately ignores 127.0.0.1 and ::1
 from /etc/resolv.conf because those are local dnsmasq addresses, not upstream
-ISP resolvers. No DNS address needs to be entered manually. It verifies TCP
+ISP resolvers. No DNS address needs to be entered manually. Do not set the
+HC_UDP_SOCKS5_CHECK_DNS_TARGET variable on the router; that override is only
+for GitHub's CI runner, whose private resolver cannot be reached from FastSSH. It verifies TCP
 CONNECT and then sends DNS, NTP, and STUN requests sequentially through one
 SOCKS5 UDP ASSOCIATE. Each response is checked before a PASS line is printed.
 
