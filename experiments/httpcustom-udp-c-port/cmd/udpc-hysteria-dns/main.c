@@ -38,7 +38,7 @@ static void write_be16(uint8_t *out, uint16_t value)
     out[1] = (uint8_t)value;
 }
 
-#define DNS_MEDIUM_QUERY_SIZE 529u
+#define DNS_MEDIUM_QUERY_SIZE 512u
 
 
 static int random_dns_id(uint16_t *id)
@@ -158,7 +158,7 @@ int main(void)
     udpc_udp_datagram_free(&response);
 
     /*
-     * 529 DNS bytes + 21-byte Hysteria header = exactly 550 bytes.
+     * 512 DNS bytes + 21-byte Hysteria header = 533 bytes.
      * This stays inside one QUIC DATAGRAM, isolating large-frame transport
      * from the Hysteria fragmentation/reassembly path.
      */

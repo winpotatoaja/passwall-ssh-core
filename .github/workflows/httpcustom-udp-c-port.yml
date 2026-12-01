@@ -106,7 +106,7 @@ jobs:
           HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
         run: |
           timeout 20s .build/udpc-hysteria-connect
-      - name: Verify 550-byte UDP DATAGRAM with Go reference client
+      - name: Verify 512-byte DNS payload with Go reference client
         working-directory: experiments/httpcustom-udp-proto-stage1
         timeout-minutes: 1
         continue-on-error: true
