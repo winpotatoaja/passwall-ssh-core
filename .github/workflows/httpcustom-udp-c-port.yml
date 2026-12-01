@@ -13,15 +13,24 @@ permissions:
   contents: read
 
 jobs:
-  c-protocol-tests:
+  c-protocol-and-quic-tls-tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install C development dependencies
-        run: sudo apt-get update && sudo apt-get install -y build-essential libssl-dev
-      - name: Build and run C tests
+      - name: Install C and GnuTLS build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake curl pkg-config libgnutls28-dev
+      - name: Run protocol codec tests
         working-directory: experiments/httpcustom-udp-c-port
-        run: make clean test
-      - name: Run address and undefined-behavior sanitizers
+        run: make test
+      - name: Build pinned ngtcp2 1.7.0 with GnuTLS
         working-directory: experiments/httpcustom-udp-c-port
-        run: make clean test CFLAGS='-O1 -g -std=c11 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined' LDLIBS='-lcrypto -fsanitize=address,undefined'
+        run: ./scripts/build-ngtcp2-gnutls.sh
+      - name: Compile and test ngtcp2 GnuTLS TLS adapter
+        working-directory: experiments/httpcustom-udp-c-port
+        run: make -f quic.mk test-quic
+      - name: Run address and undefined-behavior sanitizers on protocol codecs
+        working-directory: experiments/httpcustom-udp-c-port
+        run: |
+          make test CFLAGS='-O1 -g -std=c11 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined'

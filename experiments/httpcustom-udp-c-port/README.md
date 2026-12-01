@@ -1,56 +1,53 @@
-# HTTP Custom UDP Custom — C port (Stage 1)
+# HTTP Custom UDP Custom — C port (Stage 2: QUIC TLS backend)
 
-This directory starts a C migration of the existing Go prototype. It is kept
-separate from the Go reference implementation so protocol behavior can be
-compared without risking the working experiment.
+This stage selects and integrates the TLS backend needed by a native C QUIC
+client. It does not yet establish a QUIC session or replace the Go service.
 
-## Ported in this stage
+## Backend decision
 
-- Native ClientHello encoding and ServerHello decoding.
-- Hysteria v1 UDP-association request/response.
-- UDP datagram wire encoding/decoding.
-- Hysteria-compatible UDP fragmentation and bounded single-message reassembly.
-- XPlus salt + SHA-256 XOR wrapping.
-- Comma/range UDP port parsing and sequential port hopping.
-- Hysteria v1 TCP request and response codecs.
+The target is OpenWrt 24.10.x / MT7621. Its OpenSSL 3.0.x package is not the
+QUIC-TLS API expected by the ngtcp2 OpenSSL backend. The OpenWrt 24.10 package
+feed provides ngtcp2 1.7.0 and GnuTLS 3.8.x. ngtcp2 1.7.0 supports the GnuTLS
+3.7.5+ crypto helper; its CMake build can produce
+libngtcp2_crypto_gnutls.
 
-The Go implementation remains the behavioral reference. These C functions are
-not yet a replacement client and do not establish a network tunnel by
-themselves.
+This branch therefore pins ngtcp2 1.7.0 and uses GnuTLS. The helper library is
+built locally rather than assuming that the stock OpenWrt libngtcp2 package
+includes it: the 24.10 package recipe builds only the ngtcp2 core library.
+The helper build is configured with ENABLE_GNUTLS=ON and OpenSSL disabled.
 
-## Build and test on Linux
+## Implemented in this stage
 
-Requirements: C11 compiler, Make, and OpenSSL development headers/library
-(libcrypto).
+- GnuTLS client context and certificate credentials.
+- TLS 1.3-only priority.
+- Mandatory ALPN h3.
+- Auto-SNI input: callers pass the server hostname when manual SNI is blank.
+- IP-literal handling: IP addresses are not sent as DNS SNI names.
+- Normal certificate verification against system CA trust.
+- Explicit Allow Insecure mode that skips certificate verification only.
+- ngtcp2 GnuTLS crypto hook registration and connection binding API.
+- Post-handshake ALPN and certificate verification check.
 
-    make clean test
+## Build the pinned QUIC dependencies and run the C test
 
-The test executable covers protocol framing, TCP framing, UDP fragment
-round-trip including out-of-order arrival, XPlus compatibility using a fixed
-golden vector, and port-range hopping.
+Requirements: C compiler, CMake, curl, pkg-config, GnuTLS development headers
+and library.
 
-## What remains before a full Go-to-C replacement
+    ./scripts/build-ngtcp2-gnutls.sh
+    make -f quic.mk test-quic
 
-The largest missing component is the QUIC/TLS 1.3 client. The current Go
-version uses the Apernet quic-go fork, including QUIC DATAGRAM, bidirectional
-streams, ALPN h3, TLS verification/Auto-SNI, keepalive, and connection
-lifecycle. C needs a QUIC implementation with equivalent capabilities (for
-example an ngtcp2-based backend and TLS crypto adapter), then the existing
-hopping UDP socket, stream I/O, UDP association receive loop, SOCKS5 server,
-and live checker must be connected to it.
+The script verifies the pinned ngtcp2 1.7.0 archive hash before building it.
 
-No C QUIC backend is selected in this stage. Picking one without proving its
-OpenWrt MT7621 toolchain/runtime support would create another untested path.
-The Go version is retained until a C backend passes byte-for-byte protocol
-checks and the same live FastSSH tests.
+## Not implemented yet
 
-## Compatibility constraints
+- The ngtcp2 UDP event loop and socket/port-hopping adapter.
+- The QUIC Initial/Handshake packet state machine.
+- Hysteria ClientHello/ServerHello over the control stream.
+- Hysteria UDP association stream and QUIC DATAGRAM send/receive.
+- Hysteria TCP stream open/relay.
+- SOCKS5 listener and on-device test utility.
+- OpenWrt MT7621 cross-build, IPK packaging, and physical-router validation.
 
-- Protocol version remains 0x03.
-- Native ClientHello field order remains Version | SendBPS | RecvBPS | UserLen | AuthLen | User | Auth.
-- QUIC settings still need TLS 1.3, ALPN h3, QUIC DATAGRAM, stream control, and current keepalive behavior.
-- UDP port hopping advances sequentially after a chosen starting index.
-- XPlus remains an outer obfuscation wrapper; it is not encryption or authentication.
-
-Do not deploy this Stage 1 library as a router tunnel. It is a protocol-codec
-port only.
+Until those pieces are implemented and the same FastSSH live tests pass, the
+Go version remains the reference and deployable prototype. Do not use this
+Stage 2 TLS module as a standalone tunnel.
