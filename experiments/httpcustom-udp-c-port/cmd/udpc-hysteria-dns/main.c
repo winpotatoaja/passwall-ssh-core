@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <openssl/rand.h>
+#include <openssl/sha.h>
 
 static const char *env_or_default(const char *name, const char *fallback)
 {
@@ -82,11 +83,10 @@ static int build_dns_txt_query(uint8_t *query, size_t capacity,
         3, 'c', 'o', 'm', 0
     };
     const size_t total_len = 12u + sizeof(qname) + 4u + 11u;
-    uint16_t id;
+    uint16_t id = 0x4d5a; /* deterministic ID for C/Go live-query comparison */
 
     if (query == NULL || query_len == NULL || query_id == NULL ||
         capacity < total_len) return -1;
-    if (random_dns_id(&id) != 0) return -1;
 
     memset(query, 0, total_len);
     write_be16(query, id);
@@ -152,6 +152,9 @@ int main(void)
     uint8_t txt_query[128];
     size_t txt_query_len = 0;
     uint16_t txt_query_id = 0;
+    uint8_t txt_query_hash[SHA256_DIGEST_LENGTH];
+    char txt_hash_hex[SHA256_DIGEST_LENGTH * 2u + 1u];
+    size_t i;
     int txt_rcode;
     size_t frames_queued = 0;
     char error[512];
@@ -260,11 +263,23 @@ int main(void)
         goto done;
     }
     frames_queued = 0;
+    udpc_hysteria_get_transport_stats(client, &stats_before);
+    SHA256(txt_query, txt_query_len, txt_query_hash);
+    for (i = 0; i < SHA256_DIGEST_LENGTH; i++)
+        (void)snprintf(txt_hash_hex + i * 2u, 3u, "%02x", txt_query_hash[i]);
     if (udpc_hysteria_send_udp(client, "8.8.8.8", 53, txt_query, txt_query_len,
                                &frames_queued, error, sizeof(error)) != 0) {
         fprintf(stderr, "FAIL: large TXT DNS query send: %s\n", error);
         goto done;
     }
+    udpc_hysteria_get_transport_stats(client, &stats_after);
+    printf("INFO: TXT query id=0x%04x bytes=%zu frames=%zu sha256=%s "
+           "tx_packet_delta=%llu datagrams_accepted_delta=%llu "
+           "last_quic=%zu last_xplus=%zu\n",
+           txt_query_id, txt_query_len, frames_queued, txt_hash_hex,
+           (unsigned long long)(stats_after.tx_packets - stats_before.tx_packets),
+           (unsigned long long)(stats_after.datagrams_accepted - stats_before.datagrams_accepted),
+           stats_after.last_quic_packet_len, stats_after.last_xplus_packet_len);
     if (udpc_hysteria_receive_udp(client, 8000, &response,
                                   error, sizeof(error)) != 0) {
         fprintf(stderr, "FAIL: large TXT DNS response receive/reassembly: %s\n", error);

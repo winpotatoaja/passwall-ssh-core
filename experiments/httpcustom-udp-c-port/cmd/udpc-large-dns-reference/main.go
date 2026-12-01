@@ -3,7 +3,9 @@ package main
 import (
     "context"
     "crypto/rand"
+    "crypto/sha256"
     "encoding/binary"
+    "encoding/hex"
     "errors"
     "fmt"
     "net"
@@ -145,13 +147,11 @@ func main() {
     }
     fmt.Printf("PASS: Go small DNS warm-up; response_bytes=%d\n", len(smallResponse.Data))
 
-    var txtIDBytes [2]byte
-    if _, err := rand.Read(txtIDBytes[:]); err != nil {
-        fmt.Fprintln(os.Stderr, "FAIL: random TXT DNS ID:", err)
-        os.Exit(1)
-    }
-    txtID := binary.BigEndian.Uint16(txtIDBytes[:])
+    txtID := uint16(0x4d5a) /* deterministic ID for C/Go live-query comparison */
     txtQuery := makeDNSQuery(txtID, "google.com", 16, 4096)
+    txtHash := sha256.Sum256(txtQuery)
+    fmt.Printf("INFO: Go TXT query id=0x%04x bytes=%d sha256=%s\\n",
+        txtID, len(txtQuery), hex.EncodeToString(txtHash[:]))
     if err := client.SendUDP(target, txtQuery); err != nil {
         fmt.Fprintln(os.Stderr, "FAIL: large TXT query send:", err)
         os.Exit(1)
