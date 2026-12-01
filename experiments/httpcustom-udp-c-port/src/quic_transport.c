@@ -18,7 +18,7 @@
 #include <ngtcp2/ngtcp2.h>
 #include <ngtcp2/ngtcp2_crypto.h>
 
-#define UDPC_QUIC_MAX_PACKET 2048u
+#define UDPC_QUIC_MAX_PACKET NGTCP2_MAX_UDP_PAYLOAD_SIZE
 #define UDPC_QUIC_DEFAULT_TIMEOUT_MS 10000u
 #define UDPC_QUIC_IDLE_TIMEOUT_MS 30000u
 #define UDPC_QUIC_DATAGRAM_LIMIT 1200u
@@ -349,32 +349,44 @@ static int send_quic_packet(struct quic_runtime *rt, const uint8_t *packet,
 static int flush_quic_packets(struct quic_runtime *rt, char *error, size_t error_cap)
 {
     unsigned int i;
+    uint8_t *packet = (uint8_t *)malloc(UDPC_QUIC_MAX_PACKET);
+    if (packet == NULL) {
+        set_error(error, error_cap, "allocate QUIC packet buffer");
+        return -1;
+    }
     for (i = 0; i < 16; i++) {
-        uint8_t packet[UDPC_QUIC_MAX_PACKET];
         ngtcp2_pkt_info pi;
         ngtcp2_ssize nwrite;
         uint64_t now = monotonic_ns();
 
         memset(&pi, 0, sizeof(pi));
         nwrite = ngtcp2_conn_write_pkt(rt->conn, &rt->path, &pi,
-                                      packet, sizeof(packet), now);
-        if (nwrite == 0) return 0;
+                                      packet, UDPC_QUIC_MAX_PACKET, now);
+        if (nwrite == 0) {
+            free(packet);
+            return 0;
+        }
         if (nwrite < 0) {
             if (error && error_cap)
                 (void)snprintf(error, error_cap, "ngtcp2_conn_write_pkt: %s",
                                ngtcp2_strerror((int)nwrite));
+            free(packet);
             return -1;
         }
-        if (send_quic_packet(rt, packet, (size_t)nwrite, error, error_cap) != 0)
+        if (send_quic_packet(rt, packet, (size_t)nwrite, error, error_cap) != 0) {
+            free(packet);
             return -1;
+        }
         ngtcp2_conn_update_pkt_tx_time(rt->conn, now);
     }
+    free(packet);
     return 0;
 }
 
 static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t error_cap)
 {
-    uint8_t wrapped[UDPC_QUIC_MAX_PACKET + UDPC_XPLUS_SALT_SIZE];
+    size_t wrapped_cap = UDPC_QUIC_MAX_PACKET + UDPC_XPLUS_SALT_SIZE;
+    uint8_t *wrapped = (uint8_t *)malloc(wrapped_cap);
     uint8_t *plain = NULL;
     size_t plain_len = 0;
     struct sockaddr_in source;
@@ -383,21 +395,34 @@ static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t erro
     ngtcp2_pkt_info pi;
     int rv;
 
-    nread = recvfrom(rt->fd, wrapped, sizeof(wrapped), 0,
+    if (wrapped == NULL) {
+        set_error(error, error_cap, "allocate inbound QUIC packet buffer");
+        return -1;
+    }
+    nread = recvfrom(rt->fd, wrapped, wrapped_cap, 0,
                      (struct sockaddr *)&source, &source_len);
     if (nread < 0) {
-        if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) return 0;
+        int saved_errno = errno;
+        free(wrapped);
+        if (saved_errno == EINTR || saved_errno == EAGAIN || saved_errno == EWOULDBLOCK)
+            return 0;
         if (error && error_cap)
-            (void)snprintf(error, error_cap, "receive QUIC UDP packet: %s", strerror(errno));
+            (void)snprintf(error, error_cap, "receive QUIC UDP packet: %s", strerror(saved_errno));
         return -1;
     }
     if (source.sin_family != AF_INET ||
         source.sin_addr.s_addr != rt->server_addr.sin_addr.s_addr ||
-        !source_port_is_configured(&rt->hopper, ntohs(source.sin_port))) return 0;
+        !source_port_is_configured(&rt->hopper, ntohs(source.sin_port))) {
+        free(wrapped);
+        return 0;
+    }
 
     rt->rx_packets++;
-    if (udpc_xplus_open(wrapped, (size_t)nread, &plain, &plain_len) != 0)
+    if (udpc_xplus_open(wrapped, (size_t)nread, &plain, &plain_len) != 0) {
+        free(wrapped);
         return 0;
+    }
+    free(wrapped);
     if (plain_len == 0) {
         free(plain);
         return 0;
@@ -416,13 +441,16 @@ static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t erro
                 int reason_len = (int)ccerr->reasonlen;
                 if (reason_len > 180) reason_len = 180;
                 (void)snprintf(error, error_cap,
-                    "remote QUIC close during %s: type=%d code=%llu frame=0x%llx reason=%.*s",
+                    "remote QUIC close during %s: type=%d code=%llu frame=0x%llx reason=%.*s control_rx=%zu udp_rx=%zu tx_packets=%llu rx_packets=%llu",
                     rt->phase != NULL ? rt->phase : "unknown phase",
                     (int)ccerr->type,
                     (unsigned long long)ccerr->error_code,
                     (unsigned long long)ccerr->frame_type,
                     reason_len,
-                    ccerr->reason != NULL ? (const char *)ccerr->reason : "");
+                    ccerr->reason != NULL ? (const char *)ccerr->reason : "",
+                    rt->control_rx_len, rt->udp_rx_len,
+                    (unsigned long long)rt->tx_packets,
+                    (unsigned long long)rt->rx_packets);
             } else if (error != NULL && error_cap > 0) {
                 (void)snprintf(error, error_cap, "remote QUIC close during %s: %s",
                     rt->phase != NULL ? rt->phase : "unknown phase",
@@ -599,9 +627,15 @@ static int write_stream_request(struct quic_runtime *rt, int64_t stream_id,
 {
     size_t offset = 0;
     unsigned int attempts = 0;
+    uint8_t *packet = (uint8_t *)malloc(UDPC_QUIC_MAX_PACKET);
+    int result = -1;
+
+    if (packet == NULL) {
+        set_error(error, error_cap, "allocate QUIC stream packet buffer");
+        return -1;
+    }
 
     while (offset < datalen) {
-        uint8_t packet[UDPC_QUIC_MAX_PACKET];
         ngtcp2_pkt_info pi;
         ngtcp2_ssize accepted = -1;
         ngtcp2_ssize nwrite;
@@ -609,50 +643,54 @@ static int write_stream_request(struct quic_runtime *rt, int64_t stream_id,
 
         if (now >= deadline_ns) {
             set_error(error, error_cap, "timeout writing Hysteria control stream");
-            return -1;
+            goto done;
         }
         if (++attempts > 512) {
             set_error(error, error_cap, "too many attempts writing Hysteria control stream");
-            return -1;
+            goto done;
         }
 
         memset(&pi, 0, sizeof(pi));
         nwrite = ngtcp2_conn_write_stream(rt->conn, &rt->path, &pi,
-                                          packet, sizeof(packet), &accepted,
+                                          packet, UDPC_QUIC_MAX_PACKET, &accepted,
                                           0, stream_id, data + offset,
                                           datalen - offset, now);
         if (nwrite == NGTCP2_ERR_STREAM_DATA_BLOCKED ||
             nwrite == NGTCP2_ERR_STREAM_ID_BLOCKED) {
             if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0)
-                return -1;
+                goto done;
             continue;
         }
         if (nwrite < 0) {
             if (error && error_cap)
                 (void)snprintf(error, error_cap, "ngtcp2_conn_write_stream: %s",
                                ngtcp2_strerror((int)nwrite));
-            return -1;
+            goto done;
         }
         if (accepted > 0) {
             if ((uint64_t)accepted > datalen - offset) {
                 set_error(error, error_cap, "ngtcp2 accepted too many stream bytes");
-                return -1;
+                goto done;
             }
             offset += (size_t)accepted;
         }
         if (nwrite > 0) {
             if (send_quic_packet(rt, packet, (size_t)nwrite, error, error_cap) != 0)
-                return -1;
+                goto done;
             ngtcp2_conn_update_pkt_tx_time(rt->conn, now);
         }
         if (nwrite == 0) {
             if (flush_quic_packets(rt, error, error_cap) != 0)
-                return -1;
+                goto done;
             if (accepted <= 0 && pump_quic_event(rt, deadline_ns, error, error_cap) != 0)
-                return -1;
+                goto done;
         }
     }
-    return flush_quic_packets(rt, error, error_cap);
+    result = flush_quic_packets(rt, error, error_cap);
+
+done:
+    free(packet);
+    return result;
 }
 
 static uint16_t read_be16(const uint8_t *p)
