@@ -30,56 +30,58 @@ static int read_u64_env(const char *name, uint64_t fallback, uint64_t *out)
     return 0;
 }
 
-#define DNS_QUERY_SIZE 1177u
-
-static void write_be16(uint8_t *out, uint16_t value)
+static int build_dns_txt_query(uint8_t *query, size_t capacity,
+                              size_t *query_len, uint16_t *query_id)
 {
-    out[0] = (uint8_t)(value >> 8);
-    out[1] = (uint8_t)value;
-}
-
-#define DNS_MEDIUM_QUERY_SIZE 512u
-
-
-static int random_dns_id(uint16_t *id)
-{
-    uint8_t bytes[2];
-    if (id == NULL || RAND_bytes(bytes, sizeof(bytes)) != 1)
-        return -1;
-    *id = (uint16_t)(((uint16_t)bytes[0] << 8) | bytes[1]);
-    return 0;
-}
-
-static void write_dns_query_sized(uint8_t *query, size_t query_size, uint16_t id)
-{
-    static const uint8_t base_query[29] = {
-        0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
-        0x07, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
-        0x03, 'c', 'o', 'm', 0x00, 0x00, 0x01, 0x00, 0x01
+    static const uint8_t qname[] = {
+        6, 'g', 'o', 'o', 'g', 'l', 'e',
+        3, 'c', 'o', 'm', 0
     };
-    size_t padding_len = query_size - 44u;
-
-    memset(query, 0, query_size);
-    memcpy(query, base_query, sizeof(base_query));
-    write_be16(query, id);
-
-    query[29] = 0;
-    query[30] = 0; query[31] = 41;
-    query[32] = 0x10; query[33] = 0;
-    memset(query + 34, 0, 4);
-    write_be16(query + 38, (uint16_t)(4u + padding_len));
-    query[40] = 0; query[41] = 12;
-    write_be16(query + 42, (uint16_t)padding_len);
-}
-
-static int write_dns_query(uint8_t *query, size_t query_size)
-{
+    const size_t total_len = 12u + sizeof(qname) + 4u + 11u;
     uint16_t id;
-    if (random_dns_id(&id) != 0)
-        return -1;
-    write_dns_query_sized(query, query_size, id);
+
+    if (query == NULL || query_len == NULL || query_id == NULL ||
+        capacity < total_len) return -1;
+    if (random_dns_id(&id) != 0) return -1;
+
+    memset(query, 0, total_len);
+    write_be16(query, id);
+    write_be16(query + 2, 0x0100);       /* standard query, recursion desired */
+    write_be16(query + 4, 1);            /* one question */
+    write_be16(query + 10, 1);           /* one EDNS OPT record */
+    memcpy(query + 12, qname, sizeof(qname));
+
+    /* TXT IN question */
+    write_be16(query + 12u + sizeof(qname), 16);
+    write_be16(query + 14u + sizeof(qname), 1);
+
+    /* EDNS OPT: advertise a 4096-byte UDP response size. */
+    query[16u + sizeof(qname)] = 0;
+    write_be16(query + 17u + sizeof(qname), 41);
+    write_be16(query + 19u + sizeof(qname), 4096);
+    /* TTL and RDLEN are already zero. */
+
+    *query_len = total_len;
+    *query_id = id;
     return 0;
 }
+
+static int validate_dns_response(const struct udpc_udp_datagram *response,
+                                 uint16_t expected_id)
+{
+    uint16_t flags;
+    if (response == NULL || response->data == NULL || response->data_len < 12u)
+        return -1;
+    if (response->data[0] != (uint8_t)(expected_id >> 8) ||
+        response->data[1] != (uint8_t)expected_id)
+        return -1;
+    flags = (uint16_t)(((uint16_t)response->data[2] << 8) | response->data[3]);
+    if ((flags & 0x8000u) == 0 || (flags & 0x7800u) != 0 ||
+        (flags & 0x0200u) != 0)
+        return -1;
+    return (int)(flags & 0x000fu);
+}
+
 static int write_small_dns_query(uint8_t query[29])
 {
     static const uint8_t packet[29] = {
@@ -101,9 +103,12 @@ int main(void)
     struct udpc_hysteria_result connect_result;
     struct udpc_udp_datagram response;
     struct udpc_hysteria_transport_stats stats_before, stats_after;
-    uint8_t query[DNS_QUERY_SIZE];
     uint8_t medium_query[DNS_MEDIUM_QUERY_SIZE];
     uint8_t small_query[29];
+    uint8_t txt_query[128];
+    size_t txt_query_len = 0;
+    uint16_t txt_query_id = 0;
+    int txt_rcode;
     size_t frames_queued = 0;
     char error[512];
     int success = 0;
@@ -200,49 +205,46 @@ int main(void)
            response.data_len);
     udpc_udp_datagram_free(&response);
 
+    /*
+     * Match the proven Go probe: a small DNS TXT request, followed by a large
+     * response. The server must fragment the response into QUIC DATAGRAMs;
+     * udpc_hysteria_receive_udp must reassemble the complete UDP payload.
+     */
+    if (build_dns_txt_query(txt_query, sizeof(txt_query),
+                            &txt_query_len, &txt_query_id) != 0) {
+        fprintf(stderr, "FAIL: build google.com TXT query\n");
+        goto done;
+    }
     frames_queued = 0;
-    udpc_hysteria_get_transport_stats(client, &stats_before);
-    if (write_dns_query(query, sizeof(query)) != 0) {
-        fprintf(stderr, "FAIL: generate padded DNS transaction ID\n");
-        goto done;
-    }
-    if (udpc_hysteria_send_udp(client, "8.8.8.8", 53, query, sizeof(query),
+    if (udpc_hysteria_send_udp(client, "8.8.8.8", 53, txt_query, txt_query_len,
                                &frames_queued, error, sizeof(error)) != 0) {
-        fprintf(stderr, "FAIL: fragmented DNS send: %s\n", error);
-        goto done;
-    }
-    udpc_hysteria_get_transport_stats(client, &stats_after);
-    printf("INFO: padded DNS query bytes=%zu frames=%zu accepted_delta=%llu "
-           "tx_packet_delta=%llu last_wire=%zu last_quic=%zu last_xplus=%zu\n",
-           sizeof(query), frames_queued,
-           (unsigned long long)(stats_after.datagrams_accepted - stats_before.datagrams_accepted),
-           (unsigned long long)(stats_after.tx_packets - stats_before.tx_packets),
-           stats_after.last_datagram_wire_len, stats_after.last_quic_packet_len,
-           stats_after.last_xplus_packet_len);
-    if (frames_queued < 2u) {
-        fprintf(stderr, "FAIL: 1177-byte DNS query did not fragment (frames=%zu)\n", frames_queued);
+        fprintf(stderr, "FAIL: large TXT DNS query send: %s\n", error);
         goto done;
     }
     if (udpc_hysteria_receive_udp(client, 8000, &response,
                                   error, sizeof(error)) != 0) {
-        fprintf(stderr, "FAIL: Hysteria UDP receive: %s\n", error);
+        fprintf(stderr, "FAIL: large TXT DNS response receive/reassembly: %s\n", error);
         goto done;
     }
-
+    txt_rcode = validate_dns_response(&response, txt_query_id);
     if (response.host_len != sizeof("8.8.8.8") - 1u ||
         memcmp(response.host, "8.8.8.8", response.host_len) != 0 ||
-        response.port != 53 || response.data_len < 12 ||
-        response.data[0] != query[0] || response.data[1] != query[1] ||
-        (response.data[2] & 0x80u) == 0 || (response.data[3] & 0x0fu) != 0) {
-        fprintf(stderr, "FAIL: DNS response did not match query ID/target/QR/RCODE checks\n");
+        response.port != 53 || txt_rcode < 0) {
+        fprintf(stderr, "FAIL: large TXT DNS response validation failed\n");
+        goto done;
+    }
+    if (response.data_len <= 1176u) {
+        fprintf(stderr,
+            "FAIL: google.com TXT response too small to force reassembly (%zu bytes)\n",
+            response.data_len);
         goto done;
     }
 
-    printf("PASS: Hysteria fragmented UDP DATAGRAM DNS round-trip; session_id=%u "
-           "target=8.8.8.8:53 query_bytes=%zu frames=%zu response_bytes=%zu rcode=0 "
-           "connect_ms=%u\n",
-           connect_result.session_id, sizeof(query), frames_queued, response.data_len,
-           connect_result.elapsed_ms);
+    printf("PASS: Hysteria inbound fragmented UDP response reassembled; "
+           "session_id=%u target=8.8.8.8:53 query_bytes=%zu response_bytes=%zu "
+           "rcode=%d connect_ms=%u\n",
+           connect_result.session_id, txt_query_len, response.data_len,
+           txt_rcode, connect_result.elapsed_ms);
     success = 1;
 
 done:

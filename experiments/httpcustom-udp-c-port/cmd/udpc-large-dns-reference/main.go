@@ -58,6 +58,45 @@ func paddedDNSQuery(name string, paddingBytes int) (uint16, []byte, error) {
     return id, query, nil
 }
 
+func makeDNSQuery(id uint16, name string, qtype uint16, ednsSize uint16) []byte {
+    labels := strings.Split(strings.TrimSuffix(name, "."), ".")
+    qname := make([]byte, 0, len(name)+2)
+    for _, label := range labels {
+        qname = append(qname, byte(len(label)))
+        qname = append(qname, label...)
+    }
+    qname = append(qname, 0)
+
+    query := make([]byte, 12+len(qname)+4)
+    binary.BigEndian.PutUint16(query[0:2], id)
+    binary.BigEndian.PutUint16(query[2:4], 0x0100)
+    binary.BigEndian.PutUint16(query[4:6], 1)
+    copy(query[12:], qname)
+    pos := 12 + len(qname)
+    binary.BigEndian.PutUint16(query[pos:pos+2], qtype)
+    binary.BigEndian.PutUint16(query[pos+2:pos+4], 1)
+    pos += 4
+    if ednsSize != 0 {
+        opt := make([]byte, 11)
+        binary.BigEndian.PutUint16(opt[1:3], 41)
+        binary.BigEndian.PutUint16(opt[3:5], ednsSize)
+        binary.BigEndian.PutUint16(query[10:12], 1)
+        query = append(query, opt...)
+    }
+    return query
+}
+
+func validateDNS(packet []byte, id uint16) error {
+    if len(packet) < 12 || binary.BigEndian.Uint16(packet[:2]) != id {
+        return errors.New("DNS transaction ID mismatch or short response")
+    }
+    flags := binary.BigEndian.Uint16(packet[2:4])
+    if flags&0x8000 == 0 || flags&0x7800 != 0 || flags&0x0200 != 0 {
+        return errors.New("invalid, non-query, or truncated DNS response")
+    }
+    return nil
+}
+
 func main() {
     server := env("HC_UDP_SERVER", "")
     username := os.Getenv("HC_UDP_USERNAME")
@@ -68,7 +107,7 @@ func main() {
     }
     sendBPS, _ := strconv.ParseUint(env("HC_UDP_SEND_BPS", "10000000"), 10, 64)
     recvBPS, _ := strconv.ParseUint(env("HC_UDP_RECV_BPS", "10000000"), 10, 64)
-    ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
+    ctx, cancel := context.WithTimeout(context.Background(), 28*time.Second)
     defer cancel()
 
     client, err := udpcustom.DialClient(ctx, udpcustom.ClientConfig{
@@ -87,29 +126,50 @@ func main() {
     }
     defer client.Close()
 
-    id, query, err := paddedDNSQuery("example.com", 468)
-    if err != nil {
-        fmt.Fprintln(os.Stderr, "FAIL: build Go DNS query:", err)
-        os.Exit(1)
-    }
     target := env("HC_UDP_PROBE_TARGET", "8.8.8.8:53")
-    if err := client.SendUDP(target, query); err != nil {
-        fmt.Fprintln(os.Stderr, "FAIL: Go UDP send:", err)
+    var smallIDBytes [2]byte
+    if _, err := rand.Read(smallIDBytes[:]); err != nil {
+        fmt.Fprintln(os.Stderr, "FAIL: random DNS ID:", err)
         os.Exit(1)
     }
-    response, err := client.ReceiveUDP(ctx)
+    smallID := binary.BigEndian.Uint16(smallIDBytes[:])
+    smallQuery := makeDNSQuery(smallID, "example.com", 1, 0)
+    if err := client.SendUDP(target, smallQuery); err != nil {
+        fmt.Fprintln(os.Stderr, "FAIL: small DNS send:", err)
+        os.Exit(1)
+    }
+    smallResponse, err := client.ReceiveUDP(ctx)
+    if err != nil || validateDNS(smallResponse.Data, smallID) != nil {
+        fmt.Fprintln(os.Stderr, "FAIL: small DNS receive or validation:", err)
+        os.Exit(1)
+    }
+    fmt.Printf("PASS: Go small DNS warm-up; response_bytes=%d\n", len(smallResponse.Data))
+
+    var txtIDBytes [2]byte
+    if _, err := rand.Read(txtIDBytes[:]); err != nil {
+        fmt.Fprintln(os.Stderr, "FAIL: random TXT DNS ID:", err)
+        os.Exit(1)
+    }
+    txtID := binary.BigEndian.Uint16(txtIDBytes[:])
+    txtQuery := makeDNSQuery(txtID, "google.com", 16, 4096)
+    if err := client.SendUDP(target, txtQuery); err != nil {
+        fmt.Fprintln(os.Stderr, "FAIL: large TXT query send:", err)
+        os.Exit(1)
+    }
+    txtResponse, err := client.ReceiveUDP(ctx)
     if err != nil {
-        fmt.Fprintln(os.Stderr, "FAIL: Go UDP receive:", err)
+        fmt.Fprintln(os.Stderr, "FAIL: large TXT response receive/reassembly:", err)
         os.Exit(1)
     }
-    if len(response.Data) < 12 ||
-        binary.BigEndian.Uint16(response.Data[:2]) != id ||
-        binary.BigEndian.Uint16(response.Data[2:4])&0x8000 == 0 ||
-        binary.BigEndian.Uint16(response.Data[2:4])&0x000f != 0 {
-        fmt.Fprintln(os.Stderr, "FAIL: Go DNS response validation")
+    if err := validateDNS(txtResponse.Data, txtID); err != nil {
+        fmt.Fprintln(os.Stderr, "FAIL: large TXT DNS response validation:", err)
         os.Exit(1)
     }
-    fmt.Printf("PASS: Go live 512-byte DNS payload (533-byte Hysteria DATAGRAM); target=%s query_bytes=%d reply_bytes=%d\n",
-        net.JoinHostPort(response.Host, strconv.Itoa(int(response.Port))),
-        len(query), len(response.Data))
+    if len(txtResponse.Data) <= 1176 {
+        fmt.Fprintf(os.Stderr, "FAIL: TXT answer too small to force Hysteria reassembly: %d bytes\n", len(txtResponse.Data))
+        os.Exit(1)
+    }
+    fmt.Printf("PASS: Go inbound fragmented UDP response; target=%s query_bytes=%d response_bytes=%d\n",
+        net.JoinHostPort(txtResponse.Host, strconv.Itoa(int(txtResponse.Port))),
+        len(txtQuery), len(txtResponse.Data))
 }

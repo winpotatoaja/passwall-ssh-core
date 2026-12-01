@@ -45,9 +45,11 @@ HC_UDP_SEND_BPS, and HC_UDP_RECV_BPS. Then run:
 
     .build/udpc-hysteria-dns
 
-The probe authenticates, opens the UDP association, sends an A query for
-example.com to 8.8.8.8:53, receives a response through QUIC DATAGRAM, and
-validates the DNS transaction ID, response bit, and RCODE. It does not print
+The probe authenticates, opens the UDP association, validates a normal DNS A
+round-trip, then sends a TXT query for google.com with EDNS 4096. The response
+must exceed 1,176 bytes so the client must reassemble multiple inbound Hysteria
+DATAGRAM fragments. It validates the DNS transaction ID, response bit, opcode,
+and truncation bit. It does not print
 credentials. The receive API returns owned host/data buffers; callers must
 release them with udpc_udp_datagram_free().
 
@@ -61,7 +63,7 @@ long-duration stability.
 
 ## Remaining work
 
-- Live larger UDP payload/fragmentation tests and NTP/STUN round-trips.
+- Outbound client-to-server Hysteria fragmentation for payloads larger than one DATAGRAM (not yet live-verified), plus NTP/STUN round-trips.
 - TCP Hysteria streams and bidirectional relay.
 - Local SOCKS5 frontend in C.
 - OpenWrt MT7621 cross-build, runtime packaging, and x86 runtime checks.
