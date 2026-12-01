@@ -364,8 +364,15 @@ static int initialize_ngtcp2(struct quic_runtime *rt, const char *server_name,
     params.initial_max_streams_uni = 16;
     params.max_idle_timeout = UDPC_QUIC_IDLE_TIMEOUT_MS * NGTCP2_MILLISECONDS;
     params.active_connection_id_limit = 7;
-    /* Match the proven Go client: MaxDatagramFrameSize = 1200 bytes. */
-    params.max_datagram_frame_size = UDPC_QUIC_DATAGRAM_LIMIT;
+    /*
+     * quic-go's 1200-byte MaxDatagramFrameSize is treated as the DATAGRAM
+     * data budget by the proven reference. ngtcp2 validates the complete
+     * RFC 9221 frame size (type + length + data), so advertise 1203 here to
+     * accept the same 1200-byte DATAGRAM data payload. TX UDP packet size
+     * remains capped separately at 1200 bytes.
+     */
+    params.max_datagram_frame_size =
+        UDPC_QUIC_DATAGRAM_LIMIT + UDPC_QUIC_DATAGRAM_FRAME_HEADER;
 
     rv = ngtcp2_conn_client_new(&rt->conn, &dcid, &scid, &rt->path,
                                 NGTCP2_PROTO_VER_V1, &callbacks, &settings,
