@@ -1252,11 +1252,7 @@ int udpc_hysteria_receive_udp(struct udpc_hysteria_client *client,
             struct udpc_udp_datagram fragment;
             int ready = 0;
             int decoded = udpc_decode_udp_datagram(entry->data, entry->len, &fragment);
-            if (decoded != 0) {
-                rt->datagrams_decode_failed++;
-            } else if (fragment.session_id != client->session_id) {
-                rt->datagrams_session_mismatch++;
-            } else {
+            if (decoded == 0 && fragment.session_id == client->session_id) {
                 rt->datagram_fragments_fed++;
                 if (udpc_defragger_feed(rt->defragger, &fragment,
                         monotonic_ns() / NGTCP2_MILLISECONDS, result, &ready) != 0) {
@@ -1269,10 +1265,14 @@ int udpc_hysteria_receive_udp(struct udpc_hysteria_client *client,
                 free(entry);
                 if (ready) {
                     rt->datagram_messages_reassembled++;
-                    if (error != NULL && error_cap > 0) error[0] = '\0';
+                    if (error != NULL && error_cap > 0) error[0] = '\\0';
                     return 0;
                 }
             } else {
+                if (decoded != 0)
+                    rt->datagrams_decode_failed++;
+                else
+                    rt->datagrams_session_mismatch++;
                 free(entry->data);
                 free(entry);
             }
