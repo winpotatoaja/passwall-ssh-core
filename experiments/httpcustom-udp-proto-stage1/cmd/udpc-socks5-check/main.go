@@ -142,6 +142,12 @@ func runUDPChecks(ctx context.Context, proxyAddress string) error {
 }
 
 func checkDNS(localUDP *net.UDPConn, relay *net.UDPAddr) error {
+	resolvers, sourceFile, err := discoverSystemDNSResolvers()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Using upstream DNS from %s: %s\n", sourceFile, strings.Join(resolvers, ", "))
+
 	idBytes := make([]byte, 2)
 	if _, err := rand.Read(idBytes); err != nil {
 		return fmt.Errorf("generate DNS transaction ID: %w", err)
@@ -151,23 +157,101 @@ func checkDNS(localUDP *net.UDPConn, relay *net.UDPAddr) error {
 	if err != nil {
 		return err
 	}
-	target := "1.1.1.1:53"
-	replyFrom, response, err := exchangeSOCKS5UDP(localUDP, relay, target, request, 53)
-	if err != nil {
-		return fmt.Errorf("DNS UDP exchange: %w", err)
+
+	var failures []string
+	for _, target := range resolvers {
+		replyFrom, response, exchangeErr := exchangeSOCKS5UDP(localUDP, relay, target, request, 53)
+		if exchangeErr != nil {
+			failures = append(failures, fmt.Sprintf("%s: %v", target, exchangeErr))
+			continue
+		}
+		rcode, validateErr := validateDNSResponse(response, id)
+		if validateErr != nil {
+			failures = append(failures, fmt.Sprintf("%s: invalid response: %v", target, validateErr))
+			continue
+		}
+		if rcode != 0 {
+			failures = append(failures, fmt.Sprintf("%s: resolver returned RCODE %d", target, rcode))
+			continue
+		}
+		if replyFrom != target {
+			failures = append(failures, fmt.Sprintf("%s: response source was %s", target, replyFrom))
+			continue
+		}
+		fmt.Printf("PASS: local SOCKS5 UDP DNS; resolver=%s reply_from=%s bytes=%d rcode=%d\n", target, replyFrom, len(response), rcode)
+		return nil
 	}
-	rcode, err := validateDNSResponse(response, id)
-	if err != nil {
-		return fmt.Errorf("DNS response validation: %w", err)
+	return fmt.Errorf("no detected upstream DNS resolver returned a valid response: %s", strings.Join(failures, "; "))
+}
+
+var systemDNSResolverFiles = []string{
+	// OpenWrt 24.10+ / 25.12: netifd's per-interface upstream DNS list.
+	"/tmp/resolv.conf.d/resolv.conf.auto",
+	// Legacy OpenWrt path.
+	"/tmp/resolv.conf.auto",
+	// systemd-resolved's non-loopback upstream list on common Linux hosts.
+	"/run/systemd/resolve/resolv.conf",
+	// Last resort. On OpenWrt this may contain only dnsmasq loopback addresses,
+	// which parseUpstreamDNSResolvers deliberately ignores.
+	"/etc/resolv.conf",
+}
+
+func discoverSystemDNSResolvers() ([]string, string, error) {
+	return discoverSystemDNSResolversFrom(os.ReadFile, systemDNSResolverFiles)
+}
+
+func discoverSystemDNSResolversFrom(readFile func(string) ([]byte, error), paths []string) ([]string, string, error) {
+	for _, path := range paths {
+		data, err := readFile(path)
+		if err != nil {
+			continue
+		}
+		resolvers := parseUpstreamDNSResolvers(data)
+		if len(resolvers) == 0 {
+			continue
+		}
+		// Match HTTP Custom Response Checker behavior: use at most two
+		// device DNS servers, preserving their configured order.
+		if len(resolvers) > 2 {
+			resolvers = resolvers[:2]
+		}
+		return resolvers, path, nil
 	}
-	if rcode != 0 {
-		return fmt.Errorf("DNS resolver returned RCODE %d", rcode)
+	return nil, "", fmt.Errorf(
+		"no non-loopback upstream DNS server found; checked %s (local dnsmasq addresses are not upstream ISP DNS)",
+		strings.Join(paths, ", "),
+	)
+}
+
+func parseUpstreamDNSResolvers(data []byte) []string {
+	seen := make(map[string]struct{})
+	var resolvers []string
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	for scanner.Scan() {
+		line := strings.TrimSpace(strings.SplitN(scanner.Text(), "#", 2)[0])
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[0] != "nameserver" {
+			continue
+		}
+		value := strings.Trim(fields[1], "[]")
+		// resolv.conf normally contains plain IP literals. Strip an optional
+		// zone from IPv6 before parsing; link-local addresses are rejected below.
+		if zone := strings.LastIndexByte(value, '%'); zone >= 0 {
+			value = value[:zone]
+		}
+		ip := net.ParseIP(value)
+		if ip == nil || ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast() ||
+			ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+			continue
+		}
+		target := net.JoinHostPort(ip.String(), "53")
+		if _, exists := seen[target]; exists {
+			continue
+		}
+		seen[target] = struct{}{}
+		resolvers = append(resolvers, target)
 	}
-	if replyFrom != target {
-		return fmt.Errorf("DNS response source mismatch: got %s, want %s", replyFrom, target)
-	}
-	fmt.Printf("PASS: local SOCKS5 UDP DNS; reply_from=%s bytes=%d rcode=%d\n", replyFrom, len(response), rcode)
-	return nil
+	return resolvers
 }
 
 func checkNTP(localUDP *net.UDPConn, relay *net.UDPAddr) error {
