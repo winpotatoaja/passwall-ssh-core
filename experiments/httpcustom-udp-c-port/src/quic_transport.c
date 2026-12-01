@@ -22,6 +22,8 @@
 #define UDPC_QUIC_DEFAULT_TIMEOUT_MS 10000u
 #define UDPC_QUIC_IDLE_TIMEOUT_MS 30000u
 #define UDPC_QUIC_DATAGRAM_LIMIT 1200u
+/* Receive limit is separate: keep inbound queue bounded but do not cap it at TX MTU. */
+#define UDPC_QUIC_RX_DATAGRAM_LIMIT (64u * 1024u)
 #define UDPC_QUIC_CONNECTION_ID_LEN 18u
 
 struct udpc_pending_datagram {
@@ -187,7 +189,7 @@ static int quic_recv_datagram_cb(ngtcp2_conn *conn, uint32_t flags,
     (void)conn;
     (void)flags;
     if (rt == NULL || data == NULL || datalen == 0 ||
-        datalen > UDPC_QUIC_DATAGRAM_LIMIT)
+        datalen > UDPC_QUIC_RX_DATAGRAM_LIMIT)
         return 0;
 
     if (rt->datagram_queue_count >= UDPC_MAX_QUEUED_DATAGRAMS ||
@@ -343,7 +345,11 @@ static int initialize_ngtcp2(struct quic_runtime *rt, const char *server_name,
     params.initial_max_streams_uni = 16;
     params.max_idle_timeout = UDPC_QUIC_IDLE_TIMEOUT_MS * NGTCP2_MILLISECONDS;
     params.active_connection_id_limit = 7;
-    params.max_datagram_frame_size = UDPC_QUIC_DATAGRAM_LIMIT;
+    /*
+     * This advertises how much the client can RECEIVE, not its preferred
+     * outgoing packet size. The RX callback/queue can safely bound up to 64 KiB.
+     */
+    params.max_datagram_frame_size = UDPC_QUIC_RX_DATAGRAM_LIMIT;
 
     rv = ngtcp2_conn_client_new(&rt->conn, &dcid, &scid, &rt->path,
                                 NGTCP2_PROTO_VER_V1, &callbacks, &settings,
