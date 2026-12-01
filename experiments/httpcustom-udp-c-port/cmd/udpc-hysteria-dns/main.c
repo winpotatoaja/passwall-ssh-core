@@ -92,14 +92,13 @@ int main(void)
     }
 
     write_dns_query(query);
-    write_dns_query(query);
     if (udpc_hysteria_send_udp(client, "1.1.1.1", 53, query, sizeof(query),
                                &frames_queued, error, sizeof(error)) != 0) {
         fprintf(stderr, "FAIL: Hysteria UDP send: %s\n", error);
         goto done;
     }
     if (frames_queued < 2u) {
-        fprintf(stderr, "FAIL: 1400-byte DNS query did not fragment (frames=%zu)\\n", frames_queued);
+        fprintf(stderr, "FAIL: 1400-byte DNS query did not fragment (frames=%zu)\n", frames_queued);
         goto done;
     }
     if (udpc_hysteria_receive_udp(client, 8000, &response,
