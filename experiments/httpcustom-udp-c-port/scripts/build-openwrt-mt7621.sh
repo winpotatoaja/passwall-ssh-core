@@ -13,6 +13,7 @@ NGTCP2_SHA256=e07c79090f96f6738fabab2129657c53f0cc05164de3662592581ca5425617b1
 NGTCP2_ARCHIVE="$DEPS_DIR/ngtcp2-$NGTCP2_VERSION.tar.xz"
 NGTCP2_SOURCE="$DEPS_DIR/ngtcp2-$NGTCP2_VERSION"
 NGTCP2_BUILD="$DEPS_DIR/ngtcp2-build"
+PACKAGE_NAME=udp-custom
 
 printf '%s\n' "== OpenWrt SDK: 24.10.6 / ramips-mt7621 / mipsel_24kc =="
 printf 'SDK root: %s\n' "$SDK_ROOT"
@@ -90,8 +91,8 @@ rm -rf "$SDK_ROOT/package/devel/gperf"
 cp -a "$OPENWRT_SOURCE_ROOT/package/devel/gperf" "$SDK_ROOT/package/devel/"
 cp "$OPENWRT_SOURCE_ROOT/include/openssl-module.mk" "$SDK_ROOT/include/"
 
-mkdir -p "$SDK_ROOT/package/udpc-hysteria-socks5"
-cp "$ROOT_DIR/openwrt-package/Makefile" "$SDK_ROOT/package/udpc-hysteria-socks5/Makefile"
+mkdir -p "$SDK_ROOT/package/$PACKAGE_NAME"
+cp "$ROOT_DIR/openwrt-package/Makefile" "$SDK_ROOT/package/$PACKAGE_NAME/Makefile"
 
 if [ ! -f "$SDK_ROOT/package/feeds/packages/gnutls/Makefile" ]; then
     (cd "$SDK_ROOT" && ./scripts/feeds update packages && ./scripts/feeds install -p packages gnutls)
@@ -115,7 +116,7 @@ CONFIG_OPENSSL_PREFER_CHACHA_OVER_GCM=y
 # CONFIG_GNUTLS_CRYPTODEV is not set
 # CONFIG_PACKAGE_libgnutls-dane is not set
 # CONFIG_OPENSSL_ENGINE is not set
-CONFIG_PACKAGE_udpc-hysteria-socks5=y
+CONFIG_PACKAGE_udp-custom=y
 CONFIG
 (cd "$SDK_ROOT" && make defconfig)
 
@@ -198,30 +199,32 @@ printf '%s\n' "== Cross-compile the native C SOCKS5 frontend =="
     -Wl,-rpath-link,"$SYSROOT/usr/lib" \
     -Wl,-z,relro -Wl,-z,now \
     -lngtcp2_crypto_gnutls -lngtcp2 -lgnutls -lcrypto \
-    -o "$OUT_DIR/udpc-hysteria-socks5"
+    -o "$OUT_DIR/udp-custom"
 
 if [ -x "$TARGET_STRIP" ]; then
-    "$TARGET_STRIP" --strip-unneeded "$OUT_DIR/udpc-hysteria-socks5"
+    "$TARGET_STRIP" --strip-unneeded "$OUT_DIR/udp-custom"
 else
     printf '%s\\n' "WARNING: cross-strip tool not found; keeping unstripped binary."
 fi
-"$TARGET_READELF" -h "$OUT_DIR/udpc-hysteria-socks5" | grep -q 'Class:.*ELF32'
-"$TARGET_READELF" -h "$OUT_DIR/udpc-hysteria-socks5" | grep -q 'Machine:.*MIPS'
-"$TARGET_READELF" -l "$OUT_DIR/udpc-hysteria-socks5" | grep -q 'Requesting program interpreter'
-"$TARGET_READELF" -d "$OUT_DIR/udpc-hysteria-socks5" > "$OUT_DIR/dynamic-dependencies.txt"
+"$TARGET_READELF" -h "$OUT_DIR/udp-custom" | grep -q 'Class:.*ELF32'
+"$TARGET_READELF" -h "$OUT_DIR/udp-custom" | grep -q 'Machine:.*MIPS'
+"$TARGET_READELF" -l "$OUT_DIR/udp-custom" | grep -q 'Requesting program interpreter'
+"$TARGET_READELF" -d "$OUT_DIR/udp-custom" > "$OUT_DIR/dynamic-dependencies.txt"
 
 printf '%s\n' "== Build installable OpenWrt IPK =="
-PACKAGE_DIR="$SDK_ROOT/package/udpc-hysteria-socks5"
+PACKAGE_DIR="$SDK_ROOT/package/$PACKAGE_NAME"
 mkdir -p "$PACKAGE_DIR/files"
-cp "$OUT_DIR/udpc-hysteria-socks5" "$PACKAGE_DIR/files/"
+cp "$OUT_DIR/udp-custom" "$PACKAGE_DIR/files/"
+cp "$ROOT_DIR/config/udp-custom.conf.example" "$PACKAGE_DIR/files/udp-custom.conf"
+test -s "$PACKAGE_DIR/files/udp-custom.conf"
 cp -a "$SYSROOT/usr/lib/libngtcp2.so"* "$PACKAGE_DIR/files/"
 cp -a "$SYSROOT/usr/lib/libngtcp2_crypto_gnutls.so"* "$PACKAGE_DIR/files/"
-test -s "$PACKAGE_DIR/files/udpc-hysteria-socks5"
+test -s "$PACKAGE_DIR/files/udp-custom"
 test -e "$PACKAGE_DIR/files/libngtcp2.so.16"
 test -e "$PACKAGE_DIR/files/libngtcp2_crypto_gnutls.so.8"
 
-make -C "$SDK_ROOT" -j"$JOBS" package/udpc-hysteria-socks5/compile V=s
-IPK_PATH=$(find "$SDK_ROOT/bin/packages" -type f -name 'udpc-hysteria-socks5_*.ipk' -print -quit)
+make -C "$SDK_ROOT" -j"$JOBS" "package/$PACKAGE_NAME/compile" V=s
+IPK_PATH=$(find "$SDK_ROOT/bin/packages" -type f -name "${PACKAGE_NAME}_*.ipk" -print -quit)
 if [ -z "$IPK_PATH" ]; then
     printf '%s\n' "ERROR: OpenWrt IPK was not produced."
     find "$SDK_ROOT/bin/packages" -type f -name '*.ipk' -print | tail -50
@@ -238,13 +241,13 @@ ar p "$IPK_PATH" control.tar.gz | tar -tzf - | tee "$OUT_DIR/ipk-control-files.t
     printf '%s\n' "Architecture: mipsel_24kc"
     printf '%s\n' "Compiler: $TARGET_CC"
     printf '%s\n' "ngtcp2: $NGTCP2_VERSION (GnuTLS backend)"
-    printf '%s\n' "Binary: udpc-hysteria-socks5"
+    printf '%s\n' "Binary: udp-custom"
     printf '%s\n' "Package: $(basename "$IPK_PATH")"
     printf '%s\n' "Runtime: QEMU MIPS user-mode validation is performed in workflow"
 } > "$OUT_DIR/BUILD_INFO.txt"
 
 printf '%s\n' "PASS: OpenWrt MT7621 cross-build produced an ELF32 MIPS SOCKS5 binary."
 printf 'Binary size: '
-wc -c < "$OUT_DIR/udpc-hysteria-socks5"
+wc -c < "$OUT_DIR/udp-custom"
 printf 'ELF interpreter and dependencies: '
 grep -E 'interpreter|NEEDED' "$OUT_DIR/dynamic-dependencies.txt" || true

@@ -1,0 +1,194 @@
+name: HTTP Custom UDP — OpenWrt 24 + 25 builds
+
+on:
+  push:
+    branches:
+      - experiment/httpcustom-udp-c-port
+    paths:
+      - '.github/workflows/httpcustom-udp-c-build.yml'
+      - '.github/scripts/openwrt25-x86_64/**'
+      - 'experiments/httpcustom-udp-c-port/cmd/**'
+      - 'experiments/httpcustom-udp-c-port/include/**'
+      - 'experiments/httpcustom-udp-c-port/src/**'
+      - 'experiments/httpcustom-udp-c-port/config/**'
+      - 'experiments/httpcustom-udp-c-port/scripts/build-openwrt-mt7621.sh'
+      - 'experiments/httpcustom-udp-c-port/openwrt-package/Makefile'
+  workflow_dispatch:
+
+concurrency:
+  group: udp-custom-openwrt-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-openwrt24-mipsel:
+    name: OpenWrt 24.10.6 — mipsel_24kc
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake curl file pkg-config zstd qemu-user
+
+      - name: Download and verify official OpenWrt 24.10.6 MT7621 SDK
+        run: |
+          set -eu
+          SDK_URL="https://downloads.openwrt.org/releases/24.10.6/targets/ramips/mt7621/openwrt-sdk-24.10.6-ramips-mt7621_gcc-13.3.0_musl.Linux-x86_64.tar.zst"
+          SDK_SHA256="dcb9f5fa4e93006d9b65f54ddc49c5d1ac5449fbf63bc388125c03de9964c19b"
+          SDK_ARCHIVE="$RUNNER_TEMP/openwrt-sdk-mt7621.tar.zst"
+          SDK_ROOT="$RUNNER_TEMP/openwrt-sdk-mt7621"
+          curl -fL --retry 3 "$SDK_URL" -o "$SDK_ARCHIVE"
+          printf '%s  %s\n' "$SDK_SHA256" "$SDK_ARCHIVE" | sha256sum -c -
+          mkdir -p "$SDK_ROOT"
+          tar --zstd -xf "$SDK_ARCHIVE" --strip-components=1 -C "$SDK_ROOT"
+          echo "OPENWRT_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+      - name: Build udp-custom IPK for OpenWrt 24.10.6 MT7621
+        run: sh experiments/httpcustom-udp-c-port/scripts/build-openwrt-mt7621.sh
+        env:
+          JOBS: "4"
+
+      - name: Test MIPS SOCKS5 integration through QEMU
+        working-directory: experiments/httpcustom-udp-c-port
+        timeout-minutes: 2
+        env:
+          HC_UDP_SERVER: "23.158.72.132"
+          HC_UDP_USERNAME: ${{ secrets.HC_UDP_USERNAME }}
+          HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
+          OPENWRT_SDK_ROOT: ${{ runner.temp }}/openwrt-sdk-mt7621
+        run: |
+          set -euo pipefail
+          BIN=".build/openwrt-mt7621/udp-custom"
+          SYSROOT=$(find "$OPENWRT_SDK_ROOT/staging_dir" -mindepth 1 -maxdepth 1 -type d -name 'target-*mipsel*' -print -quit)
+          test -n "$SYSROOT"
+          CHECKER=".build/openwrt-mt7621/udpc-socks5-check"
+          CONFIG_FILE="$RUNNER_TEMP/udp-custom-mips-qemu.conf"
+          test -s "$BIN"
+          cc -O2 -std=c11 -Wall -Wextra -Wpedantic -Werror cmd/udpc-socks5-check/main.c -o "$CHECKER"
+          {
+            printf 'server=%s\n' "$HC_UDP_SERVER"
+            printf 'ports=1-65535\n'
+            printf 'sni=\n'
+            printf 'allow_insecure=true\n'
+            printf 'username=%s\n' "$HC_UDP_USERNAME"
+            printf 'password=%s\n' "$HC_UDP_PASSWORD"
+            printf 'socks5_listen=127.0.0.1:1080\n'
+            printf 'send_bps=10000000\n'
+            printf 'recv_bps=10000000\n'
+          } > "$CONFIG_FILE"
+          chmod 600 "$CONFIG_FILE"
+          CAPTURE="$RUNNER_TEMP/udp-custom-mips-qemu.log"
+          qemu-mipsel -L "$SYSROOT" "$BIN" -c "$CONFIG_FILE" >"$CAPTURE" 2>&1 &
+          SERVICE_PID=$!
+          cleanup() {
+            kill "$SERVICE_PID" 2>/dev/null || true
+            wait "$SERVICE_PID" 2>/dev/null || true
+            cat "$CAPTURE"
+            rm -f "$CONFIG_FILE"
+          }
+          trap cleanup EXIT
+          READY=0
+          for _ in $(seq 1 200); do
+            if grep -q '^SOCKS5 listening on 127.0.0.1:1080' "$CAPTURE"; then READY=1; break; fi
+            if ! kill -0 "$SERVICE_PID" 2>/dev/null; then cat "$CAPTURE"; exit 1; fi
+            sleep 0.1
+          done
+          if [[ "$READY" != "1" ]]; then
+            cat "$CAPTURE"
+            echo "::error::QEMU MIPS SOCKS5 service did not become ready"
+            exit 1
+          fi
+          timeout 30s "$CHECKER"
+
+      - name: Verify MIPS binary and IPK metadata
+        run: |
+          set -eu
+          OUT="experiments/httpcustom-udp-c-port/.build/openwrt-mt7621"
+          BIN="$OUT/udp-custom"
+          IPK=$(find "$OUT" -maxdepth 1 -type f -name 'udp-custom_*.ipk' -print -quit)
+          test -s "$BIN"
+          test -s "$IPK"
+          file "$BIN"
+          readelf -h "$BIN" | grep -E 'Class:|Machine:'
+          readelf -l "$BIN" | grep 'Requesting program interpreter'
+          cat "$OUT/BUILD_INFO.txt"
+          cat "$OUT/dynamic-dependencies.txt"
+          cat "$OUT/ipk-archive-members.txt"
+          cat "$OUT/ipk-control-files.txt"
+          sha256sum "$BIN" "$IPK"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: udp-custom-openwrt-24.10.6-mipsel_24kc
+          path: |
+            experiments/httpcustom-udp-c-port/.build/openwrt-mt7621/udp-custom
+            experiments/httpcustom-udp-c-port/.build/openwrt-mt7621/udp-custom_*.ipk
+            experiments/httpcustom-udp-c-port/.build/openwrt-mt7621/BUILD_INFO.txt
+            experiments/httpcustom-udp-c-port/.build/openwrt-mt7621/dynamic-dependencies.txt
+            experiments/httpcustom-udp-c-port/.build/openwrt-mt7621/ipk-archive-members.txt
+            experiments/httpcustom-udp-c-port/.build/openwrt-mt7621/ipk-control-files.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  build-openwrt25-x86_64:
+    name: OpenWrt 25.12.5 — x86_64
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake curl file pkg-config zstd
+
+      - name: Download and verify official OpenWrt 25.12.5 x86/64 SDK
+        run: |
+          set -eu
+          SDK_URL="https://downloads.openwrt.org/releases/25.12.5/targets/x86/64/openwrt-sdk-25.12.5-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst"
+          SDK_SHA256="0c8df0151a1e88feb7c03d694d61f6a18d51872815b7c811d76e2b77504d5e9c"
+          SDK_ARCHIVE="$RUNNER_TEMP/openwrt-sdk-25.12.5-x86_64.tar.zst"
+          SDK_ROOT="$RUNNER_TEMP/openwrt-sdk-25.12.5-x86_64"
+          curl -fL --retry 3 "$SDK_URL" -o "$SDK_ARCHIVE"
+          printf '%s  %s\n' "$SDK_SHA256" "$SDK_ARCHIVE" | sha256sum -c -
+          mkdir -p "$SDK_ROOT"
+          tar --zstd -xf "$SDK_ARCHIVE" --strip-components=1 -C "$SDK_ROOT"
+          echo "OPENWRT_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+      - name: Build udp-custom APK for OpenWrt 25.12.5 x86_64
+        run: sh .github/scripts/openwrt25-x86_64/build.sh
+        env:
+          JOBS: "4"
+
+      - name: Verify x86_64 binary and APK metadata
+        run: |
+          set -eu
+          OUT="experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64"
+          BIN="$OUT/udp-custom"
+          APK=$(find "$OUT" -maxdepth 1 -type f -name 'udp-custom-*.apk' -print -quit)
+          test -s "$BIN"
+          test -s "$APK"
+          file "$BIN"
+          readelf -h "$BIN" | grep -E 'Class:|Machine:'
+          readelf -l "$BIN" | grep 'Requesting program interpreter'
+          cat "$OUT/BUILD_INFO.txt"
+          cat "$OUT/dynamic-dependencies.txt"
+          cat "$OUT/package-file-info.txt"
+          sha256sum "$BIN" "$APK"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: udp-custom-openwrt-25.12.5-x86_64
+          path: |
+            experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/udp-custom
+            experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/udp-custom-*.apk
+            experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/BUILD_INFO.txt
+            experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/dynamic-dependencies.txt
+            experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/package-file-info.txt
+          if-no-files-found: error
+          retention-days: 14
