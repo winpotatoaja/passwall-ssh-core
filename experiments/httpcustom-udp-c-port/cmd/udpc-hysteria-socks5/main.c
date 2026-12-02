@@ -1,25 +1,268 @@
 #define _POSIX_C_SOURCE 200809L
 #include "udpc_socks5.h"
+#include <ctype.h>
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-static volatile sig_atomic_t stopped=0;
-static void on_signal(int s){(void)s;stopped=1;}
-static const char*envv(const char*n,const char*d){const char*v=getenv(n);return v&&*v?v:d;}
-static int env_u64(const char*n,uint64_t d,uint64_t*out){const char*v=getenv(n);char*e=NULL;unsigned long long x;if(!v||!*v){*out=d;return 0;}errno=0;x=strtoull(v,&e,10);if(errno||e==v||*e)return-1;*out=x;return 0;}
-int main(void){
- struct udpc_hysteria_config c;struct udpc_hysteria_client*client=NULL;struct udpc_hysteria_result r;struct sigaction sa;char error[512];
- const char*listen=envv("HC_UDP_SOCKS5_LISTEN","127.0.0.1:1080");
- memset(&c,0,sizeof(c));c.transport.server_host=envv("HC_UDP_SERVER","");c.transport.port_spec=envv("HC_UDP_PORTS","1-65535");
- c.transport.server_name=envv("HC_UDP_SNI","");c.transport.allow_insecure=!strcmp(envv("HC_UDP_ALLOW_INSECURE","false"),"true");
- c.transport.timeout_ms=10000;c.username=envv("HC_UDP_USERNAME","");c.password=envv("HC_UDP_PASSWORD","");
- if(!*c.transport.server_host||!*c.username||!*c.password){fprintf(stderr,"ERROR: set HC_UDP_SERVER, HC_UDP_USERNAME and HC_UDP_PASSWORD\n");return 2;}
- if(env_u64("HC_UDP_SEND_BPS",10000000,&c.send_bps)||env_u64("HC_UDP_RECV_BPS",10000000,&c.recv_bps)){fprintf(stderr,"ERROR: rate limits must be unsigned integers\n");return 2;}
- memset(&sa,0,sizeof(sa));sa.sa_handler=on_signal;sigemptyset(&sa.sa_mask);(void)sigaction(SIGINT,&sa,NULL);(void)sigaction(SIGTERM,&sa,NULL);
- if(udpc_hysteria_connect(&c,&client,&r,error,sizeof(error))){fprintf(stderr,"ERROR: FastSSH connect: %s\n",error);return 1;}
- printf("Connected to FastSSH UDP Custom; session_id=%u\n",r.session_id);
- if(udpc_socks5_serve(client,listen,&stopped,error,sizeof(error))){fprintf(stderr,"ERROR: SOCKS5: %s\n",error);udpc_hysteria_close(client);return 1;}
- udpc_hysteria_close(client);return 0;
+#include <stdint.h>
+
+#define DEFAULT_CONFIG_FILE "/etc/udpc-hysteria-socks5.conf"
+
+struct app_config {
+    char server[256];
+    char ports[64];
+    char sni[256];
+    char username[256];
+    char password[512];
+    char socks5_listen[128];
+    int allow_insecure;
+    uint64_t send_bps;
+    uint64_t recv_bps;
+};
+
+static volatile sig_atomic_t stopped = 0;
+
+static void on_signal(int signal_number)
+{
+    (void)signal_number;
+    stopped = 1;
+}
+
+static char *trim(char *value)
+{
+    char *end;
+
+    while (*value && isspace((unsigned char)*value))
+        value++;
+
+    end = value + strlen(value);
+    while (end > value && isspace((unsigned char)end[-1]))
+        *--end = '\0';
+
+    return value;
+}
+
+static int copy_config_value(char *destination, size_t capacity,
+                             const char *value, const char *key,
+                             unsigned long line_number,
+                             char *error, size_t error_cap)
+{
+    size_t length = strlen(value);
+
+    if (length >= capacity) {
+        if (error && error_cap)
+            (void)snprintf(error, error_cap,
+                           "config line %lu: value for %s is too long",
+                           line_number, key);
+        return -1;
+    }
+
+    memcpy(destination, value, length + 1);
+    return 0;
+}
+
+static int parse_u64(const char *value, uint64_t *result)
+{
+    char *end = NULL;
+    unsigned long long number;
+
+    if (!value || !*value || *value == '-')
+        return -1;
+
+    errno = 0;
+    number = strtoull(value, &end, 10);
+    if (errno || end == value || !end || *end != '\0')
+        return -1;
+
+    *result = (uint64_t)number;
+    return 0;
+}
+
+static int load_config(const char *path, struct app_config *config,
+                       char *error, size_t error_cap)
+{
+    FILE *file;
+    char *line = NULL;
+    size_t line_capacity = 0;
+    ssize_t line_length;
+    unsigned long line_number = 0;
+    int result = -1;
+
+    memset(config, 0, sizeof(*config));
+    (void)snprintf(config->ports, sizeof(config->ports), "%s", "1-65535");
+    (void)snprintf(config->socks5_listen, sizeof(config->socks5_listen),
+                   "%s", "127.0.0.1:1080");
+    config->send_bps = 10000000;
+    config->recv_bps = 10000000;
+
+    file = fopen(path, "r");
+    if (!file) {
+        if (error && error_cap)
+            (void)snprintf(error, error_cap, "cannot open config %s: %s",
+                           path, strerror(errno));
+        return -1;
+    }
+
+    while ((line_length = getline(&line, &line_capacity, file)) >= 0) {
+        char *entry;
+        char *separator;
+        char *key;
+        char *value;
+        int copy_result = 0;
+
+        (void)line_length;
+        line_number++;
+        entry = trim(line);
+
+        if (!*entry || *entry == '#' || *entry == ';')
+            continue;
+
+        separator = strchr(entry, '=');
+        if (!separator) {
+            if (error && error_cap)
+                (void)snprintf(error, error_cap,
+                               "config line %lu: expected key=value",
+                               line_number);
+            goto done;
+        }
+
+        *separator = '\0';
+        key = trim(entry);
+        value = trim(separator + 1);
+
+        if (!*key) {
+            if (error && error_cap)
+                (void)snprintf(error, error_cap,
+                               "config line %lu: empty key", line_number);
+            goto done;
+        }
+
+#define CONFIG_STRING(name, field) \
+        if (strcmp(key, name) == 0) { \
+            copy_result = copy_config_value(config->field, \
+                sizeof(config->field), value, key, line_number, \
+                error, error_cap); \
+        } else
+
+        CONFIG_STRING("server", server)
+        CONFIG_STRING("ports", ports)
+        CONFIG_STRING("sni", sni)
+        CONFIG_STRING("username", username)
+        CONFIG_STRING("password", password)
+        CONFIG_STRING("socks5_listen", socks5_listen)
+        if (strcmp(key, "allow_insecure") == 0) {
+            if (strcmp(value, "true") == 0 || strcmp(value, "1") == 0)
+                config->allow_insecure = 1;
+            else if (strcmp(value, "false") == 0 || strcmp(value, "0") == 0)
+                config->allow_insecure = 0;
+            else {
+                if (error && error_cap)
+                    (void)snprintf(error, error_cap,
+                                   "config line %lu: allow_insecure must be true or false",
+                                   line_number);
+                goto done;
+            }
+        } else if (strcmp(key, "send_bps") == 0) {
+            if (parse_u64(value, &config->send_bps) != 0) {
+                if (error && error_cap)
+                    (void)snprintf(error, error_cap,
+                                   "config line %lu: invalid send_bps value",
+                                   line_number);
+                goto done;
+            }
+        } else if (strcmp(key, "recv_bps") == 0) {
+            if (parse_u64(value, &config->recv_bps) != 0) {
+                if (error && error_cap)
+                    (void)snprintf(error, error_cap,
+                                   "config line %lu: invalid recv_bps value",
+                                   line_number);
+                goto done;
+            }
+        } else {
+            if (error && error_cap)
+                (void)snprintf(error, error_cap,
+                               "config line %lu: unknown key '%s'",
+                               line_number, key);
+            goto done;
+        }
+
+#undef CONFIG_STRING
+
+        if (copy_result != 0)
+            goto done;
+    }
+
+    if (ferror(file)) {
+        if (error && error_cap)
+            (void)snprintf(error, error_cap, "error reading config %s", path);
+        goto done;
+    }
+
+    if (!config->server[0] || !config->username[0] || !config->password[0]) {
+        if (error && error_cap)
+            (void)snprintf(error, error_cap,
+                           "server, username and password must be set in %s",
+                           path);
+        goto done;
+    }
+
+    result = 0;
+
+done:
+    free(line);
+    (void)fclose(file);
+    return result;
+}
+
+int main(void)
+{
+    struct app_config config;
+    struct udpc_hysteria_config client_config;
+    struct udpc_hysteria_client *client = NULL;
+    struct udpc_hysteria_result result;
+    struct sigaction signal_action;
+    char error[512];
+
+    if (load_config(DEFAULT_CONFIG_FILE, &config, error, sizeof(error)) != 0) {
+        fprintf(stderr, "ERROR: %s\n", error);
+        return 2;
+    }
+
+    memset(&client_config, 0, sizeof(client_config));
+    client_config.transport.server_host = config.server;
+    client_config.transport.port_spec = config.ports;
+    client_config.transport.server_name = config.sni;
+    client_config.transport.allow_insecure = config.allow_insecure;
+    client_config.transport.timeout_ms = 10000;
+    client_config.username = config.username;
+    client_config.password = config.password;
+    client_config.send_bps = config.send_bps;
+    client_config.recv_bps = config.recv_bps;
+
+    memset(&signal_action, 0, sizeof(signal_action));
+    signal_action.sa_handler = on_signal;
+    sigemptyset(&signal_action.sa_mask);
+    (void)sigaction(SIGINT, &signal_action, NULL);
+    (void)sigaction(SIGTERM, &signal_action, NULL);
+
+    if (udpc_hysteria_connect(&client_config, &client, &result,
+                              error, sizeof(error)) != 0) {
+        fprintf(stderr, "ERROR: FastSSH connect: %s\n", error);
+        return 1;
+    }
+
+    printf("Connected to FastSSH UDP Custom; session_id=%u\n",
+           result.session_id);
+
+    if (udpc_socks5_serve(client, config.socks5_listen, &stopped,
+                          error, sizeof(error)) != 0) {
+        fprintf(stderr, "ERROR: SOCKS5: %s\n", error);
+        udpc_hysteria_close(client);
+        return 1;
+    }
+
+    udpc_hysteria_close(client);
+    return 0;
 }
