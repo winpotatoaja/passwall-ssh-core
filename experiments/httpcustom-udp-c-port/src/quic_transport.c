@@ -138,6 +138,10 @@ struct quic_runtime {
     struct udpc_hysteria_tcp_stream *tcp_streams;
     size_t tcp_stream_count;
     size_t tcp_stream_buffered_bytes;
+    uint64_t tcp_stream_rx_bytes;
+    uint64_t tcp_stream_rx_callbacks;
+    uint64_t tcp_stream_app_read_bytes;
+    size_t tcp_stream_buffered_peak_bytes;
 };
 
 static void set_error(char *dst, size_t cap, const char *message)
@@ -471,11 +475,16 @@ static int quic_recv_stream_data_cb(ngtcp2_conn *conn, uint32_t flags,
             tcp_stream->rx_data = next_data;
             tcp_stream->rx_cap = next_cap;
         }
-        if (datalen > 0)
+        rt->tcp_stream_rx_callbacks++;
+        if (datalen > 0) {
             memcpy(tcp_stream->rx_data + tcp_stream->rx_len, data, datalen);
+            rt->tcp_stream_rx_bytes += (uint64_t)datalen;
+        }
         tcp_stream->rx_len += datalen;
         tcp_stream->rx_next_offset += datalen;
         rt->tcp_stream_buffered_bytes += datalen;
+        if (rt->tcp_stream_buffered_bytes > rt->tcp_stream_buffered_peak_bytes)
+            rt->tcp_stream_buffered_peak_bytes = rt->tcp_stream_buffered_bytes;
         if (flags & NGTCP2_STREAM_DATA_FLAG_FIN) tcp_stream->rx_fin = 1;
         return 0;
     }
@@ -1365,6 +1374,12 @@ void udpc_hysteria_get_transport_stats(
             }
         }
     }
+    stats->tcp_stream_rx_bytes = rt->tcp_stream_rx_bytes;
+    stats->tcp_stream_rx_callbacks = rt->tcp_stream_rx_callbacks;
+    stats->tcp_stream_app_read_bytes = rt->tcp_stream_app_read_bytes;
+    stats->tcp_stream_buffered_bytes = (uint64_t)rt->tcp_stream_buffered_bytes;
+    stats->tcp_stream_buffered_peak_bytes =
+        (uint64_t)rt->tcp_stream_buffered_peak_bytes;
 }
 
 
@@ -1764,6 +1779,7 @@ static int tcp_consume_rx(struct udpc_hysteria_tcp_stream *stream, size_t len,
         return -1;
     }
     if (len == 0) return 0;
+    rt->tcp_stream_app_read_bytes += (uint64_t)len;
     if (len < stream->rx_len)
         memmove(stream->rx_data, stream->rx_data + len, stream->rx_len - len);
     stream->rx_len -= len;

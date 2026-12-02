@@ -64,6 +64,12 @@ struct udpc_hysteria_transport_stats {
      * may include spurious loss reports and is not an exact retransmission count. */
     uint64_t stream_loss_packets;
     uint64_t active_tcp_streams;
+    /* Download stream byte counters: QUIC callback vs. application read. */
+    uint64_t tcp_stream_rx_bytes;
+    uint64_t tcp_stream_rx_callbacks;
+    uint64_t tcp_stream_app_read_bytes;
+    uint64_t tcp_stream_buffered_bytes;
+    uint64_t tcp_stream_buffered_peak_bytes;
 };
 
 struct udpc_hysteria_client;
