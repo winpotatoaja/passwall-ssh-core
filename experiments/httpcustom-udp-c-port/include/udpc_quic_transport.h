@@ -68,6 +68,7 @@ struct udpc_hysteria_transport_stats {
     uint64_t tcp_stream_rx_bytes;
     uint64_t tcp_stream_rx_callbacks;
     uint64_t tcp_stream_app_read_bytes;
+    uint64_t tcp_stream_abandoned_rx_bytes;
     uint64_t tcp_stream_buffered_bytes;
     uint64_t tcp_stream_buffered_peak_bytes;
 };
