@@ -71,7 +71,7 @@ long-duration stability.
 
 ## Remaining work
 
-- Outbound client-to-server Hysteria fragmentation is live-verified for a 900-byte UDP Echo payload forced into two fragments. Outbound client-to-server Hysteria fragmentation is live-verified for a
+- Outbound client-to-server Hysteria fragmentation is live-verified for a
 900-byte UDP Echo payload forced into two fragments. NTP/STUN round-trips,
 TCP streams, and SOCKS5 remain pending.
 - TCP Hysteria streams and bidirectional relay.

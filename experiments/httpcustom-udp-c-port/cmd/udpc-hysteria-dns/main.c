@@ -352,6 +352,7 @@ int main(void)
                         edns_a_query_id, error, sizeof(error)) < 0)
         goto done;
 
+    success = 1;
 done:
     udpc_udp_datagram_free(&response);
     udpc_hysteria_close(client);

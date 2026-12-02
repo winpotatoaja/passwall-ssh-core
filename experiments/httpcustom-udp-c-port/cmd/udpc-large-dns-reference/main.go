@@ -175,8 +175,7 @@ func main() {
         net.JoinHostPort(txtResponse.Host, strconv.Itoa(int(txtResponse.Port))),
         len(txtQuery), len(txtResponse.Data))
 
-    // Compare the same google.com A question: no EDNS, EDNS without options,
-    // then a large EDNS Padding query.
+    // Compare the same google.com A question without EDNS and with an empty OPT record.
     runDNSAProbe(ctx, client, target, "plain/no-EDNS", 0x4d5c, 0)
     runDNSAProbe(ctx, client, target, "EDNS/no-padding", 0x4d5d, 4096)
 
