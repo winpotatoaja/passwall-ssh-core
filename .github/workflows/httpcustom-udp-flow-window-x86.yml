@@ -1,4 +1,5 @@
 name: HTTP Custom UDP — flow-window experiment / OpenWrt 25 x86_64
+# Only this experiment branch is built; MT7621 is intentionally excluded.
 # Dedicated x86_64 build; avoids running the unrelated MT7621 matrix.
 
 on:
