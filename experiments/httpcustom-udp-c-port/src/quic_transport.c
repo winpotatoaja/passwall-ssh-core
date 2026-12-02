@@ -149,6 +149,7 @@ struct quic_runtime {
     uint64_t tcp_stream_rx_bytes;
     uint64_t tcp_stream_rx_callbacks;
     uint64_t tcp_stream_app_read_bytes;
+    uint64_t tcp_stream_abandoned_rx_bytes;
     size_t tcp_stream_buffered_peak_bytes;
 };
 
@@ -1420,6 +1421,7 @@ void udpc_hysteria_get_transport_stats(
     stats->tcp_stream_rx_bytes = rt->tcp_stream_rx_bytes;
     stats->tcp_stream_rx_callbacks = rt->tcp_stream_rx_callbacks;
     stats->tcp_stream_app_read_bytes = rt->tcp_stream_app_read_bytes;
+    stats->tcp_stream_abandoned_rx_bytes = rt->tcp_stream_abandoned_rx_bytes;
     stats->tcp_stream_buffered_bytes = (uint64_t)rt->tcp_stream_buffered_bytes;
     stats->tcp_stream_buffered_peak_bytes =
         (uint64_t)rt->tcp_stream_buffered_peak_bytes;
@@ -2262,15 +2264,50 @@ int udpc_hysteria_tcp_read_available(
 void udpc_hysteria_tcp_close(struct udpc_hysteria_tcp_stream *stream)
 {
     struct quic_runtime *rt;
+    int64_t stream_id;
+    int already_quic_closed;
+    size_t abandoned_rx_bytes;
+
     if (stream == NULL || stream->user_closed) return;
     rt = stream->rt;
+    stream_id = stream->stream_id;
+    already_quic_closed = stream->quic_closed;
+    abandoned_rx_bytes = stream->rx_len;
     stream->user_closed = 1;
-    if (rt != NULL && rt->conn != NULL && !stream->quic_closed) {
-        (void)ngtcp2_conn_shutdown_stream(rt->conn, 0, stream->stream_id,
-                                          UDPC_TCP_STREAM_APP_ERROR);
+
+    if (rt != NULL && rt->conn != NULL) {
+        /*
+         * recv_stream_data has already transferred these bytes out of
+         * ngtcp2's reorder buffer, so shutdown_stream_read cannot account
+         * for them. They are being discarded by the application; return
+         * their connection-level credit before releasing the stream state.
+         * No stream-level credit is needed because this stream is stopping.
+         */
+        if (abandoned_rx_bytes > 0) {
+            ngtcp2_conn_extend_max_offset(rt->conn,
+                                          (uint64_t)abandoned_rx_bytes);
+            rt->tcp_stream_abandoned_rx_bytes +=
+                (uint64_t)abandoned_rx_bytes;
+        }
+
+        if (!already_quic_closed) {
+            (void)ngtcp2_conn_shutdown_stream(rt->conn, 0, stream_id,
+                                              UDPC_TCP_STREAM_APP_ERROR);
+        }
         (void)flush_quic_packets(rt, NULL, 0);
+
+        /*
+         * shutdown_stream may synchronously invoke stream_close_cb, which
+         * can unlink a user-closed stream. Look it up again instead of
+         * dereferencing the original pointer after the ngtcp2 call.
+         */
+        if (already_quic_closed) {
+            struct udpc_hysteria_tcp_stream *remaining =
+                find_tcp_stream(rt, stream_id);
+            if (remaining != NULL)
+                unlink_tcp_stream(rt, remaining);
+        }
     }
-    if (rt != NULL && stream->quic_closed) unlink_tcp_stream(rt, stream);
 }
 
 int udpc_quic_handshake_run(const struct udpc_quic_handshake_config *config,
