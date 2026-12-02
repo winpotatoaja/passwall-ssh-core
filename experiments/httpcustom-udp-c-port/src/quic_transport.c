@@ -20,6 +20,7 @@
 #include <ngtcp2/ngtcp2_crypto.h>
 
 #define UDPC_QUIC_MAX_PACKET NGTCP2_MAX_UDP_PAYLOAD_SIZE
+#define UDPC_QUIC_RX_BATCH_LIMIT 32u
 #define UDPC_QUIC_MAX_RECV_PACKET NGTCP2_DEFAULT_MAX_RECV_UDP_PAYLOAD_SIZE
 #define UDPC_QUIC_DEFAULT_TIMEOUT_MS 10000u
 #define UDPC_QUIC_IDLE_TIMEOUT_MS 30000u
@@ -719,22 +720,30 @@ static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t erro
     msg.msg_namelen = sizeof(source);
     msg.msg_iov = &iov;
     msg.msg_iovlen = 1;
-    /* MSG_TRUNC lets Linux report datagrams larger than the supplied buffer. */
-    nread = recvmsg(rt->fd, &msg, MSG_TRUNC);
+    /*
+     * The receive loop drains a bounded batch. MSG_DONTWAIT is essential:
+     * after the last queued datagram, the next recvmsg must return EAGAIN
+     * instead of blocking the SOCKS5 event loop.
+     */
+    do {
+        nread = recvmsg(rt->fd, &msg, MSG_TRUNC | MSG_DONTWAIT);
+    } while (nread < 0 && errno == EINTR);
     if (nread < 0) {
         int saved_errno = errno;
         free(wrapped);
-        if (saved_errno == EINTR || saved_errno == EAGAIN || saved_errno == EWOULDBLOCK)
+        if (saved_errno == EAGAIN || saved_errno == EWOULDBLOCK)
             return 0;
         if (error && error_cap)
             (void)snprintf(error, error_cap, "receive QUIC UDP packet: %s", strerror(saved_errno));
         return -1;
     }
+
+    /* Return 1 for every consumed UDP datagram, including a filtered packet. */
     if (msg.msg_namelen < sizeof(source) || source.sin_family != AF_INET ||
         source.sin_addr.s_addr != rt->server_addr.sin_addr.s_addr ||
         !source_port_is_configured(&rt->hopper, ntohs(source.sin_port))) {
         free(wrapped);
-        return 0;
+        return 1;
     }
 
     rt->rx_packets++;
@@ -744,17 +753,17 @@ static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t erro
     if ((msg.msg_flags & MSG_TRUNC) != 0 || (size_t)nread > wrapped_cap) {
         rt->rx_truncated_packets++;
         free(wrapped);
-        return 0;
+        return 1;
     }
     if (udpc_xplus_open(wrapped, (size_t)nread, &plain, &plain_len) != 0) {
         rt->rx_xplus_error_packets++;
         free(wrapped);
-        return 0;
+        return 1;
     }
     free(wrapped);
     if (plain_len == 0) {
         free(plain);
-        return 0;
+        return 1;
     }
     rt->last_rx_quic_payload_len = plain_len;
     if (plain_len > rt->max_rx_quic_payload_len)
@@ -767,7 +776,7 @@ static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t erro
     free(plain);
     if (rv == NGTCP2_ERR_DISCARD_PKT) {
         rt->rx_discard_packets++;
-        return 0;
+        return 1;
     }
     if (rv != 0) {
         rt->rx_error_packets++;
@@ -798,11 +807,24 @@ static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t erro
                            rt->phase != NULL ? rt->phase : "unknown phase",
                            ngtcp2_strerror(rv));
         }
-        if (rt->callback_error[0] != '\0')
+        if (rt->callback_error[0] != '\\0')
             set_error(error, error_cap, rt->callback_error);
         return -1;
     }
     rt->rx_quic_packets++;
+    return 1;
+}
+
+static int drain_quic_packets(struct quic_runtime *rt,
+                              char *error, size_t error_cap)
+{
+    unsigned int i;
+
+    for (i = 0; i < UDPC_QUIC_RX_BATCH_LIMIT; i++) {
+        int rv = receive_quic_packet(rt, error, error_cap);
+        if (rv < 0) return -1;
+        if (rv == 0) break;
+    }
     return 0;
 }
 
@@ -871,6 +893,13 @@ struct udpc_hysteria_client {
     struct quic_runtime rt;
     uint32_t session_id;
 };
+
+int udpc_hysteria_get_poll_fd(const struct udpc_hysteria_client *client)
+{
+    if (client == NULL || client->rt.conn == NULL)
+        return -1;
+    return client->rt.fd;
+}
 
 static const uint8_t udpc_udp_association_request_bytes[5] = {1, 0, 0, 0, 0};
 
@@ -942,9 +971,11 @@ static int pump_quic_event(struct quic_runtime *rt, uint64_t deadline_ns,
             (void)snprintf(error, error_cap, "poll UDP socket: %s", strerror(errno));
         return -1;
     }
-    if (ready > 0 && receive_quic_packet(rt, error, error_cap) != 0)
+    if (ready > 0 && drain_quic_packets(rt, error, error_cap) != 0)
         return -1;
 
+    /* Packet processing can arm or update QUIC timers. Use the latest expiry. */
+    expiry = ngtcp2_conn_get_expiry(rt->conn);
     if (expiry != UINT64_MAX && monotonic_ns() >= expiry) {
         int rv = ngtcp2_conn_handle_expiry(rt->conn, monotonic_ns());
         if (rv != 0) {
@@ -2219,7 +2250,7 @@ int udpc_quic_handshake_run(const struct udpc_quic_handshake_config *config,
                 (void)snprintf(error, error_cap, "poll UDP socket: %s", strerror(errno));
             goto done;
         }
-        if (ready > 0 && receive_quic_packet(&rt, error, error_cap) != 0)
+        if (ready > 0 && drain_quic_packets(&rt, error, error_cap) != 0)
             goto done;
 
         if (expiry != UINT64_MAX && monotonic_ns() >= expiry) {
