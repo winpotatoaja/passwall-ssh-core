@@ -165,14 +165,18 @@ static void s5_flush_udp(struct udpc_hysteria_client*client,struct s5_udp_assoc*
             (void)sendto(ua->relay_fd,packet,n,0,(struct sockaddr*)&ua->client_addr,ua->client_addr_len);}udpc_udp_datagram_free(&d);}
 }
 int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,volatile sig_atomic_t*stop,char*error,size_t cap){
-    struct s5_tcp_peer peers[S5_MAX_TCP];struct s5_udp_assoc ua;int listener;size_t i;
+    struct s5_tcp_peer peers[S5_MAX_TCP];struct s5_udp_assoc ua;int listener,quic_fd;size_t i;
     if(!client||!address){s5_error(error,cap,"Hysteria client and SOCKS5 listen address are required");return-1;}
     memset(peers,0,sizeof(peers));for(i=0;i<S5_MAX_TCP;i++)peers[i].fd=-1;memset(&ua,0,sizeof(ua));ua.control_fd=-1;ua.relay_fd=-1;
+    quic_fd=udpc_hysteria_get_poll_fd(client);
+    if(quic_fd<0){s5_error(error,cap,"Hysteria QUIC UDP socket is unavailable");return-1;}
     listener=s5_listener(address,error,cap);if(listener<0)return-1;
     printf("SOCKS5 listening on %s (no local authentication; loopback is recommended)\n",address);fflush(stdout);
     while(!stop||!*stop){
-        struct pollfd fds[2+2+S5_MAX_TCP];struct{int kind;size_t idx;}map[2+2+S5_MAX_TCP];nfds_t nf=0;int pr;
+        struct pollfd fds[3+2+S5_MAX_TCP];struct{int kind;size_t idx;}map[3+2+S5_MAX_TCP];nfds_t nf=0;int pr;
         fds[nf]=(struct pollfd){listener,POLLIN,0};map[nf].kind=1;map[nf].idx=0;nf++;
+        /* Wake immediately when QUIC UDP packets arrive; do not wait for the 10 ms tick. */
+        fds[nf]=(struct pollfd){quic_fd,POLLIN,0};map[nf].kind=5;map[nf].idx=0;nf++;
         if(ua.active){fds[nf]=(struct pollfd){ua.control_fd,POLLIN,0};map[nf].kind=2;map[nf].idx=0;nf++;
             fds[nf]=(struct pollfd){ua.relay_fd,POLLIN,0};map[nf].kind=3;map[nf].idx=0;nf++;}
         for(i=0;i<S5_MAX_TCP;i++)if(peers[i].active){short ev=peers[i].local_eof?0:POLLIN;if(peers[i].pending_off<peers[i].pending_len)ev|=POLLOUT;
@@ -183,6 +187,7 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
             if(map[k].kind==1&&(fds[k].revents&POLLIN)){struct sockaddr_storage peer;socklen_t pl=sizeof(peer);int fd=accept(listener,(struct sockaddr*)&peer,&pl);if(fd>=0)(void)s5_accept_socks(client,fd,peers,&ua,error,cap);}
             else if(map[k].kind==2&&ua.active&&(fds[k].revents&(POLLIN|POLLHUP|POLLERR))){uint8_t d[64];ssize_t n=recv(ua.control_fd,d,sizeof(d),0);if(n<=0)s5_drop_udp(&ua);}
             else if(map[k].kind==3&&ua.active&&(fds[k].revents&POLLIN))s5_process_udp(client,&ua);
+            else if(map[k].kind==5&&(fds[k].revents&(POLLIN|POLLERR|POLLHUP))){/* QUIC is drained by udpc_hysteria_poll below. */}
             else if(map[k].kind==4){struct s5_tcp_peer*p=&peers[map[k].idx];if(!p->active)continue;
                 if(fds[k].revents&POLLOUT){ssize_t n=send(p->fd,p->pending+p->pending_off,p->pending_len-p->pending_off,MSG_NOSIGNAL);if(n>0)p->pending_off+=(size_t)n;
                     else if(n<0&&errno!=EINTR&&errno!=EAGAIN&&errno!=EWOULDBLOCK)s5_drop_peer(p);
