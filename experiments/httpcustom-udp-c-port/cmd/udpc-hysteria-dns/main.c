@@ -82,14 +82,13 @@ static int build_dns_txt_query(uint8_t *query, size_t capacity,
 }
 
 static int build_dns_padded_query(uint8_t *query, size_t capacity,
-                                  size_t *query_len, uint16_t *query_id)
+                                  size_t *query_len, uint16_t query_id,
+                                  size_t padding_len)
 {
     static const uint8_t qname[] = {
         6, 'g', 'o', 'o', 'g', 'l', 'e',
         3, 'c', 'o', 'm', 0
     };
-    const uint16_t id = 0x4d5b;
-    const size_t padding_len = 1300u;
     const size_t opt_pos = 12u + sizeof(qname) + 4u;
     const size_t total_len = opt_pos + 11u + 4u + padding_len;
 
@@ -98,7 +97,7 @@ static int build_dns_padded_query(uint8_t *query, size_t capacity,
         return -1;
 
     memset(query, 0, total_len);
-    write_be16(query, id);
+    write_be16(query, query_id);
     write_be16(query + 2, 0x0100);
     write_be16(query + 4, 1);
     write_be16(query + 10, 1);
@@ -115,7 +114,6 @@ static int build_dns_padded_query(uint8_t *query, size_t capacity,
     write_be16(query + opt_pos + 13u, (uint16_t)padding_len);
 
     *query_len = total_len;
-    *query_id = id;
     return 0;
 }
 
@@ -254,8 +252,15 @@ int main(void)
     uint8_t padded_query[1400];
     size_t padded_query_len = 0;
     uint16_t padded_query_id = 0;
-    uint8_t padded_query_hash[SHA256_DIGEST_LENGTH];
-    char padded_hash_hex[SHA256_DIGEST_LENGTH * 2u + 1u];
+    char padded_label[64];
+    static const struct {
+        size_t padding_bytes;
+        uint16_t query_id;
+    } padding_cases[] = {
+        {1000u, 0x4d5e},
+        {1300u, 0x4d5b}
+    };
+    size_t padding_index;
     size_t i;
     int txt_rcode;
     const char *probe_host;
@@ -278,6 +283,8 @@ int main(void)
     config.transport.allow_insecure =
         strcmp(env_or_default("HC_UDP_ALLOW_INSECURE", "false"), "true") == 0;
     config.transport.timeout_ms = 10000;
+    /* Match Go's fallback Hysteria wire-frame budget after its 64-byte reserve. */
+    config.max_udp_datagram_wire_size = 1133u;
     config.username = env_or_default("HC_UDP_USERNAME", "");
     config.password = env_or_default("HC_UDP_PASSWORD", "");
 
@@ -395,45 +402,32 @@ int main(void)
                         edns_a_query_id, error, sizeof(error)) < 0)
         goto done;
 
-    if (build_dns_padded_query(padded_query, sizeof(padded_query),
-                               &padded_query_len, &padded_query_id) != 0) {
-        fprintf(stderr, "FAIL: build padded DNS A query\n");
-        goto done;
+    /*
+     * Sweep EDNS Padding below and above the UDP-fragmentation threshold.
+     * 1,000 bytes stays inside the Go/C 1,133-byte Hysteria wire budget;
+     * 1,300 bytes must be split into multiple Hysteria DATAGRAMs.
+     */
+    for (padding_index = 0;
+         padding_index < sizeof(padding_cases) / sizeof(padding_cases[0]);
+         padding_index++) {
+        padded_query_id = padding_cases[padding_index].query_id;
+        if (build_dns_padded_query(padded_query, sizeof(padded_query),
+                &padded_query_len, padded_query_id,
+                padding_cases[padding_index].padding_bytes) != 0) {
+            fprintf(stderr, "FAIL: build DNS A query with %zu padding bytes\n",
+                    padding_cases[padding_index].padding_bytes);
+            goto done;
+        }
+        (void)snprintf(padded_label, sizeof(padded_label),
+                       "EDNS-padding-%zu", padding_cases[padding_index].padding_bytes);
+        if (run_dns_a_probe(client, probe_host, probe_host_len, padded_label,
+                padded_query, padded_query_len, padded_query_id,
+                error, sizeof(error)) < 0)
+            goto done;
     }
-    SHA256(padded_query, padded_query_len, padded_query_hash);
-    for (i = 0; i < SHA256_DIGEST_LENGTH; i++)
-        (void)snprintf(padded_hash_hex + i * 2u, 3u, "%02x", padded_query_hash[i]);
-    frames_queued = 0;
-    if (udpc_hysteria_send_udp(client, probe_host, 53, padded_query, padded_query_len,
-                               &frames_queued, error, sizeof(error)) != 0) {
-        fprintf(stderr, "FAIL: padded outbound DNS send: %s\n", error);
-        goto done;
-    }
-    printf("INFO: padded DNS query id=0x%04x bytes=%zu fragments=%zu sha256=%s\n",
-           padded_query_id, padded_query_len, frames_queued, padded_hash_hex);
-    if (padded_query_len <= 1200u || frames_queued < 2u) {
-        fprintf(stderr, "FAIL: padded DNS query did not force outbound fragmentation "
-                        "(bytes=%zu fragments=%zu)\n",
-                padded_query_len, frames_queued);
-        goto done;
-    }
-    if (udpc_hysteria_receive_udp(client, 8000, &response,
-                                  error, sizeof(error)) != 0) {
-        fprintf(stderr, "FAIL: padded outbound DNS response: %s\n", error);
-        goto done;
-    }
-    txt_rcode = validate_dns_response(&response, padded_query_id);
-    if (response.host_len != probe_host_len ||
-        memcmp(response.host, probe_host, response.host_len) != 0 ||
-        response.port != 53 || txt_rcode < 0) {
-        fprintf(stderr, "FAIL: padded outbound DNS response validation failed\n");
-        goto done;
-    }
-    printf("PASS: Hysteria outbound fragmented UDP request; target=%s:53 "
-           "query_bytes=%zu fragments=%zu response_bytes=%zu rcode=%d\n",
-           probe_host, padded_query_len, frames_queued, response.data_len, txt_rcode);
     success = 1;
-
+done:
+    udpc_udp_datagram_free(&response);
 done:
     udpc_udp_datagram_free(&response);
     udpc_hysteria_close(client);

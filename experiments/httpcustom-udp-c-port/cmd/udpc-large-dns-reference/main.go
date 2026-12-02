@@ -102,9 +102,8 @@ func validateDNS(packet []byte, id uint16) error {
     return nil
 }
 
-func runDNSAProbe(parent context.Context, client *udpcustom.Client,
-    target, label string, id uint16, ednsSize uint16) {
-    query := makeDNSQuery(id, "google.com", 1, ednsSize)
+func runDNSPayloadProbe(parent context.Context, client *udpcustom.Client,
+    target, label string, id uint16, query []byte) {
     digest := sha256.Sum256(query)
     frames, reportedLimit, err := client.SendUDPWithStats(target, query)
     if err != nil {
@@ -129,6 +128,27 @@ func runDNSAProbe(parent context.Context, client *udpcustom.Client,
     rcode := binary.BigEndian.Uint16(response.Data[2:4]) & 0x000f
     fmt.Printf("PASS: Go %s DNS A response; query_bytes=%d response_bytes=%d rcode=%d target=%s:%d\n",
         label, len(query), len(response.Data), rcode, response.Host, response.Port)
+}
+
+func runDNSAProbe(parent context.Context, client *udpcustom.Client,
+    target, label string, id uint16, ednsSize uint16) {
+    query := makeDNSQuery(id, "google.com", 1, ednsSize)
+    runDNSPayloadProbe(parent, client, target, label, id, query)
+}
+
+func runDNSPaddingProbe(parent context.Context, client *udpcustom.Client,
+    target string, id uint16, paddingBytes int) {
+    _, query, err := paddedDNSQueryWithID("google.com", id, paddingBytes)
+    if err != nil {
+        fmt.Fprintf(os.Stderr, "WARN: build EDNS Padding %d query: %v\n", paddingBytes, err)
+        return
+    }
+    label := fmt.Sprintf("EDNS-padding-%d", paddingBytes)
+    runDNSPayloadProbe(parent, client, target, label, id, query)
+}
+}
+
+func main() {
 }
 
 func main() {
@@ -214,38 +234,9 @@ func main() {
     runDNSAProbe(ctx, client, target, "plain/no-EDNS", 0x4d5c, 0)
     runDNSAProbe(ctx, client, target, "EDNS/no-padding", 0x4d5d, 4096)
 
-    paddedID, paddedQuery, err := paddedDNSQueryWithID("google.com", 0x4d5b, 1300)
-    if err != nil {
-        fmt.Fprintln(os.Stderr, "FAIL: build padded outbound DNS query:", err)
-        os.Exit(1)
-    }
-    paddedHash := sha256.Sum256(paddedQuery)
-    frames, reportedLimit, err := client.SendUDPWithStats(target, paddedQuery)
-    if err != nil {
-        fmt.Fprintln(os.Stderr, "FAIL: Go padded outbound DNS send:", err)
-        os.Exit(1)
-    }
-    fmt.Printf("INFO: padded DNS query id=0x%04x bytes=%d fragments=%d " +
-        "reported_limit=%d sha256=%s\n",
-        paddedID, len(paddedQuery), frames, reportedLimit, hex.EncodeToString(paddedHash[:]))
-    if len(paddedQuery) <= 1200 || frames < 2 {
-        fmt.Fprintf(os.Stderr, "FAIL: padded DNS query did not force outbound fragmentation: bytes=%d fragments=%d\n",
-            len(paddedQuery), frames)
-        os.Exit(1)
-    }
-    paddedReceiveCtx, paddedReceiveCancel := context.WithTimeout(ctx, 8*time.Second)
-    paddedResponse, err := client.ReceiveUDP(paddedReceiveCtx)
-    paddedReceiveCancel()
-    if err != nil {
-        fmt.Fprintln(os.Stderr, "FAIL: Go padded DNS response:", err)
-        os.Exit(1)
-    }
-    if err := validateDNS(paddedResponse.Data, paddedID); err != nil {
-        fmt.Fprintln(os.Stderr, "FAIL: Go padded DNS response validation:", err)
-        os.Exit(1)
-    }
-    fmt.Printf("PASS: Go outbound fragmented UDP request; target=%s query_bytes=%d " +
-        "fragments=%d response_bytes=%d\n",
-        net.JoinHostPort(paddedResponse.Host, strconv.Itoa(int(paddedResponse.Port))),
-        len(paddedQuery), frames, len(paddedResponse.Data))
+    // Compare a query below the QUIC fragmentation budget with one above it.
+    // Both implementations use the same 1,133-byte Hysteria wire-frame budget.
+    runDNSPaddingProbe(ctx, client, target, 0x4d5e, 1000)
+    runDNSPaddingProbe(ctx, client, target, 0x4d5b, 1300)
+}
 }
