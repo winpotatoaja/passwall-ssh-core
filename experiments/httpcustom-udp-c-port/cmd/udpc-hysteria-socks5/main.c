@@ -217,6 +217,18 @@ done:
     return result;
 }
 
+static int publish_env(const char *key, const char *value,
+                       char *error, size_t error_cap)
+{
+    if (setenv(key, value, 1) == 0)
+        return 0;
+
+    if (error && error_cap)
+        (void)snprintf(error, error_cap, "cannot set %s: %s",
+                       key, strerror(errno));
+    return -1;
+}
+
 int main(void)
 {
     struct app_config config;
@@ -225,20 +237,49 @@ int main(void)
     struct udpc_hysteria_result result;
     struct sigaction signal_action;
     char error[512];
+    char send_bps[32];
+    char recv_bps[32];
 
     if (load_config(DEFAULT_CONFIG_FILE, &config, error, sizeof(error)) != 0) {
         fprintf(stderr, "ERROR: %s\n", error);
         return 2;
     }
 
+    (void)snprintf(send_bps, sizeof(send_bps), "%llu",
+                   (unsigned long long)config.send_bps);
+    (void)snprintf(recv_bps, sizeof(recv_bps), "%llu",
+                   (unsigned long long)config.recv_bps);
+
+    /*
+     * Convert the config file to the HC_UDP_* environment interface.
+     * These variables exist only in this process; nothing is exported
+     * back to the interactive shell.
+     */
+    if (publish_env("HC_UDP_SERVER", config.server, error, sizeof(error)) ||
+        publish_env("HC_UDP_PORTS", config.ports, error, sizeof(error)) ||
+        publish_env("HC_UDP_SNI", config.sni, error, sizeof(error)) ||
+        publish_env("HC_UDP_ALLOW_INSECURE",
+                    config.allow_insecure ? "true" : "false",
+                    error, sizeof(error)) ||
+        publish_env("HC_UDP_USERNAME", config.username, error, sizeof(error)) ||
+        publish_env("HC_UDP_PASSWORD", config.password, error, sizeof(error)) ||
+        publish_env("HC_UDP_SOCKS5_LISTEN", config.socks5_listen,
+                    error, sizeof(error)) ||
+        publish_env("HC_UDP_SEND_BPS", send_bps, error, sizeof(error)) ||
+        publish_env("HC_UDP_RECV_BPS", recv_bps, error, sizeof(error))) {
+        fprintf(stderr, "ERROR: %s\\n", error);
+        return 2;
+    }
+
     memset(&client_config, 0, sizeof(client_config));
-    client_config.transport.server_host = config.server;
-    client_config.transport.port_spec = config.ports;
-    client_config.transport.server_name = config.sni;
-    client_config.transport.allow_insecure = config.allow_insecure;
+    client_config.transport.server_host = getenv("HC_UDP_SERVER");
+    client_config.transport.port_spec = getenv("HC_UDP_PORTS");
+    client_config.transport.server_name = getenv("HC_UDP_SNI");
+    client_config.transport.allow_insecure =
+        strcmp(getenv("HC_UDP_ALLOW_INSECURE"), "true") == 0;
     client_config.transport.timeout_ms = 10000;
-    client_config.username = config.username;
-    client_config.password = config.password;
+    client_config.username = getenv("HC_UDP_USERNAME");
+    client_config.password = getenv("HC_UDP_PASSWORD");
     client_config.send_bps = config.send_bps;
     client_config.recv_bps = config.recv_bps;
 
@@ -257,7 +298,7 @@ int main(void)
     printf("Connected to FastSSH UDP Custom; session_id=%u\n",
            result.session_id);
 
-    if (udpc_socks5_serve(client, config.socks5_listen, &stopped,
+    if (udpc_socks5_serve(client, getenv("HC_UDP_SOCKS5_LISTEN"), &stopped,
                           error, sizeof(error)) != 0) {
         fprintf(stderr, "ERROR: SOCKS5: %s\n", error);
         udpc_hysteria_close(client);
