@@ -26,7 +26,7 @@ API expected by ngtcp2's OpenSSL backend.
   max_datagram_frame_size; large payloads are fragmented before QUIC send.
 - Inbound QUIC DATAGRAM callback with a bounded queue, SessionID filtering,
   and Hysteria fragment reassembly.
-- Live DNS probes through the UDP association to 1.1.1.1:53, including a small DNS request and a fragmented 1,187-byte TXT response.
+- Live DNS probes through the UDP association to 1.1.1.1:53, including a fragmented 1,187-byte TXT response and a three-case `google.com A` comparison: no EDNS, EDNS without options, and EDNS Padding.
 - A public UDP echo diagnostic comparing the Go reference with C using deterministic printable-ASCII payloads.
 - A configurable Hysteria UDP wire-size cap for controlled fragmentation tests; zero retains the conservative default cap.
 
@@ -47,13 +47,16 @@ HC_UDP_SEND_BPS, and HC_UDP_RECV_BPS. Then run:
 
     .build/udpc-hysteria-dns
 
-The probe authenticates, opens the UDP association, validates a normal DNS A
-round-trip, then sends a TXT query for google.com with EDNS 4096. The response
-must exceed 1,176 bytes so the client must reassemble multiple inbound Hysteria
-DATAGRAM fragments. It validates the DNS transaction ID, response bit, opcode,
-and truncation bit. It does not print
-credentials. The receive API returns owned host/data buffers; callers must
-release them with udpc_udp_datagram_free().
+The probe authenticates, opens the UDP association, validates a small DNS A
+warm-up and a TXT response for google.com larger than 1,176 bytes, then tests
+three google.com A forms against the same resolver: a query without EDNS, an
+EDNS OPT query without options, and a large query containing 1,300 bytes of
+EDNS Padding. Each DNS A probe has its own 8-second receive window and prints
+whether a valid matching transaction-ID response arrived. Timeouts are
+reported as diagnostic warnings so the later cases still run. The padding
+case is expected to require outbound Hysteria fragmentation. The probe does
+not print credentials. The receive API returns owned host/data buffers; callers
+must release them with udpc_udp_datagram_free().
 
 ## What Stage 5 proves — and does not prove
 
@@ -65,7 +68,7 @@ long-duration stability.
 
 ## Remaining work
 
-- Outbound client-to-server Hysteria fragmentation for payloads larger than one DATAGRAM (not yet live-verified), plus NTP/STUN round-trips.
+- Outbound client-to-server Hysteria fragmentation is live-verified for a 900-byte UDP Echo payload forced into two fragments. DNS Padding payloads above 1,200 bytes still time out on both Go and C and remain under investigation; NTP/STUN round-trips are also pending.
 - TCP Hysteria streams and bidirectional relay.
 - Local SOCKS5 frontend in C.
 - OpenWrt MT7621 cross-build, runtime packaging, and x86 runtime checks.

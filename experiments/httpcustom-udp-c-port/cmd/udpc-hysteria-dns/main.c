@@ -135,6 +135,91 @@ static int validate_dns_response(const struct udpc_udp_datagram *response,
     return (int)(flags & 0x000fu);
 }
 
+static int build_dns_a_query(uint8_t *query, size_t capacity,
+                             size_t *query_len, uint16_t query_id,
+                             int include_edns)
+{
+    static const uint8_t qname[] = {
+        6, 'g', 'o', 'o', 'g', 'l', 'e',
+        3, 'c', 'o', 'm', 0
+    };
+    const size_t question_end = 12u + sizeof(qname) + 4u;
+    const size_t total_len = question_end + (include_edns ? 11u : 0u);
+
+    if (query == NULL || query_len == NULL || capacity < total_len)
+        return -1;
+
+    memset(query, 0, total_len);
+    write_be16(query, query_id);
+    write_be16(query + 2, 0x0100);
+    write_be16(query + 4, 1);
+    memcpy(query + 12, qname, sizeof(qname));
+    write_be16(query + 12u + sizeof(qname), 1); /* A */
+    write_be16(query + 14u + sizeof(qname), 1); /* IN */
+
+    if (include_edns) {
+        size_t opt_pos = question_end;
+        write_be16(query + 10, 1); /* one additional OPT record */
+        query[opt_pos] = 0;
+        write_be16(query + opt_pos + 1u, 41);
+        write_be16(query + opt_pos + 3u, 4096);
+        /* TTL and RDLEN remain zero: EDNS, deliberately without options. */
+    }
+
+    *query_len = total_len;
+    return 0;
+}
+
+static int run_dns_a_probe(struct udpc_hysteria_client *client,
+                           const char *probe_host, size_t probe_host_len,
+                           const char *label, const uint8_t *query,
+                           size_t query_len, uint16_t query_id,
+                           char *error, size_t error_cap)
+{
+    struct udpc_udp_datagram response;
+    uint8_t digest[SHA256_DIGEST_LENGTH];
+    char digest_hex[SHA256_DIGEST_LENGTH * 2u + 1u];
+    size_t frames = 0, i;
+    int rcode;
+
+    memset(&response, 0, sizeof(response));
+    SHA256(query, query_len, digest);
+    for (i = 0; i < SHA256_DIGEST_LENGTH; i++)
+        (void)snprintf(digest_hex + i * 2u, 3u, "%02x", digest[i]);
+
+    if (udpc_hysteria_send_udp(client, probe_host, 53, query, query_len,
+                               &frames, error, error_cap) != 0) {
+        printf("FAIL: %s DNS A send: %s\n", label, error);
+        return -1;
+    }
+    printf("INFO: %s DNS A query id=0x%04x bytes=%zu fragments=%zu sha256=%s\n",
+           label, query_id, query_len, frames, digest_hex);
+
+    if (udpc_hysteria_receive_udp(client, 8000u, &response,
+                                  error, error_cap) != 0) {
+        printf("WARN: %s DNS A received no response: %s\n", label, error);
+        udpc_udp_datagram_free(&response);
+        return 0;
+    }
+
+    rcode = validate_dns_response(&response, query_id);
+    if (response.host_len != probe_host_len ||
+        memcmp(response.host, probe_host, response.host_len) != 0 ||
+        response.port != 53 || rcode < 0) {
+        printf("WARN: %s DNS A returned an invalid or unexpected response "
+               "(bytes=%zu port=%u)\n",
+               label, response.data_len, response.port);
+        udpc_udp_datagram_free(&response);
+        return 0;
+    }
+
+    printf("PASS: %s DNS A response; query_bytes=%zu response_bytes=%zu "
+           "rcode=%d target=%s:53\n",
+           label, query_len, response.data_len, rcode, probe_host);
+    udpc_udp_datagram_free(&response);
+    return 1;
+}
+
 static int write_small_dns_query(uint8_t query[29])
 {
     static const uint8_t packet[29] = {
@@ -162,6 +247,10 @@ int main(void)
     uint16_t txt_query_id = 0;
     uint8_t txt_query_hash[SHA256_DIGEST_LENGTH];
     char txt_hash_hex[SHA256_DIGEST_LENGTH * 2u + 1u];
+    uint8_t plain_a_query[64], edns_a_query[64];
+    size_t plain_a_query_len = 0, edns_a_query_len = 0;
+    const uint16_t plain_a_query_id = 0x4d5c;
+    const uint16_t edns_a_query_id = 0x4d5d;
     uint8_t padded_query[1400];
     size_t padded_query_len = 0;
     uint16_t padded_query_id = 0;
@@ -284,6 +373,27 @@ int main(void)
            txt_rcode, connect_result.elapsed_ms);
     udpc_udp_datagram_free(&response);
     memset(&response, 0, sizeof(response));
+
+    /*
+     * Compare three google.com A query forms against the same resolver:
+     * 1) no EDNS, 2) EDNS OPT with no options, 3) EDNS Padding (1300 bytes).
+     * The first two must not require Hysteria fragmentation.
+     */
+    if (build_dns_a_query(plain_a_query, sizeof(plain_a_query),
+                          &plain_a_query_len, plain_a_query_id, 0) != 0 ||
+        build_dns_a_query(edns_a_query, sizeof(edns_a_query),
+                          &edns_a_query_len, edns_a_query_id, 1) != 0) {
+        fprintf(stderr, "FAIL: build unpadded google.com A queries\n");
+        goto done;
+    }
+    if (run_dns_a_probe(client, probe_host, probe_host_len,
+                        "plain/no-EDNS", plain_a_query, plain_a_query_len,
+                        plain_a_query_id, error, sizeof(error)) < 0)
+        goto done;
+    if (run_dns_a_probe(client, probe_host, probe_host_len,
+                        "EDNS/no-padding", edns_a_query, edns_a_query_len,
+                        edns_a_query_id, error, sizeof(error)) < 0)
+        goto done;
 
     if (build_dns_padded_query(padded_query, sizeof(padded_query),
                                &padded_query_len, &padded_query_id) != 0) {

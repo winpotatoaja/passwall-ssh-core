@@ -102,6 +102,35 @@ func validateDNS(packet []byte, id uint16) error {
     return nil
 }
 
+func runDNSAProbe(parent context.Context, client *udpcustom.Client,
+    target, label string, id uint16, ednsSize uint16) {
+    query := makeDNSQuery(id, "google.com", 1, ednsSize)
+    digest := sha256.Sum256(query)
+    frames, reportedLimit, err := client.SendUDPWithStats(target, query)
+    if err != nil {
+        fmt.Fprintf(os.Stderr, "WARN: Go %s DNS A send failed: %v\n", label, err)
+        return
+    }
+    fmt.Printf("INFO: Go %s DNS A query id=0x%04x bytes=%d fragments=%d reported_limit=%d sha256=%x\n",
+        label, id, len(query), frames, reportedLimit, digest)
+
+    receiveCtx, cancel := context.WithTimeout(parent, 8*time.Second)
+    response, err := client.ReceiveUDP(receiveCtx)
+    cancel()
+    if err != nil {
+        fmt.Fprintf(os.Stderr, "WARN: Go %s DNS A received no response: %v\n", label, err)
+        return
+    }
+    if err := validateDNS(response.Data, id); err != nil || response.Port != 53 {
+        fmt.Fprintf(os.Stderr, "WARN: Go %s DNS A response invalid (bytes=%d port=%d): %v\n",
+            label, len(response.Data), response.Port, err)
+        return
+    }
+    rcode := binary.BigEndian.Uint16(response.Data[2:4]) & 0x000f
+    fmt.Printf("PASS: Go %s DNS A response; query_bytes=%d response_bytes=%d rcode=%d target=%s:%d\n",
+        label, len(query), len(response.Data), rcode, response.Host, response.Port)
+}
+
 func main() {
     server := env("HC_UDP_SERVER", "")
     username := os.Getenv("HC_UDP_USERNAME")
@@ -112,7 +141,7 @@ func main() {
     }
     sendBPS, _ := strconv.ParseUint(env("HC_UDP_SEND_BPS", "10000000"), 10, 64)
     recvBPS, _ := strconv.ParseUint(env("HC_UDP_RECV_BPS", "10000000"), 10, 64)
-    ctx, cancel := context.WithTimeout(context.Background(), 28*time.Second)
+    ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
     defer cancel()
 
     client, err := udpcustom.DialClient(ctx, udpcustom.ClientConfig{
@@ -143,7 +172,9 @@ func main() {
         fmt.Fprintln(os.Stderr, "FAIL: small DNS send:", err)
         os.Exit(1)
     }
-    smallResponse, err := client.ReceiveUDP(ctx)
+    smallReceiveCtx, smallReceiveCancel := context.WithTimeout(ctx, 8*time.Second)
+    smallResponse, err := client.ReceiveUDP(smallReceiveCtx)
+    smallReceiveCancel()
     if err != nil || validateDNS(smallResponse.Data, smallID) != nil {
         fmt.Fprintln(os.Stderr, "FAIL: small DNS receive or validation:", err)
         os.Exit(1)
@@ -159,7 +190,9 @@ func main() {
         fmt.Fprintln(os.Stderr, "FAIL: large TXT query send:", err)
         os.Exit(1)
     }
-    txtResponse, err := client.ReceiveUDP(ctx)
+    txtReceiveCtx, txtReceiveCancel := context.WithTimeout(ctx, 8*time.Second)
+    txtResponse, err := client.ReceiveUDP(txtReceiveCtx)
+    txtReceiveCancel()
     if err != nil {
         fmt.Fprintln(os.Stderr, "FAIL: large TXT response receive/reassembly:", err)
         os.Exit(1)
@@ -175,6 +208,11 @@ func main() {
     fmt.Printf("PASS: Go inbound fragmented UDP response; target=%s query_bytes=%d response_bytes=%d\n",
         net.JoinHostPort(txtResponse.Host, strconv.Itoa(int(txtResponse.Port))),
         len(txtQuery), len(txtResponse.Data))
+
+    // Compare the same google.com A question: no EDNS, EDNS without options,
+    // then a large EDNS Padding query.
+    runDNSAProbe(ctx, client, target, "plain/no-EDNS", 0x4d5c, 0)
+    runDNSAProbe(ctx, client, target, "EDNS/no-padding", 0x4d5d, 4096)
 
     paddedID, paddedQuery, err := paddedDNSQueryWithID("google.com", 0x4d5b, 1300)
     if err != nil {
@@ -195,7 +233,9 @@ func main() {
             len(paddedQuery), frames)
         os.Exit(1)
     }
-    paddedResponse, err := client.ReceiveUDP(ctx)
+    paddedReceiveCtx, paddedReceiveCancel := context.WithTimeout(ctx, 8*time.Second)
+    paddedResponse, err := client.ReceiveUDP(paddedReceiveCtx)
+    paddedReceiveCancel()
     if err != nil {
         fmt.Fprintln(os.Stderr, "FAIL: Go padded DNS response:", err)
         os.Exit(1)
