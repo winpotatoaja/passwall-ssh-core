@@ -178,13 +178,27 @@ jobs:
           HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
         run: |
           set -euo pipefail
+          CONFIG_FILE="$RUNNER_TEMP/udp-custom-socks5-test.conf"
+          {
+            printf 'server=%s\\n' "$HC_UDP_SERVER"
+            printf 'ports=%s\\n' "$HC_UDP_PORTS"
+            printf 'sni=\\n'
+            printf 'allow_insecure=true\\n'
+            printf 'username=%s\\n' "$HC_UDP_USERNAME"
+            printf 'password=%s\\n' "$HC_UDP_PASSWORD"
+            printf 'socks5_listen=%s\\n' "$HC_UDP_SOCKS5_LISTEN"
+            printf 'send_bps=%s\\n' "$HC_UDP_SEND_BPS"
+            printf 'recv_bps=%s\\n' "$HC_UDP_RECV_BPS"
+          } > "$CONFIG_FILE"
+          chmod 600 "$CONFIG_FILE"
           CAPTURE="$RUNNER_TEMP/udpc-socks5.log"
-          .build/udpc-hysteria-socks5 >"$CAPTURE" 2>&1 &
+          .build/udpc-hysteria-socks5 -c "$CONFIG_FILE" >"$CAPTURE" 2>&1 &
           SERVICE_PID=$!
           cleanup() {
             kill "$SERVICE_PID" 2>/dev/null || true
             wait "$SERVICE_PID" 2>/dev/null || true
             cat "$CAPTURE"
+            rm -f "$CONFIG_FILE"
           }
           trap cleanup EXIT
           READY=0
