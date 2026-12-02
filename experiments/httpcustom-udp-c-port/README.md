@@ -1,4 +1,4 @@
-# HTTP Custom UDP Custom — C port (Stage 6: TCP streams)
+# HTTP Custom UDP Custom — C port (Stage 7: native SOCKS5)
 
 This branch is a staged C migration. The Go prototype remains the protocol
 reference and must not be replaced until the C client passes the same live
@@ -29,7 +29,8 @@ API expected by ngtcp2's OpenSSL backend.
 - Live DNS probes through the UDP association to 1.1.1.1:53, including a fragmented 1,187-byte TXT response and `google.com A` comparisons without EDNS and with EDNS but no options.
 - A public UDP echo diagnostic comparing the Go reference with C using deterministic printable-ASCII payloads.
 - A configurable Hysteria UDP wire-size cap for controlled fragmentation tests; zero retains the conservative default cap.
-- Native Hysteria TCP forwarding on independent QUIC bidirectional streams, including the 7-byte TCP response header, bounded receive buffering, ACK-owned send buffers, and a write-side FIN API.
+- Native Hysteria TCP forwarding on independent QUIC bidirectional streams, with bounded receive buffering, ACK-owned send buffers, and a write-side FIN API.
+- Native no-auth SOCKS5 TCP CONNECT and UDP ASSOCIATE frontend, sharing one QUIC session and event loop.
 
 ## Build and test
 
@@ -39,8 +40,8 @@ From this directory:
     make test
     make -f quic.mk test-quic
     make -f quic-runtime.mk build-quic-handshake test-quic-transport
-    make -f quic-runtime.mk build-hysteria-connect build-hello-dump build-hysteria-dns build-hysteria-tcp-echo
-    make -f quic-runtime.mk test-hysteria-client test-hysteria-datagram
+    make -f quic-runtime.mk build-hysteria-connect build-hello-dump build-hysteria-dns build-hysteria-tcp-echo build-hysteria-socks5 build-hysteria-socks5-check
+    make -f quic-runtime.mk test-hysteria-client test-hysteria-datagram test-socks5
 
 For the live DNS probe, set HC_UDP_SERVER, HC_UDP_PORTS, HC_UDP_USERNAME,
 HC_UDP_PASSWORD, HC_UDP_ALLOW_INSECURE=true, optional HC_UDP_SNI,
@@ -62,7 +63,18 @@ DNS resolver and timed out under both Go and C; those outcomes are invalid
 evidence about Hysteria fragmentation. See
 https://www.rfc-editor.org/rfc/rfc7830.html.
 
-## What the current UDP stage proves — and does not prove
+## What Stage 7 proves — and does not prove
+
+The C SOCKS5 frontend supports no-auth TCP CONNECT and one active UDP ASSOCIATE
+per QUIC client. TCP peers use separate Hysteria bidirectional streams, while
+UDP packets use QUIC DATAGRAM. The local UDP relay binds to the TCP connection's
+local interface and accepts only a client source IP matching the SOCKS5 control
+peer. SOCKS5 UDP fragmentation (FRAG != 0) is rejected. The live CI probe checks
+an HTTP HEAD request to example.com:80 and DNS A lookup through 1.1.1.1:53.
+It does not yet prove NTP/STUN interoperability, high concurrency, throughput,
+or long-duration stability.
+
+## Previous UDP stage — scope
 
 A successful live DNS run proves one real Hysteria UDP DATAGRAM round-trip
 through the selected FastSSH endpoint, including authentication, association,
@@ -73,11 +85,10 @@ long-duration stability.
 ## Remaining work
 
 - Outbound client-to-server Hysteria fragmentation is live-verified for a
-900-byte UDP Echo payload forced into two fragments. NTP/STUN round-trips and
-the local C SOCKS5 frontend remain pending.
-- C TCP forwarding stream is implemented. Its live test mirrors the Go reference
-HTTP HEAD flow and does not send client FIN before reading the response.
-- Local SOCKS5 frontend in C; it will reuse the new TCP stream API in the next stage.
+900-byte UDP Echo payload forced into two fragments. NTP/STUN tests remain pending.
+- C TCP forwarding and native SOCKS5 TCP CONNECT/UDP ASSOCIATE now have live CI
+coverage. IPv6 local UDP relay, high concurrency, throughput, and long-duration
+stability remain unverified.
 - OpenWrt MT7621 cross-build, runtime packaging, and x86 runtime checks.
 - Physical-router tests after CI checks pass.
 

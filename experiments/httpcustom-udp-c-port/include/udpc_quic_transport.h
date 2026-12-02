@@ -84,6 +84,10 @@ void udpc_hysteria_get_transport_stats(
     const struct udpc_hysteria_client *client,
     struct udpc_hysteria_transport_stats *stats);
 
+/* Advance QUIC timers and receive events; timeout_ms=0 is nonblocking. */
+int udpc_hysteria_poll(struct udpc_hysteria_client *client,
+                       unsigned int timeout_ms,
+                       char *error, size_t error_cap);
 /* Send a UDP payload through the authenticated association. */
 int udpc_hysteria_send_udp(struct udpc_hysteria_client *client,
                            const char *host, uint16_t port,
@@ -95,6 +99,11 @@ int udpc_hysteria_receive_udp(struct udpc_hysteria_client *client,
                               unsigned int timeout_ms,
                               struct udpc_udp_datagram *result,
                               char *error, size_t error_cap);
+/* Nonblocking: 1=complete datagram, 0=none queued, -1=error. */
+int udpc_hysteria_receive_udp_available(
+    struct udpc_hysteria_client *client,
+    struct udpc_udp_datagram *result,
+    char *error, size_t error_cap);
 
 /* Open one native Hysteria bidirectional TCP forwarding stream. */
 int udpc_hysteria_tcp_open(struct udpc_hysteria_client *client,
@@ -114,6 +123,12 @@ int udpc_hysteria_tcp_read(struct udpc_hysteria_tcp_stream *stream,
                            uint8_t *buffer, size_t buffer_cap,
                            size_t *received, int *eof,
                            char *error, size_t error_cap);
+/* Nonblocking receive from data already delivered by QUIC. */
+int udpc_hysteria_tcp_read_available(
+    struct udpc_hysteria_tcp_stream *stream,
+    uint8_t *buffer, size_t buffer_cap,
+    size_t *received, int *eof,
+    char *error, size_t error_cap);
 /* Reset both directions and release the application stream handle. */
 void udpc_hysteria_tcp_close(struct udpc_hysteria_tcp_stream *stream);
 #ifdef __cplusplus

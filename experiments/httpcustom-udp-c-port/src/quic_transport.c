@@ -960,6 +960,21 @@ static int pump_quic_event(struct quic_runtime *rt, uint64_t deadline_ns,
     return flush_quic_packets(rt, error, error_cap);
 }
 
+int udpc_hysteria_poll(struct udpc_hysteria_client *client,
+                       unsigned int timeout_ms,
+                       char *error, size_t error_cap)
+{
+    uint64_t deadline_ns;
+    if (client == NULL || client->rt.conn == NULL || !client->rt.handshake_complete) {
+        set_error(error, error_cap, "Hysteria QUIC connection is not ready");
+        return -1;
+    }
+    deadline_ns = monotonic_ns() + (uint64_t)timeout_ms * NGTCP2_MILLISECONDS;
+    if (pump_quic_event(&client->rt, deadline_ns, error, error_cap) != 0) return -1;
+    if (error != NULL && error_cap > 0) error[0] = '\0';
+    return 0;
+}
+
 static int wait_for_quic_handshake(struct quic_runtime *rt, uint64_t start_ns,
                                    unsigned int timeout_ms,
                                    char *error, size_t error_cap)
@@ -1606,6 +1621,63 @@ int udpc_hysteria_receive_udp(struct udpc_hysteria_client *client,
     }
 }
 
+int udpc_hysteria_receive_udp_available(
+    struct udpc_hysteria_client *client,
+    struct udpc_udp_datagram *result,
+    char *error, size_t error_cap)
+{
+    struct quic_runtime *rt;
+    if (result != NULL) memset(result, 0, sizeof(*result));
+    if (client == NULL || result == NULL) {
+        set_error(error, error_cap, "invalid Hysteria UDP receive arguments");
+        return -1;
+    }
+    rt = &client->rt;
+    if (rt->conn == NULL || !rt->handshake_complete) {
+        set_error(error, error_cap, "Hysteria QUIC connection is not ready");
+        return -1;
+    }
+    if (rt->defragger == NULL) {
+        rt->defragger = udpc_defragger_new();
+        if (rt->defragger == NULL) {
+            set_error(error, error_cap, "allocate Hysteria UDP reassembler");
+            return -1;
+        }
+    }
+    for (;;) {
+        struct udpc_pending_datagram *entry = pop_pending_datagram(rt);
+        struct udpc_udp_datagram fragment;
+        int ready = 0, decoded;
+        if (entry == NULL) {
+            if (error != NULL && error_cap > 0) error[0] = '\0';
+            return 0;
+        }
+        decoded = udpc_decode_udp_datagram(entry->data, entry->len, &fragment);
+        if (decoded == 0 && fragment.session_id == client->session_id) {
+            rt->datagram_fragments_fed++;
+            if (udpc_defragger_feed(rt->defragger, &fragment,
+                    monotonic_ns() / NGTCP2_MILLISECONDS, result, &ready) != 0) {
+                free(entry->data);
+                free(entry);
+                set_error(error, error_cap, "reassemble Hysteria UDP DATAGRAM");
+                return -1;
+            }
+            free(entry->data);
+            free(entry);
+            if (ready) {
+                rt->datagram_messages_reassembled++;
+                if (error != NULL && error_cap > 0) error[0] = '\0';
+                return 1;
+            }
+        } else {
+            if (decoded != 0) rt->datagrams_decode_failed++;
+            else rt->datagrams_session_mismatch++;
+            free(entry->data);
+            free(entry);
+        }
+    }
+}
+
 static int tcp_wait_for_rx(struct udpc_hysteria_tcp_stream *stream,
                             size_t needed, uint64_t deadline_ns,
                             char *error, size_t error_cap)
@@ -1923,7 +1995,10 @@ int udpc_hysteria_tcp_close_write(struct udpc_hysteria_tcp_stream *stream,
         set_error(error, error_cap, "invalid or closed Hysteria TCP stream");
         return -1;
     }
-    if (stream->tx_fin) return 0;
+    if (stream->tx_fin || stream->quic_closed) {
+        stream->tx_fin = 1;
+        return 0;
+    }
     rt = stream->rt;
     packet = (uint8_t *)malloc(UDPC_QUIC_MAX_PACKET);
     if (packet == NULL) {
@@ -2031,6 +2106,40 @@ int udpc_hysteria_tcp_read(struct udpc_hysteria_tcp_stream *stream,
     if (tcp_consume_rx(stream, amount, error, error_cap) != 0) return -1;
     *received = amount;
     rt->phase = "Hysteria TCP stream";
+    if (error != NULL && error_cap > 0) error[0] = '\0';
+    return 0;
+}
+
+int udpc_hysteria_tcp_read_available(
+    struct udpc_hysteria_tcp_stream *stream,
+    uint8_t *buffer, size_t buffer_cap,
+    size_t *received, int *eof,
+    char *error, size_t error_cap)
+{
+    size_t amount;
+    if (received != NULL) *received = 0;
+    if (eof != NULL) *eof = 0;
+    if (stream == NULL || stream->rt == NULL || stream->user_closed ||
+        buffer == NULL || buffer_cap == 0 || received == NULL || eof == NULL) {
+        set_error(error, error_cap, "invalid Hysteria TCP read arguments");
+        return -1;
+    }
+    if (stream->rx_len == 0) {
+        if (stream->rx_reset) {
+            if (error && error_cap)
+                (void)snprintf(error, error_cap,
+                    "FastSSH reset Hysteria TCP stream (error=%llu)",
+                    (unsigned long long)stream->reset_error);
+            return -1;
+        }
+        if (stream->rx_fin || stream->quic_closed) *eof = 1;
+        if (error != NULL && error_cap > 0) error[0] = '\0';
+        return 0;
+    }
+    amount = stream->rx_len < buffer_cap ? stream->rx_len : buffer_cap;
+    memcpy(buffer, stream->rx_data, amount);
+    if (tcp_consume_rx(stream, amount, error, error_cap) != 0) return -1;
+    *received = amount;
     if (error != NULL && error_cap > 0) error[0] = '\0';
     return 0;
 }
