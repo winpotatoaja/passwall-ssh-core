@@ -185,7 +185,7 @@ printf '%s\n' "== Cross-compile the native C SOCKS5 frontend =="
     "$PROJECT_DIR/src/quic_gnutls_tls.c" \
     "$PROJECT_DIR/src/quic_transport.c" \
     "$PROJECT_DIR/src/socks5.c" \
-    "$PROJECT_DIR/cmd/udp-custom/main.c" \
+    "$PROJECT_DIR/cmd/udpc-hysteria-socks5/main.c" \
     -L"$SYSROOT/usr/lib" \
     -Wl,-rpath-link,"$SYSROOT/usr/lib" \
     -Wl,-z,relro -Wl,-z,now \
