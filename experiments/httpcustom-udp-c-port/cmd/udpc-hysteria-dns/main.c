@@ -81,42 +81,6 @@ static int build_dns_txt_query(uint8_t *query, size_t capacity,
     return 0;
 }
 
-static int build_dns_padded_query(uint8_t *query, size_t capacity,
-                                  size_t *query_len, uint16_t query_id,
-                                  size_t padding_len)
-{
-    static const uint8_t qname[] = {
-        6, 'g', 'o', 'o', 'g', 'l', 'e',
-        3, 'c', 'o', 'm', 0
-    };
-    const size_t opt_pos = 12u + sizeof(qname) + 4u;
-    const size_t total_len = opt_pos + 11u + 4u + padding_len;
-
-    if (query == NULL || query_len == NULL ||
-        capacity < total_len || padding_len > UINT16_MAX - 4u)
-        return -1;
-
-    memset(query, 0, total_len);
-    write_be16(query, query_id);
-    write_be16(query + 2, 0x0100);
-    write_be16(query + 4, 1);
-    write_be16(query + 10, 1);
-    memcpy(query + 12, qname, sizeof(qname));
-
-    write_be16(query + 12u + sizeof(qname), 1); /* A */
-    write_be16(query + 14u + sizeof(qname), 1); /* IN */
-
-    query[opt_pos] = 0;
-    write_be16(query + opt_pos + 1u, 41);
-    write_be16(query + opt_pos + 3u, 4096);
-    write_be16(query + opt_pos + 9u, (uint16_t)(4u + padding_len));
-    write_be16(query + opt_pos + 11u, 12); /* EDNS Padding */
-    write_be16(query + opt_pos + 13u, (uint16_t)padding_len);
-
-    *query_len = total_len;
-    return 0;
-}
-
 static int validate_dns_response(const struct udpc_udp_datagram *response,
                                  uint16_t expected_id)
 {
@@ -249,18 +213,6 @@ int main(void)
     size_t plain_a_query_len = 0, edns_a_query_len = 0;
     const uint16_t plain_a_query_id = 0x4d5c;
     const uint16_t edns_a_query_id = 0x4d5d;
-    uint8_t padded_query[1400];
-    size_t padded_query_len = 0;
-    uint16_t padded_query_id = 0;
-    char padded_label[64];
-    static const struct {
-        size_t padding_bytes;
-        uint16_t query_id;
-    } padding_cases[] = {
-        {1000u, 0x4d5e},
-        {1300u, 0x4d5b}
-    };
-    size_t padding_index;
     size_t i;
     int txt_rcode;
     const char *probe_host;
@@ -283,8 +235,6 @@ int main(void)
     config.transport.allow_insecure =
         strcmp(env_or_default("HC_UDP_ALLOW_INSECURE", "false"), "true") == 0;
     config.transport.timeout_ms = 10000;
-    /* Match Go's fallback Hysteria wire-frame budget after its 64-byte reserve. */
-    config.max_udp_datagram_wire_size = 1133u;
     config.username = env_or_default("HC_UDP_USERNAME", "");
     config.password = env_or_default("HC_UDP_PASSWORD", "");
 
@@ -402,30 +352,6 @@ int main(void)
                         edns_a_query_id, error, sizeof(error)) < 0)
         goto done;
 
-    /*
-     * Sweep EDNS Padding below and above the UDP-fragmentation threshold.
-     * 1,000 bytes stays inside the Go/C 1,133-byte Hysteria wire budget;
-     * 1,300 bytes must be split into multiple Hysteria DATAGRAMs.
-     */
-    for (padding_index = 0;
-         padding_index < sizeof(padding_cases) / sizeof(padding_cases[0]);
-         padding_index++) {
-        padded_query_id = padding_cases[padding_index].query_id;
-        if (build_dns_padded_query(padded_query, sizeof(padded_query),
-                &padded_query_len, padded_query_id,
-                padding_cases[padding_index].padding_bytes) != 0) {
-            fprintf(stderr, "FAIL: build DNS A query with %zu padding bytes\n",
-                    padding_cases[padding_index].padding_bytes);
-            goto done;
-        }
-        (void)snprintf(padded_label, sizeof(padded_label),
-                       "EDNS-padding-%zu", padding_cases[padding_index].padding_bytes);
-        if (run_dns_a_probe(client, probe_host, probe_host_len, padded_label,
-                padded_query, padded_query_len, padded_query_id,
-                error, sizeof(error)) < 0)
-            goto done;
-    }
-    success = 1;
 done:
     udpc_udp_datagram_free(&response);
     udpc_hysteria_close(client);

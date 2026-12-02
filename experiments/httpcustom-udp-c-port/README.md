@@ -26,7 +26,7 @@ API expected by ngtcp2's OpenSSL backend.
   max_datagram_frame_size; large payloads are fragmented before QUIC send.
 - Inbound QUIC DATAGRAM callback with a bounded queue, SessionID filtering,
   and Hysteria fragment reassembly.
-- Live DNS probes through the UDP association to 1.1.1.1:53, including a fragmented 1,187-byte TXT response and a three-case `google.com A` comparison: no EDNS, EDNS without options, and EDNS Padding.
+- Live DNS probes through the UDP association to 1.1.1.1:53, including a fragmented 1,187-byte TXT response and `google.com A` comparisons without EDNS and with EDNS but no options.
 - A public UDP echo diagnostic comparing the Go reference with C using deterministic printable-ASCII payloads.
 - A configurable Hysteria UDP wire-size cap for controlled fragmentation tests; zero retains the conservative default cap.
 
@@ -49,15 +49,17 @@ HC_UDP_SEND_BPS, and HC_UDP_RECV_BPS. Then run:
 
 The probe authenticates, opens the UDP association, validates a small DNS A
 warm-up and a TXT response for google.com larger than 1,176 bytes, then tests
-google.com A queries without EDNS, with EDNS but no options, and with EDNS
-Padding sizes of 1,000 and 1,300 bytes. The C diagnostic uses the same
-1,133-byte Hysteria encoded-frame budget as the Go reference's fragmentation
-fallback. Each query has its own 8-second receive window and prints whether a
-valid matching transaction-ID response arrived. Timeouts are reported as
-diagnostic warnings so later cases still run. The 1,000-byte padding query
-fits in one Hysteria DATAGRAM; the 1,300-byte query must be fragmented. The
-probe does not print credentials. The receive API returns owned host/data
-buffers; callers must release them with udpc_udp_datagram_free().
+google.com A queries without EDNS and with EDNS but no options. Both queries
+must return a matching DNS transaction ID and RCODE. The probe does not print
+credentials. The receive API returns owned host/data buffers; callers must
+release them with udpc_udp_datagram_free().
+
+Do not use EDNS Padding on the plain UDP/53 DNS test path. RFC 7830 section 6
+says DNS EDNS Padding MUST NOT be used when the DNS transport is not encrypted.
+The earlier 1,000-byte and 1,300-byte padding probes were sent to a plaintext
+DNS resolver and timed out under both Go and C; those outcomes are invalid
+evidence about Hysteria fragmentation. See
+https://www.rfc-editor.org/rfc/rfc7830.html.
 
 ## What Stage 5 proves — and does not prove
 
@@ -69,9 +71,9 @@ long-duration stability.
 
 ## Remaining work
 
-- Outbound client-to-server Hysteria fragmentation is live-verified for a 900-byte UDP Echo payload forced into two fragments. A 1,300-byte EDNS Padding query timed out on both Go and C. The next size
-sweep checks whether padding itself is rejected or failure appears only above
-the fragmentation threshold. NTP/STUN round-trips are also pending.
+- Outbound client-to-server Hysteria fragmentation is live-verified for a 900-byte UDP Echo payload forced into two fragments. Outbound client-to-server Hysteria fragmentation is live-verified for a
+900-byte UDP Echo payload forced into two fragments. NTP/STUN round-trips,
+TCP streams, and SOCKS5 remain pending.
 - TCP Hysteria streams and bidirectional relay.
 - Local SOCKS5 frontend in C.
 - OpenWrt MT7621 cross-build, runtime packaging, and x86 runtime checks.

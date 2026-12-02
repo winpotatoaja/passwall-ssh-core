@@ -24,45 +24,6 @@ func env(name, fallback string) string {
     return fallback
 }
 
-func paddedDNSQuery(name string, paddingBytes int) (uint16, []byte, error) {
-    var idBytes [2]byte
-    if _, err := rand.Read(idBytes[:]); err != nil {
-        return 0, nil, err
-    }
-    return paddedDNSQueryWithID(name, binary.BigEndian.Uint16(idBytes[:]), paddingBytes)
-}
-
-func paddedDNSQueryWithID(name string, id uint16, paddingBytes int) (uint16, []byte, error) {
-    labels := strings.Split(strings.TrimSuffix(name, "."), ".")
-    qname := make([]byte, 0, len(name)+2)
-    for _, label := range labels {
-        if label == "" || len(label) > 63 {
-            return 0, nil, errors.New("invalid DNS label")
-        }
-        qname = append(qname, byte(len(label)))
-        qname = append(qname, label...)
-    }
-    qname = append(qname, 0)
-    query := make([]byte, 12+len(qname)+4+11+4+paddingBytes)
-    binary.BigEndian.PutUint16(query[0:2], id)
-    binary.BigEndian.PutUint16(query[2:4], 0x0100)
-    binary.BigEndian.PutUint16(query[4:6], 1)
-    binary.BigEndian.PutUint16(query[10:12], 1)
-    copy(query[12:], qname)
-    pos := 12 + len(qname)
-    binary.BigEndian.PutUint16(query[pos:pos+2], 1)
-    binary.BigEndian.PutUint16(query[pos+2:pos+4], 1)
-    pos += 4
-    query[pos] = 0
-    binary.BigEndian.PutUint16(query[pos+1:pos+3], 41)
-    binary.BigEndian.PutUint16(query[pos+3:pos+5], 4096)
-    binary.BigEndian.PutUint32(query[pos+5:pos+9], 0)
-    binary.BigEndian.PutUint16(query[pos+9:pos+11], uint16(4+paddingBytes))
-    binary.BigEndian.PutUint16(query[pos+11:pos+13], 12)
-    binary.BigEndian.PutUint16(query[pos+13:pos+15], uint16(paddingBytes))
-    return id, query, nil
-}
-
 func makeDNSQuery(id uint16, name string, qtype uint16, ednsSize uint16) []byte {
     labels := strings.Split(strings.TrimSuffix(name, "."), ".")
     qname := make([]byte, 0, len(name)+2)
@@ -133,17 +94,6 @@ func runDNSPayloadProbe(parent context.Context, client *udpcustom.Client,
 func runDNSAProbe(parent context.Context, client *udpcustom.Client,
     target, label string, id uint16, ednsSize uint16) {
     query := makeDNSQuery(id, "google.com", 1, ednsSize)
-    runDNSPayloadProbe(parent, client, target, label, id, query)
-}
-
-func runDNSPaddingProbe(parent context.Context, client *udpcustom.Client,
-    target string, id uint16, paddingBytes int) {
-    _, query, err := paddedDNSQueryWithID("google.com", id, paddingBytes)
-    if err != nil {
-        fmt.Fprintf(os.Stderr, "WARN: build EDNS Padding %d query: %v\n", paddingBytes, err)
-        return
-    }
-    label := fmt.Sprintf("EDNS-padding-%d", paddingBytes)
     runDNSPayloadProbe(parent, client, target, label, id, query)
 }
 
@@ -230,8 +180,5 @@ func main() {
     runDNSAProbe(ctx, client, target, "plain/no-EDNS", 0x4d5c, 0)
     runDNSAProbe(ctx, client, target, "EDNS/no-padding", 0x4d5d, 4096)
 
-    // Compare a query below the QUIC fragmentation budget with one above it.
-    // Both implementations use the same 1,133-byte Hysteria wire-frame budget.
-    runDNSPaddingProbe(ctx, client, target, 0x4d5e, 1000)
-    runDNSPaddingProbe(ctx, client, target, 0x4d5b, 1300)
+
 }

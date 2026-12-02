@@ -134,7 +134,7 @@ jobs:
           HC_UDP_USERNAME: ${{ secrets.HC_UDP_USERNAME }}
           HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
         run: |
-          timeout 55s go run ../httpcustom-udp-c-port/cmd/udpc-large-dns-reference/main.go
+          timeout 30s go run ../httpcustom-udp-c-port/cmd/udpc-large-dns-reference/main.go
       - name: Test Hysteria UDP DATAGRAM with a live DNS round-trip
         working-directory: experiments/httpcustom-udp-c-port
         timeout-minutes: 1
@@ -149,7 +149,7 @@ jobs:
           HC_UDP_USERNAME: ${{ secrets.HC_UDP_USERNAME }}
           HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
         run: |
-          timeout 55s .build/udpc-hysteria-dns
+          timeout 35s .build/udpc-hysteria-dns
       - name: Run address and undefined-behavior sanitizers on protocol codecs
         working-directory: experiments/httpcustom-udp-c-port
         run: |
