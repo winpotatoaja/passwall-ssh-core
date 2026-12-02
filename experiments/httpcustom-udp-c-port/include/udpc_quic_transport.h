@@ -60,7 +60,8 @@ struct udpc_hysteria_transport_stats {
     uint64_t ssthresh_bytes;
     uint64_t bytes_in_flight;
     uint64_t pto_ns;
-    /* Packets containing STREAM frames declared lost on active TCP streams. */
+    /* Cumulative packets with STREAM frames declared lost on active streams;
+     * may include spurious loss reports and is not an exact retransmission count. */
     uint64_t stream_loss_packets;
     uint64_t active_tcp_streams;
 };
