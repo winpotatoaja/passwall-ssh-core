@@ -1,4 +1,5 @@
 name: HTTP Custom UDP — OpenWrt 24 + 25 builds
+# Build both target packages whenever native transport diagnostics change.
 
 on:
   push:
