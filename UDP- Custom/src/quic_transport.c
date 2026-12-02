@@ -1,0 +1,2408 @@
+#define _POSIX_C_SOURCE 200809L
+#include "udpc_quic_transport.h"
+#include "udpc_protocol.h"
+#include "udpc_quic_gnutls_tls.h"
+
+#include <arpa/inet.h>
+#include <errno.h>
+#include <gnutls/crypto.h>
+#include <netdb.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/uio.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <ngtcp2/ngtcp2.h>
+#include <ngtcp2/ngtcp2_crypto.h>
+
+#define UDPC_QUIC_MAX_PACKET NGTCP2_MAX_UDP_PAYLOAD_SIZE
+#define UDPC_QUIC_RX_BATCH_LIMIT 32u
+#define UDPC_QUIC_MAX_RECV_PACKET NGTCP2_DEFAULT_MAX_RECV_UDP_PAYLOAD_SIZE
+#define UDPC_QUIC_DEFAULT_TIMEOUT_MS 10000u
+#define UDPC_QUIC_IDLE_TIMEOUT_MS 30000u
+#define UDPC_QUIC_DATAGRAM_LIMIT 1200u
+/* Receive limit is separate: keep inbound queue bounded but do not cap it at TX MTU. */
+#define UDPC_QUIC_RX_DATAGRAM_LIMIT (64u * 1024u)
+#define UDPC_QUIC_CONNECTION_ID_LEN 18u
+
+struct udpc_pending_datagram {
+    struct udpc_pending_datagram *next;
+    uint8_t *data;
+    size_t len;
+};
+
+#define UDPC_MAX_TCP_STREAMS 16u
+/*
+ * Stage 9 receive-window experiment: advertise 1 MiB for each locally
+ * initiated bidirectional TCP stream and 4 MiB at connection level.
+ * Keep the application buffering limits aligned with those fixed windows.
+ */
+#define UDPC_INITIAL_TCP_STREAM_RX_WINDOW (1024u * 1024u)
+#define UDPC_INITIAL_TCP_CONNECTION_RX_WINDOW (4u * 1024u * 1024u)
+#define UDPC_MAX_TCP_STREAM_RX_BYTES UDPC_INITIAL_TCP_STREAM_RX_WINDOW
+#define UDPC_MAX_TCP_TOTAL_RX_BYTES UDPC_INITIAL_TCP_CONNECTION_RX_WINDOW
+#define UDPC_TCP_OPERATION_TIMEOUT_MS 10000u
+#define UDPC_TCP_STREAM_APP_ERROR 0u
+
+struct quic_runtime;
+struct udpc_tcp_tx_chunk {
+    struct udpc_tcp_tx_chunk *next;
+    uint8_t *data;
+    size_t len;
+    size_t acked;
+    uint64_t offset;
+};
+
+struct udpc_hysteria_tcp_stream {
+    struct udpc_hysteria_tcp_stream *next;
+    struct quic_runtime *rt;
+    int64_t stream_id;
+    uint64_t rx_next_offset;
+    uint64_t tx_next_offset;
+    uint8_t *rx_data;
+    size_t rx_off;
+    size_t rx_len;
+    size_t rx_cap;
+    struct udpc_tcp_tx_chunk *tx_head;
+    struct udpc_tcp_tx_chunk *tx_tail;
+    uint64_t reset_error;
+    int rx_fin;
+    int rx_reset;
+    int tx_fin;
+    int quic_closed;
+    int user_closed;
+};
+
+#define UDPC_MAX_QUEUED_DATAGRAMS 128u
+#define UDPC_MAX_QUEUED_DATAGRAM_BYTES (512u * 1024u)
+/* Match the Go client: QUIC packet overhead reserve plus DATAGRAM type/length. */
+#define UDPC_QUIC_DATAGRAM_FRAME_HEADER 3u
+#define UDPC_DATAGRAM_FRAME_OVERHEAD 64u
+#define UDPC_HYSTERIA_DATAGRAM_PAYLOAD_BUDGET 1000u
+#define UDPC_DATAGRAM_OPERATION_TIMEOUT_MS 8000u
+
+struct quic_runtime {
+    int fd;
+    struct sockaddr_in server_addr;
+    struct sockaddr_in local_addr;
+    struct sockaddr_in logical_remote;
+    ngtcp2_path path;
+    ngtcp2_conn *conn;
+    struct udpc_quic_tls tls;
+    struct udpc_port_hopper hopper;
+    int handshake_complete;
+    const char *phase;
+    int64_t control_stream_id;
+    int64_t udp_stream_id;
+    uint8_t control_rx[19u + UINT16_MAX];
+    size_t control_rx_len;
+    size_t control_tx_accepted;
+    uint8_t udp_rx[7u + UINT16_MAX];
+    size_t udp_rx_len;
+    size_t udp_tx_accepted;
+    uint8_t *control_tx;
+    size_t control_tx_len;
+    uint32_t session_id;
+    uint64_t server_send_bps;
+    uint64_t server_recv_bps;
+    char callback_error[256];
+    uint64_t tx_packets;
+    uint64_t rx_packets;
+    uint64_t rx_quic_packets;
+    struct udpc_pending_datagram *datagram_head;
+    struct udpc_pending_datagram *datagram_tail;
+    size_t datagram_queue_count;
+    size_t datagram_queue_bytes;
+    uint64_t datagrams_received;
+    uint64_t datagrams_accepted;
+    uint64_t datagram_callbacks;
+    uint64_t datagrams_oversize_dropped;
+    uint64_t datagrams_queue_dropped;
+    uint64_t datagrams_decode_failed;
+    uint64_t datagrams_session_mismatch;
+    uint64_t datagram_fragments_fed;
+    uint64_t datagram_messages_reassembled;
+    size_t last_callback_datagram_len;
+    size_t max_callback_datagram_len;
+    uint64_t rx_discard_packets;
+    uint64_t rx_error_packets;
+    uint64_t rx_xplus_error_packets;
+    uint64_t rx_truncated_packets;
+    size_t last_rx_wrapped_len;
+    size_t max_rx_wrapped_len;
+    size_t last_rx_quic_payload_len;
+    size_t max_rx_quic_payload_len;
+    uint64_t local_max_datagram_frame_size;
+    size_t last_datagram_wire_len;
+    size_t last_quic_packet_len;
+    size_t last_xplus_packet_len;
+    uint64_t next_datagram_id;
+    size_t max_udp_datagram_wire_size;
+    struct udpc_defragger *defragger;
+    struct udpc_hysteria_tcp_stream *tcp_streams;
+    size_t tcp_stream_count;
+    size_t tcp_stream_buffered_bytes;
+    uint64_t tcp_stream_rx_bytes;
+    uint64_t tcp_stream_rx_callbacks;
+    uint64_t tcp_stream_app_read_bytes;
+    uint64_t tcp_stream_abandoned_rx_bytes;
+    size_t tcp_stream_buffered_peak_bytes;
+};
+
+static void set_error(char *dst, size_t cap, const char *message)
+{
+    if (dst != NULL && cap > 0)
+        (void)snprintf(dst, cap, "%s", message ? message : "unknown error");
+}
+
+static uint64_t monotonic_ns(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * NGTCP2_SECONDS + (uint64_t)ts.tv_nsec;
+}
+
+static unsigned int elapsed_ms(uint64_t start_ns)
+{
+    uint64_t now = monotonic_ns();
+    if (now < start_ns) return 0;
+    return (unsigned int)((now - start_ns) / NGTCP2_MILLISECONDS);
+}
+
+static int resolve_server_ipv4(const char *host, struct sockaddr_in *out,
+                               char *error, size_t error_cap)
+{
+    struct addrinfo hints, *result = NULL, *it;
+    int rv;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_DGRAM;
+    hints.ai_protocol = IPPROTO_UDP;
+    rv = getaddrinfo(host, NULL, &hints, &result);
+    if (rv != 0) {
+        if (error && error_cap)
+            (void)snprintf(error, error_cap, "resolve server %s: %s", host, gai_strerror(rv));
+        return -1;
+    }
+    for (it = result; it != NULL; it = it->ai_next) {
+        if (it->ai_family == AF_INET && it->ai_addrlen >= sizeof(struct sockaddr_in)) {
+            memset(out, 0, sizeof(*out));
+            memcpy(out, it->ai_addr, sizeof(*out));
+            freeaddrinfo(result);
+            return 0;
+        }
+    }
+    freeaddrinfo(result);
+    set_error(error, error_cap, "server did not resolve to an IPv4 address");
+    return -1;
+}
+
+static int create_udp_socket(struct quic_runtime *rt, char *error, size_t error_cap)
+{
+    socklen_t local_len = sizeof(rt->local_addr);
+    rt->fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (rt->fd < 0) {
+        if (error && error_cap)
+            (void)snprintf(error, error_cap, "create UDP socket: %s", strerror(errno));
+        return -1;
+    }
+    memset(&rt->local_addr, 0, sizeof(rt->local_addr));
+    rt->local_addr.sin_family = AF_INET;
+    rt->local_addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    rt->local_addr.sin_port = 0;
+    if (bind(rt->fd, (struct sockaddr *)&rt->local_addr, sizeof(rt->local_addr)) != 0) {
+        if (error && error_cap)
+            (void)snprintf(error, error_cap, "bind UDP socket: %s", strerror(errno));
+        return -1;
+    }
+    if (getsockname(rt->fd, (struct sockaddr *)&rt->local_addr, &local_len) != 0) {
+        if (error && error_cap)
+            (void)snprintf(error, error_cap, "getsockname UDP socket: %s", strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+static void quic_rand_cb(uint8_t *dest, size_t destlen,
+                         const ngtcp2_rand_ctx *rand_ctx)
+{
+    (void)rand_ctx;
+    if (dest == NULL || destlen == 0) return;
+    if (gnutls_rnd(GNUTLS_RND_NONCE, dest, destlen) < 0)
+        memset(dest, 0, destlen);
+}
+
+static int quic_new_connection_id_cb(ngtcp2_conn *conn, ngtcp2_cid *cid,
+                                     uint8_t *token, size_t cidlen,
+                                     void *user_data)
+{
+    (void)conn;
+    (void)user_data;
+    if (cid == NULL || token == NULL || cidlen == 0 ||
+        cidlen > NGTCP2_MAX_CIDLEN) return NGTCP2_ERR_CALLBACK_FAILURE;
+    if (gnutls_rnd(GNUTLS_RND_RANDOM, cid->data, cidlen) < 0 ||
+        gnutls_rnd(GNUTLS_RND_RANDOM, token, NGTCP2_STATELESS_RESET_TOKENLEN) < 0)
+        return NGTCP2_ERR_CALLBACK_FAILURE;
+    cid->datalen = cidlen;
+    return 0;
+}
+
+static int quic_recv_datagram_cb(ngtcp2_conn *conn, uint32_t flags,
+                                 const uint8_t *data, size_t datalen,
+                                 void *user_data)
+{
+    struct quic_runtime *rt = (struct quic_runtime *)user_data;
+    struct udpc_pending_datagram *entry;
+
+    (void)conn;
+    (void)flags;
+    if (rt == NULL) return 0;
+    rt->datagram_callbacks++;
+    rt->last_callback_datagram_len = datalen;
+    if (datalen > rt->max_callback_datagram_len)
+        rt->max_callback_datagram_len = datalen;
+    if (data == NULL || datalen == 0)
+        return 0;
+    if (datalen > UDPC_QUIC_RX_DATAGRAM_LIMIT) {
+        rt->datagrams_oversize_dropped++;
+        return 0;
+    }
+
+    if (rt->datagram_queue_count >= UDPC_MAX_QUEUED_DATAGRAMS ||
+        datalen > UDPC_MAX_QUEUED_DATAGRAM_BYTES ||
+        rt->datagram_queue_bytes > UDPC_MAX_QUEUED_DATAGRAM_BYTES - datalen) {
+        rt->datagrams_queue_dropped++;
+        return 0;
+    }
+
+    entry = (struct udpc_pending_datagram *)calloc(1, sizeof(*entry));
+    if (entry == NULL) return NGTCP2_ERR_CALLBACK_FAILURE;
+    entry->data = (uint8_t *)malloc(datalen);
+    if (entry->data == NULL) {
+        free(entry);
+        return NGTCP2_ERR_CALLBACK_FAILURE;
+    }
+    memcpy(entry->data, data, datalen);
+    entry->len = datalen;
+    if (rt->datagram_tail != NULL)
+        rt->datagram_tail->next = entry;
+    else
+        rt->datagram_head = entry;
+    rt->datagram_tail = entry;
+    rt->datagram_queue_count++;
+    rt->datagram_queue_bytes += datalen;
+    rt->datagrams_received++;
+    return 0;
+}
+
+static struct udpc_hysteria_tcp_stream *find_tcp_stream(
+    struct quic_runtime *rt, int64_t stream_id)
+{
+    struct udpc_hysteria_tcp_stream *stream;
+    for (stream = rt ? rt->tcp_streams : NULL; stream != NULL; stream = stream->next)
+        if (stream->stream_id == stream_id) return stream;
+    return NULL;
+}
+
+static void free_tcp_tx_chunks(struct udpc_hysteria_tcp_stream *stream)
+{
+    struct udpc_tcp_tx_chunk *chunk;
+    while (stream != NULL && (chunk = stream->tx_head) != NULL) {
+        stream->tx_head = chunk->next;
+        free(chunk->data);
+        free(chunk);
+    }
+    if (stream != NULL) stream->tx_tail = NULL;
+}
+
+static void free_tcp_stream(struct udpc_hysteria_tcp_stream *stream)
+{
+    if (stream == NULL) return;
+    free_tcp_tx_chunks(stream);
+    free(stream->rx_data);
+    free(stream);
+}
+
+static void unlink_tcp_stream(struct quic_runtime *rt,
+                              struct udpc_hysteria_tcp_stream *stream)
+{
+    struct udpc_hysteria_tcp_stream **link;
+    if (rt == NULL || stream == NULL) return;
+    for (link = &rt->tcp_streams; *link != NULL; link = &(*link)->next) {
+        if (*link == stream) {
+            *link = stream->next;
+            stream->next = NULL;
+            if (rt->tcp_stream_count > 0) rt->tcp_stream_count--;
+            if (rt->tcp_stream_buffered_bytes >= stream->rx_len)
+                rt->tcp_stream_buffered_bytes -= stream->rx_len;
+            else
+                rt->tcp_stream_buffered_bytes = 0;
+            free_tcp_stream(stream);
+            return;
+        }
+    }
+}
+
+static int quic_acked_stream_data_offset_cb(
+    ngtcp2_conn *conn, int64_t stream_id, uint64_t offset, uint64_t datalen,
+    void *user_data, void *stream_user_data)
+{
+    struct quic_runtime *rt = (struct quic_runtime *)user_data;
+    struct udpc_hysteria_tcp_stream *stream;
+    (void)conn;
+    (void)stream_user_data;
+
+    stream = find_tcp_stream(rt, stream_id);
+    if (stream == NULL || datalen == 0) return 0;
+
+    while (datalen > 0) {
+        struct udpc_tcp_tx_chunk *chunk = stream->tx_head;
+        size_t remaining, acknowledged;
+        uint64_t expected;
+        if (chunk == NULL) return NGTCP2_ERR_CALLBACK_FAILURE;
+        expected = chunk->offset + (uint64_t)chunk->acked;
+        if (offset != expected) return NGTCP2_ERR_CALLBACK_FAILURE;
+        remaining = chunk->len - chunk->acked;
+        acknowledged = datalen < (uint64_t)remaining ? (size_t)datalen : remaining;
+        if (acknowledged == 0) return NGTCP2_ERR_CALLBACK_FAILURE;
+        chunk->acked += acknowledged;
+        offset += acknowledged;
+        datalen -= acknowledged;
+        if (chunk->acked == chunk->len) {
+            stream->tx_head = chunk->next;
+            if (stream->tx_head == NULL) stream->tx_tail = NULL;
+            free(chunk->data);
+            free(chunk);
+        }
+    }
+    return 0;
+}
+
+static int quic_stream_close_cb(ngtcp2_conn *conn, uint32_t flags,
+                                int64_t stream_id, uint64_t app_error_code,
+                                void *user_data, void *stream_user_data)
+{
+    struct quic_runtime *rt = (struct quic_runtime *)user_data;
+    struct udpc_hysteria_tcp_stream *stream;
+    (void)conn;
+    (void)flags;
+    (void)app_error_code;
+    (void)stream_user_data;
+
+    stream = find_tcp_stream(rt, stream_id);
+    if (stream != NULL) {
+        stream->quic_closed = 1;
+        stream->rx_fin = 1;
+        free_tcp_tx_chunks(stream);
+        if (stream->user_closed) unlink_tcp_stream(rt, stream);
+    }
+    return 0;
+}
+
+static int quic_stream_reset_cb(ngtcp2_conn *conn, int64_t stream_id,
+                                uint64_t final_size, uint64_t app_error_code,
+                                void *user_data, void *stream_user_data)
+{
+    struct quic_runtime *rt = (struct quic_runtime *)user_data;
+    struct udpc_hysteria_tcp_stream *stream;
+    (void)conn;
+    (void)final_size;
+    (void)stream_user_data;
+
+    stream = find_tcp_stream(rt, stream_id);
+    if (stream != NULL) {
+        stream->rx_reset = 1;
+        stream->rx_fin = 1;
+        stream->reset_error = app_error_code;
+    }
+    return 0;
+}
+
+static int quic_recv_stream_data_cb(ngtcp2_conn *conn, uint32_t flags,
+                                    int64_t stream_id, uint64_t offset,
+                                    const uint8_t *data, size_t datalen,
+                                    void *user_data, void *stream_user_data)
+{
+    struct quic_runtime *rt = (struct quic_runtime *)user_data;
+    uint8_t *buffer = NULL;
+    size_t *buffer_len = NULL;
+    size_t capacity = 0;
+    size_t start, end, overlap;
+    struct udpc_hysteria_tcp_stream *tcp_stream;
+
+    (void)conn;
+    (void)stream_user_data;
+
+    if (stream_id == rt->control_stream_id) {
+        buffer = rt->control_rx;
+        buffer_len = &rt->control_rx_len;
+        capacity = sizeof(rt->control_rx);
+    } else if (stream_id == rt->udp_stream_id) {
+        buffer = rt->udp_rx;
+        buffer_len = &rt->udp_rx_len;
+        capacity = sizeof(rt->udp_rx);
+    } else {
+        size_t needed, next_cap;
+        uint8_t *next_data;
+        tcp_stream = find_tcp_stream(rt, stream_id);
+        if (tcp_stream == NULL) return 0;
+#if SIZE_MAX < UINT64_MAX
+        if (offset > SIZE_MAX) {
+            set_error(rt->callback_error, sizeof(rt->callback_error),
+                      "Hysteria TCP stream offset overflow");
+            return NGTCP2_ERR_CALLBACK_FAILURE;
+        }
+#endif
+        if ((uint64_t)datalen > UINT64_MAX - offset ||
+            offset != tcp_stream->rx_next_offset ||
+            tcp_stream->rx_len > UDPC_MAX_TCP_STREAM_RX_BYTES ||
+            rt->tcp_stream_buffered_bytes > UDPC_MAX_TCP_TOTAL_RX_BYTES ||
+            datalen > UDPC_MAX_TCP_STREAM_RX_BYTES - tcp_stream->rx_len ||
+            datalen > UDPC_MAX_TCP_TOTAL_RX_BYTES - rt->tcp_stream_buffered_bytes ||
+            tcp_stream->rx_off > tcp_stream->rx_cap ||
+            tcp_stream->rx_len > tcp_stream->rx_cap - tcp_stream->rx_off) {
+            set_error(rt->callback_error, sizeof(rt->callback_error),
+                      "Hysteria TCP stream receive offset or buffer limit exceeded");
+            return NGTCP2_ERR_CALLBACK_FAILURE;
+        }
+
+        /*
+         * Keep consumed bytes as a read offset. Compact only when the
+         * remaining tail space cannot hold this callback's data, avoiding
+         * a memmove on every 16 KiB SOCKS read.
+         */
+        if (datalen > tcp_stream->rx_cap -
+                          (tcp_stream->rx_off + tcp_stream->rx_len) &&
+            tcp_stream->rx_off > 0) {
+            if (tcp_stream->rx_len > 0)
+                memmove(tcp_stream->rx_data,
+                        tcp_stream->rx_data + tcp_stream->rx_off,
+                        tcp_stream->rx_len);
+            tcp_stream->rx_off = 0;
+        }
+
+        if (tcp_stream->rx_off > SIZE_MAX - tcp_stream->rx_len ||
+            datalen > SIZE_MAX - (tcp_stream->rx_off + tcp_stream->rx_len)) {
+            set_error(rt->callback_error, sizeof(rt->callback_error),
+                      "Hysteria TCP stream receive buffer size overflow");
+            return NGTCP2_ERR_CALLBACK_FAILURE;
+        }
+        needed = tcp_stream->rx_off + tcp_stream->rx_len + datalen;
+        if (needed > tcp_stream->rx_cap) {
+            next_cap = tcp_stream->rx_cap ? tcp_stream->rx_cap : 4096u;
+            while (next_cap < needed) {
+                if (next_cap > UDPC_MAX_TCP_STREAM_RX_BYTES / 2u) {
+                    next_cap = UDPC_MAX_TCP_STREAM_RX_BYTES;
+                    break;
+                }
+                next_cap *= 2u;
+            }
+            if (next_cap < needed) {
+                set_error(rt->callback_error, sizeof(rt->callback_error),
+                          "Hysteria TCP stream receive window exceeded");
+                return NGTCP2_ERR_CALLBACK_FAILURE;
+            }
+            next_data = (uint8_t *)realloc(tcp_stream->rx_data, next_cap);
+            if (next_data == NULL) {
+                set_error(rt->callback_error, sizeof(rt->callback_error),
+                          "allocate Hysteria TCP stream receive buffer");
+                return NGTCP2_ERR_CALLBACK_FAILURE;
+            }
+            tcp_stream->rx_data = next_data;
+            tcp_stream->rx_cap = next_cap;
+        }
+        rt->tcp_stream_rx_callbacks++;
+        if (datalen > 0) {
+            memcpy(tcp_stream->rx_data + tcp_stream->rx_off + tcp_stream->rx_len,
+                   data, datalen);
+            rt->tcp_stream_rx_bytes += (uint64_t)datalen;
+        }
+        tcp_stream->rx_len += datalen;
+        tcp_stream->rx_next_offset += datalen;
+        rt->tcp_stream_buffered_bytes += datalen;
+        if (rt->tcp_stream_buffered_bytes > rt->tcp_stream_buffered_peak_bytes)
+            rt->tcp_stream_buffered_peak_bytes = rt->tcp_stream_buffered_bytes;
+        if (flags & NGTCP2_STREAM_DATA_FLAG_FIN) tcp_stream->rx_fin = 1;
+        return 0;
+    }
+
+#if SIZE_MAX < UINT64_MAX
+    if (offset > SIZE_MAX) {
+        set_error(rt->callback_error, sizeof(rt->callback_error), "QUIC stream offset overflow");
+        return NGTCP2_ERR_CALLBACK_FAILURE;
+    }
+#endif
+    start = (size_t)offset;
+    if (datalen > SIZE_MAX - start) {
+        set_error(rt->callback_error, sizeof(rt->callback_error), "QUIC stream data length overflow");
+        return NGTCP2_ERR_CALLBACK_FAILURE;
+    }
+    end = start + datalen;
+    if (end > capacity || start > *buffer_len) {
+        set_error(rt->callback_error, sizeof(rt->callback_error), "QUIC stream response exceeds buffer or has a gap");
+        return NGTCP2_ERR_CALLBACK_FAILURE;
+    }
+
+    overlap = (*buffer_len > start) ? *buffer_len - start : 0;
+    if (overlap > datalen) overlap = datalen;
+    if (overlap > 0 && memcmp(buffer + start, data, overlap) != 0) {
+        set_error(rt->callback_error, sizeof(rt->callback_error), "QUIC stream overlap mismatch");
+        return NGTCP2_ERR_CALLBACK_FAILURE;
+    }
+    if (datalen > overlap)
+        memcpy(buffer + start + overlap, data + overlap, datalen - overlap);
+    if (end > *buffer_len) *buffer_len = end;
+    return 0;
+}
+
+static int quic_handshake_completed_cb(ngtcp2_conn *conn, void *user_data)
+{
+    struct quic_runtime *rt = (struct quic_runtime *)user_data;
+    char error[256];
+    (void)conn;
+    if (udpc_quic_tls_check_negotiated(&rt->tls, error, sizeof(error)) != 0) {
+        set_error(rt->callback_error, sizeof(rt->callback_error), error);
+        return NGTCP2_ERR_CALLBACK_FAILURE;
+    }
+    rt->handshake_complete = 1;
+    return 0;
+}
+
+static int initialize_ngtcp2(struct quic_runtime *rt, const char *server_name,
+                             int allow_insecure, char *error, size_t error_cap)
+{
+    ngtcp2_callbacks callbacks;
+    ngtcp2_settings settings;
+    ngtcp2_transport_params params;
+    ngtcp2_cid dcid, scid;
+    int rv;
+
+    memset(&callbacks, 0, sizeof(callbacks));
+    callbacks.client_initial = ngtcp2_crypto_client_initial_cb;
+    callbacks.recv_crypto_data = ngtcp2_crypto_recv_crypto_data_cb;
+    callbacks.recv_stream_data = quic_recv_stream_data_cb;
+    callbacks.acked_stream_data_offset = quic_acked_stream_data_offset_cb;
+    callbacks.stream_close = quic_stream_close_cb;
+    callbacks.stream_reset = quic_stream_reset_cb;
+    callbacks.handshake_completed = quic_handshake_completed_cb;
+    callbacks.encrypt = ngtcp2_crypto_encrypt_cb;
+    callbacks.decrypt = ngtcp2_crypto_decrypt_cb;
+    callbacks.hp_mask = ngtcp2_crypto_hp_mask_cb;
+    callbacks.recv_retry = ngtcp2_crypto_recv_retry_cb;
+    callbacks.rand = quic_rand_cb;
+    callbacks.get_new_connection_id = quic_new_connection_id_cb;
+    callbacks.update_key = ngtcp2_crypto_update_key_cb;
+    callbacks.delete_crypto_aead_ctx = ngtcp2_crypto_delete_crypto_aead_ctx_cb;
+    callbacks.delete_crypto_cipher_ctx = ngtcp2_crypto_delete_crypto_cipher_ctx_cb;
+    callbacks.recv_datagram = quic_recv_datagram_cb;
+    callbacks.get_path_challenge_data = ngtcp2_crypto_get_path_challenge_data_cb;
+    callbacks.version_negotiation = ngtcp2_crypto_version_negotiation_cb;
+
+    memset(&dcid, 0, sizeof(dcid));
+    memset(&scid, 0, sizeof(scid));
+    dcid.datalen = UDPC_QUIC_CONNECTION_ID_LEN;
+    scid.datalen = UDPC_QUIC_CONNECTION_ID_LEN;
+    if (gnutls_rnd(GNUTLS_RND_RANDOM, dcid.data, dcid.datalen) < 0 ||
+        gnutls_rnd(GNUTLS_RND_RANDOM, scid.data, scid.datalen) < 0) {
+        set_error(error, error_cap, "generate QUIC connection IDs");
+        return -1;
+    }
+
+    memset(&rt->path, 0, sizeof(rt->path));
+    rt->path.local.addr = (struct sockaddr *)&rt->local_addr;
+    rt->path.local.addrlen = sizeof(rt->local_addr);
+    rt->path.remote.addr = (struct sockaddr *)&rt->logical_remote;
+    rt->path.remote.addrlen = sizeof(rt->logical_remote);
+    rt->path.user_data = rt;
+
+    ngtcp2_settings_default(&settings);
+    settings.initial_ts = monotonic_ns();
+    /*
+     * Match the Go reference: Initial QUIC packet is 1200 bytes, but PMTUD
+     * remains enabled and may raise the transmit ceiling to 1452 bytes.
+     * Disabling PMTUD and capping all TX packets at 1200 can prevent the
+     * peer from selecting the same DATAGRAM packetization as the Go client.
+     */
+    settings.max_tx_udp_payload_size = NGTCP2_MAX_PMTUD_UDP_PAYLOAD_SIZE;
+    settings.handshake_timeout = 10 * NGTCP2_SECONDS;
+    settings.no_pmtud = 0;
+    /* Fixed windows make this experiment comparable; ngtcp2 auto-tuning stays off. */
+    settings.max_stream_window = 0;
+    settings.max_window = 0;
+
+    ngtcp2_transport_params_default(&params);
+    params.initial_max_stream_data_bidi_local = UDPC_INITIAL_TCP_STREAM_RX_WINDOW;
+    params.initial_max_stream_data_bidi_remote = 256u * 1024u;
+    params.initial_max_stream_data_uni = 64u * 1024u;
+    params.initial_max_data = UDPC_INITIAL_TCP_CONNECTION_RX_WINDOW;
+    params.initial_max_streams_bidi = 16;
+    params.initial_max_streams_uni = 16;
+    params.max_idle_timeout = UDPC_QUIC_IDLE_TIMEOUT_MS * NGTCP2_MILLISECONDS;
+    params.active_connection_id_limit = 7;
+    /*
+     * quic-go's 1200-byte MaxDatagramFrameSize is treated as the DATAGRAM
+     * data budget by the proven reference. ngtcp2 validates the complete
+     * RFC 9221 frame size (type + length + data), so advertise 1203 here to
+     * accept the same 1200-byte DATAGRAM data payload. TX UDP packet size
+     * remains capped separately at 1200 bytes.
+     */
+    params.max_datagram_frame_size =
+        UDPC_QUIC_DATAGRAM_LIMIT + UDPC_QUIC_DATAGRAM_FRAME_HEADER;
+    rt->local_max_datagram_frame_size = params.max_datagram_frame_size;
+
+    rv = ngtcp2_conn_client_new(&rt->conn, &dcid, &scid, &rt->path,
+                                NGTCP2_PROTO_VER_V1, &callbacks, &settings,
+                                &params, NULL, rt);
+    if (rv != 0) {
+        if (error && error_cap)
+            (void)snprintf(error, error_cap, "ngtcp2_conn_client_new: %s", ngtcp2_strerror(rv));
+        return -1;
+    }
+
+    if (udpc_quic_tls_init(&rt->tls, server_name, allow_insecure,
+                           error, error_cap) != 0) return -1;
+    if (udpc_quic_tls_bind(&rt->tls, rt->conn, error, error_cap) != 0) return -1;
+    ngtcp2_conn_set_keep_alive_timeout(rt->conn, 12 * NGTCP2_SECONDS);
+    return 0;
+}
+
+static int source_port_is_configured(const struct udpc_port_hopper *hopper, int port)
+{
+    size_t i;
+    if (hopper == NULL || hopper->ports == NULL) return 0;
+    for (i = 0; i < hopper->count; i++) {
+        if ((int)hopper->ports[i] == port) return 1;
+    }
+    return 0;
+}
+
+static int send_quic_packet(struct quic_runtime *rt, const uint8_t *packet,
+                            size_t packet_len, char *error, size_t error_cap)
+{
+    uint8_t *wrapped = NULL;
+    size_t wrapped_len = 0;
+    uint16_t port;
+    struct sockaddr_in destination;
+    ssize_t sent;
+
+    if (udpc_port_hopper_next(&rt->hopper, &port) != 0) {
+        set_error(error, error_cap, "get next UDP hop port");
+        return -1;
+    }
+    if (udpc_xplus_seal(packet, packet_len, &wrapped, &wrapped_len) != 0) {
+        set_error(error, error_cap, "XPlus wrap QUIC packet");
+        return -1;
+    }
+    destination = rt->server_addr;
+    destination.sin_port = htons(port);
+    sent = sendto(rt->fd, wrapped, wrapped_len, 0,
+                  (struct sockaddr *)&destination, sizeof(destination));
+    free(wrapped);
+    if (sent < 0 || (size_t)sent != wrapped_len) {
+        if (error && error_cap)
+            (void)snprintf(error, error_cap, "send QUIC UDP packet: %s",
+                           sent < 0 ? strerror(errno) : "short UDP write");
+        return -1;
+    }
+    rt->tx_packets++;
+    return 0;
+}
+
+static int flush_quic_packets(struct quic_runtime *rt, char *error, size_t error_cap)
+{
+    unsigned int i;
+    uint8_t *packet = (uint8_t *)malloc(UDPC_QUIC_MAX_PACKET);
+    if (packet == NULL) {
+        set_error(error, error_cap, "allocate QUIC packet buffer");
+        return -1;
+    }
+    for (i = 0; i < 16; i++) {
+        ngtcp2_pkt_info pi;
+        ngtcp2_ssize nwrite;
+        uint64_t now = monotonic_ns();
+
+        memset(&pi, 0, sizeof(pi));
+        nwrite = ngtcp2_conn_write_pkt(rt->conn, &rt->path, &pi,
+                                      packet, UDPC_QUIC_MAX_PACKET, now);
+        if (nwrite == 0) {
+            free(packet);
+            return 0;
+        }
+        if (nwrite < 0) {
+            if (error && error_cap)
+                (void)snprintf(error, error_cap, "ngtcp2_conn_write_pkt: %s",
+                               ngtcp2_strerror((int)nwrite));
+            free(packet);
+            return -1;
+        }
+        if (send_quic_packet(rt, packet, (size_t)nwrite, error, error_cap) != 0) {
+            free(packet);
+            return -1;
+        }
+        ngtcp2_conn_update_pkt_tx_time(rt->conn, now);
+    }
+    free(packet);
+    return 0;
+}
+
+static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t error_cap)
+{
+    size_t wrapped_cap = UDPC_QUIC_MAX_RECV_PACKET + UDPC_XPLUS_SALT_SIZE;
+    uint8_t *wrapped = (uint8_t *)malloc(wrapped_cap);
+    uint8_t *plain = NULL;
+    size_t plain_len = 0;
+    struct sockaddr_in source;
+    struct iovec iov;
+    struct msghdr msg;
+    ssize_t nread;
+    ngtcp2_pkt_info pi;
+    int rv;
+
+    if (wrapped == NULL) {
+        set_error(error, error_cap, "allocate inbound QUIC packet buffer");
+        return -1;
+    }
+    memset(&msg, 0, sizeof(msg));
+    iov.iov_base = wrapped;
+    iov.iov_len = wrapped_cap;
+    msg.msg_name = &source;
+    msg.msg_namelen = sizeof(source);
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    /*
+     * The receive loop drains a bounded batch. MSG_DONTWAIT is essential:
+     * after the last queued datagram, the next recvmsg must return EAGAIN
+     * instead of blocking the SOCKS5 event loop.
+     */
+    do {
+        nread = recvmsg(rt->fd, &msg, MSG_TRUNC | MSG_DONTWAIT);
+    } while (nread < 0 && errno == EINTR);
+    if (nread < 0) {
+        int saved_errno = errno;
+        free(wrapped);
+        if (saved_errno == EAGAIN || saved_errno == EWOULDBLOCK)
+            return 0;
+        if (error && error_cap)
+            (void)snprintf(error, error_cap, "receive QUIC UDP packet: %s", strerror(saved_errno));
+        return -1;
+    }
+
+    /* Return 1 for every consumed UDP datagram, including a filtered packet. */
+    if (msg.msg_namelen < sizeof(source) || source.sin_family != AF_INET ||
+        source.sin_addr.s_addr != rt->server_addr.sin_addr.s_addr ||
+        !source_port_is_configured(&rt->hopper, ntohs(source.sin_port))) {
+        free(wrapped);
+        return 1;
+    }
+
+    rt->rx_packets++;
+    rt->last_rx_wrapped_len = (size_t)nread;
+    if ((size_t)nread > rt->max_rx_wrapped_len)
+        rt->max_rx_wrapped_len = (size_t)nread;
+    if ((msg.msg_flags & MSG_TRUNC) != 0 || (size_t)nread > wrapped_cap) {
+        rt->rx_truncated_packets++;
+        free(wrapped);
+        return 1;
+    }
+    if (udpc_xplus_open(wrapped, (size_t)nread, &plain, &plain_len) != 0) {
+        rt->rx_xplus_error_packets++;
+        free(wrapped);
+        return 1;
+    }
+    free(wrapped);
+    if (plain_len == 0) {
+        free(plain);
+        return 1;
+    }
+    rt->last_rx_quic_payload_len = plain_len;
+    if (plain_len > rt->max_rx_quic_payload_len)
+        rt->max_rx_quic_payload_len = plain_len;
+
+    memset(&pi, 0, sizeof(pi));
+    pi.ecn = NGTCP2_ECN_NOT_ECT;
+    rv = ngtcp2_conn_read_pkt(rt->conn, &rt->path, &pi,
+                              plain, plain_len, monotonic_ns());
+    free(plain);
+    if (rv == NGTCP2_ERR_DISCARD_PKT) {
+        rt->rx_discard_packets++;
+        return 1;
+    }
+    if (rv != 0) {
+        rt->rx_error_packets++;
+        if (rv == NGTCP2_ERR_DRAINING || rv == NGTCP2_ERR_CLOSING) {
+            const ngtcp2_ccerr *ccerr = ngtcp2_conn_get_ccerr(rt->conn);
+            if (ccerr != NULL && error != NULL && error_cap > 0) {
+                int reason_len = (int)ccerr->reasonlen;
+                if (reason_len > 180) reason_len = 180;
+                (void)snprintf(error, error_cap,
+                    "remote QUIC close during %s: type=%d code=%llu frame=0x%llx reason=%.*s control_rx=%zu udp_rx=%zu control_tx_accepted=%zu udp_tx_accepted=%zu tx_packets=%llu rx_packets=%llu",
+                    rt->phase != NULL ? rt->phase : "unknown phase",
+                    (int)ccerr->type,
+                    (unsigned long long)ccerr->error_code,
+                    (unsigned long long)ccerr->frame_type,
+                    reason_len,
+                    ccerr->reason != NULL ? (const char *)ccerr->reason : "",
+                    rt->control_rx_len, rt->udp_rx_len,
+                    rt->control_tx_accepted, rt->udp_tx_accepted,
+                    (unsigned long long)rt->tx_packets,
+                    (unsigned long long)rt->rx_packets);
+            } else if (error != NULL && error_cap > 0) {
+                (void)snprintf(error, error_cap, "remote QUIC close during %s: %s",
+                    rt->phase != NULL ? rt->phase : "unknown phase",
+                    ngtcp2_strerror(rv));
+            }
+        } else if (error && error_cap) {
+            (void)snprintf(error, error_cap, "ngtcp2_conn_read_pkt during %s: %s",
+                           rt->phase != NULL ? rt->phase : "unknown phase",
+                           ngtcp2_strerror(rv));
+        }
+        if (rt->callback_error[0] != '\0')
+            set_error(error, error_cap, rt->callback_error);
+        return -1;
+    }
+    rt->rx_quic_packets++;
+    return 1;
+}
+
+static int drain_quic_packets(struct quic_runtime *rt,
+                              char *error, size_t error_cap)
+{
+    unsigned int i;
+
+    for (i = 0; i < UDPC_QUIC_RX_BATCH_LIMIT; i++) {
+        int rv = receive_quic_packet(rt, error, error_cap);
+        if (rv < 0) return -1;
+        if (rv == 0) break;
+    }
+    return 0;
+}
+
+static int wait_for_quic_event(struct quic_runtime *rt, uint64_t deadline_ns)
+{
+    struct pollfd pfd;
+    uint64_t now = monotonic_ns();
+    int timeout_ms = 1000;
+    int rv;
+
+    if (deadline_ns != UINT64_MAX) {
+        if (deadline_ns <= now) timeout_ms = 0;
+        else {
+            uint64_t delta_ms = (deadline_ns - now + NGTCP2_MILLISECONDS - 1) /
+                                NGTCP2_MILLISECONDS;
+            if (delta_ms < (uint64_t)timeout_ms) timeout_ms = (int)delta_ms;
+        }
+    }
+    pfd.fd = rt->fd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    do {
+        rv = poll(&pfd, 1, timeout_ms);
+    } while (rv < 0 && errno == EINTR);
+    if (rv < 0) return -1;
+    return (rv > 0 && (pfd.revents & POLLIN)) ? 1 : 0;
+}
+
+static void cleanup_runtime(struct quic_runtime *rt)
+{
+    struct udpc_pending_datagram *entry;
+    if (rt->conn != NULL) {
+        ngtcp2_conn_del(rt->conn);
+        rt->conn = NULL;
+    }
+    if (rt->control_tx != NULL) {
+        memset(rt->control_tx, 0, rt->control_tx_len);
+        free(rt->control_tx);
+        rt->control_tx = NULL;
+    }
+    while ((entry = rt->datagram_head) != NULL) {
+        rt->datagram_head = entry->next;
+        free(entry->data);
+        free(entry);
+    }
+    rt->datagram_tail = NULL;
+    while (rt->tcp_streams != NULL) {
+        struct udpc_hysteria_tcp_stream *stream = rt->tcp_streams;
+        rt->tcp_streams = stream->next;
+        stream->next = NULL;
+        free_tcp_stream(stream);
+    }
+    rt->tcp_stream_count = 0;
+    rt->tcp_stream_buffered_bytes = 0;
+    rt->datagram_queue_count = 0;
+    rt->datagram_queue_bytes = 0;
+    udpc_defragger_free(rt->defragger);
+    rt->defragger = NULL;
+    udpc_quic_tls_destroy(&rt->tls);
+    if (rt->fd >= 0) close(rt->fd);
+    rt->fd = -1;
+    udpc_port_hopper_destroy(&rt->hopper);
+}
+
+struct udpc_hysteria_client {
+    struct quic_runtime rt;
+    uint32_t session_id;
+};
+
+int udpc_hysteria_get_poll_fd(const struct udpc_hysteria_client *client)
+{
+    if (client == NULL || client->rt.conn == NULL)
+        return -1;
+    return client->rt.fd;
+}
+
+static const uint8_t udpc_udp_association_request_bytes[5] = {1, 0, 0, 0, 0};
+
+static int prepare_runtime(struct quic_runtime *rt,
+                           const struct udpc_quic_handshake_config *config,
+                           char *error, size_t error_cap)
+{
+    uint16_t *ports = NULL;
+    size_t port_count = 0;
+    uint8_t random_start[4];
+    size_t start_index;
+    const char *server_name;
+
+    if (rt == NULL || config == NULL || config->server_host == NULL ||
+        config->server_host[0] == '\0' || config->port_spec == NULL ||
+        config->port_spec[0] == '\0') {
+        set_error(error, error_cap, "server host and UDP port specification are required");
+        return -1;
+    }
+
+    memset(rt, 0, sizeof(*rt));
+    rt->fd = -1;
+    rt->phase = "QUIC handshake";
+    rt->control_stream_id = -1;
+    rt->udp_stream_id = -1;
+
+    server_name = (config->server_name != NULL && config->server_name[0] != '\0')
+                    ? config->server_name : config->server_host;
+    if (udpc_parse_port_spec(config->port_spec, &ports, &port_count) != 0) {
+        set_error(error, error_cap, "invalid UDP port specification");
+        return -1;
+    }
+    if (resolve_server_ipv4(config->server_host, &rt->server_addr, error, error_cap) != 0) {
+        free(ports);
+        return -1;
+    }
+    if (gnutls_rnd(GNUTLS_RND_NONCE, random_start, sizeof(random_start)) < 0) {
+        free(ports);
+        set_error(error, error_cap, "generate initial port hop index");
+        return -1;
+    }
+    start_index = ((size_t)random_start[0] << 24) |
+                  ((size_t)random_start[1] << 16) |
+                  ((size_t)random_start[2] << 8) | random_start[3];
+    start_index %= port_count;
+    udpc_port_hopper_init(&rt->hopper, ports, port_count, start_index);
+
+    if (create_udp_socket(rt, error, error_cap) != 0) return -1;
+    rt->logical_remote = rt->server_addr;
+    rt->logical_remote.sin_port = htons(rt->hopper.ports[0]);
+
+    if (initialize_ngtcp2(rt, server_name, config->allow_insecure,
+                          error, error_cap) != 0) return -1;
+    if (flush_quic_packets(rt, error, error_cap) != 0) return -1;
+    return 0;
+}
+
+static int pump_quic_event(struct quic_runtime *rt, uint64_t deadline_ns,
+                           char *error, size_t error_cap)
+{
+    uint64_t expiry = ngtcp2_conn_get_expiry(rt->conn);
+    uint64_t wait_until = deadline_ns;
+    int ready;
+
+    if (expiry < wait_until) wait_until = expiry;
+    ready = wait_for_quic_event(rt, wait_until);
+    if (ready < 0) {
+        if (error && error_cap)
+            (void)snprintf(error, error_cap, "poll UDP socket: %s", strerror(errno));
+        return -1;
+    }
+    if (ready > 0 && drain_quic_packets(rt, error, error_cap) != 0)
+        return -1;
+
+    /* Packet processing can arm or update QUIC timers. Use the latest expiry. */
+    expiry = ngtcp2_conn_get_expiry(rt->conn);
+    if (expiry != UINT64_MAX && monotonic_ns() >= expiry) {
+        int rv = ngtcp2_conn_handle_expiry(rt->conn, monotonic_ns());
+        if (rv != 0) {
+            if (error && error_cap)
+                (void)snprintf(error, error_cap, "QUIC timer expiry: %s", ngtcp2_strerror(rv));
+            return -1;
+        }
+    }
+    if (rt->callback_error[0] != '\0') {
+        set_error(error, error_cap, rt->callback_error);
+        return -1;
+    }
+    return flush_quic_packets(rt, error, error_cap);
+}
+
+int udpc_hysteria_poll(struct udpc_hysteria_client *client,
+                       unsigned int timeout_ms,
+                       char *error, size_t error_cap)
+{
+    uint64_t deadline_ns;
+    if (client == NULL || client->rt.conn == NULL || !client->rt.handshake_complete) {
+        set_error(error, error_cap, "Hysteria QUIC connection is not ready");
+        return -1;
+    }
+    deadline_ns = monotonic_ns() + (uint64_t)timeout_ms * NGTCP2_MILLISECONDS;
+    if (pump_quic_event(&client->rt, deadline_ns, error, error_cap) != 0) return -1;
+    if (error != NULL && error_cap > 0) error[0] = '\0';
+    return 0;
+}
+
+static int wait_for_quic_handshake(struct quic_runtime *rt, uint64_t start_ns,
+                                   unsigned int timeout_ms,
+                                   char *error, size_t error_cap)
+{
+    while (!rt->handshake_complete && elapsed_ms(start_ns) < timeout_ms) {
+        uint64_t deadline_ns = start_ns + (uint64_t)timeout_ms * NGTCP2_MILLISECONDS;
+        if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0)
+            return -1;
+    }
+    if (!rt->handshake_complete) {
+        set_error(error, error_cap, "QUIC TLS handshake timed out");
+        return -1;
+    }
+    return 0;
+}
+
+static int write_stream_request(struct quic_runtime *rt, int64_t stream_id,
+                                const uint8_t *data, size_t datalen,
+                                uint64_t deadline_ns,
+                                char *error, size_t error_cap)
+{
+    size_t offset = 0;
+    size_t *accepted_total = (stream_id == rt->control_stream_id)
+                                ? &rt->control_tx_accepted : &rt->udp_tx_accepted;
+    unsigned int attempts = 0;
+    uint8_t *packet = (uint8_t *)malloc(UDPC_QUIC_MAX_PACKET);
+    int result = -1;
+
+    if (packet == NULL) {
+        set_error(error, error_cap, "allocate QUIC stream packet buffer");
+        return -1;
+    }
+
+    while (offset < datalen) {
+        ngtcp2_pkt_info pi;
+        ngtcp2_ssize accepted = -1;
+        ngtcp2_ssize nwrite;
+        uint64_t now = monotonic_ns();
+
+        if (now >= deadline_ns) {
+            set_error(error, error_cap, "timeout writing Hysteria control stream");
+            goto done;
+        }
+        if (++attempts > 512) {
+            set_error(error, error_cap, "too many attempts writing Hysteria control stream");
+            goto done;
+        }
+
+        memset(&pi, 0, sizeof(pi));
+        nwrite = ngtcp2_conn_write_stream(rt->conn, &rt->path, &pi,
+                                          packet, UDPC_QUIC_MAX_PACKET, &accepted,
+                                          0, stream_id, data + offset,
+                                          datalen - offset, now);
+        if (nwrite == NGTCP2_ERR_STREAM_DATA_BLOCKED ||
+            nwrite == NGTCP2_ERR_STREAM_ID_BLOCKED) {
+            if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0)
+                goto done;
+            continue;
+        }
+        if (nwrite < 0) {
+            if (error && error_cap)
+                (void)snprintf(error, error_cap, "ngtcp2_conn_write_stream: %s",
+                               ngtcp2_strerror((int)nwrite));
+            goto done;
+        }
+        if (accepted > 0) {
+            if ((uint64_t)accepted > datalen - offset) {
+                set_error(error, error_cap, "ngtcp2 accepted too many stream bytes");
+                goto done;
+            }
+            offset += (size_t)accepted;
+            *accepted_total += (size_t)accepted;
+        }
+        if (nwrite > 0) {
+            if (send_quic_packet(rt, packet, (size_t)nwrite, error, error_cap) != 0)
+                goto done;
+            ngtcp2_conn_update_pkt_tx_time(rt->conn, now);
+        }
+        if (nwrite == 0) {
+            if (flush_quic_packets(rt, error, error_cap) != 0)
+                goto done;
+            if (accepted <= 0 && pump_quic_event(rt, deadline_ns, error, error_cap) != 0)
+                goto done;
+        }
+    }
+    result = flush_quic_packets(rt, error, error_cap);
+
+done:
+    free(packet);
+    return result;
+}
+
+static uint16_t read_be16(const uint8_t *p)
+{
+    return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
+}
+
+static int wait_for_response(struct quic_runtime *rt,
+                             uint8_t *buffer, size_t *received,
+                             size_t header_len, size_t msg_len_offset,
+                             uint64_t deadline_ns,
+                             size_t *response_len,
+                             char *error, size_t error_cap)
+{
+    size_t needed;
+    while (*received < header_len) {
+        if (monotonic_ns() >= deadline_ns) {
+            set_error(error, error_cap, "timeout waiting for Hysteria stream response header");
+            return -1;
+        }
+        if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0) return -1;
+    }
+    needed = header_len + (size_t)read_be16(buffer + msg_len_offset);
+    if (needed > (header_len == 19 ? sizeof(rt->control_rx) : sizeof(rt->udp_rx))) {
+        set_error(error, error_cap, "Hysteria stream response length exceeds buffer");
+        return -1;
+    }
+    while (*received < needed) {
+        if (monotonic_ns() >= deadline_ns) {
+            set_error(error, error_cap, "timeout waiting for Hysteria stream response payload");
+            return -1;
+        }
+        if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0) return -1;
+    }
+    *response_len = needed;
+    return 0;
+}
+
+int udpc_hysteria_connect(const struct udpc_hysteria_config *config,
+                          struct udpc_hysteria_client **client_out,
+                          struct udpc_hysteria_result *result,
+                          char *error, size_t error_cap)
+{
+    struct udpc_hysteria_client *client;
+    struct quic_runtime *rt;
+    struct udpc_client_hello hello;
+    struct udpc_server_hello server_hello;
+    struct udpc_udp_association_response association;
+    size_t hello_capacity, response_len;
+    size_t username_len, password_len;
+    int64_t stream_id;
+    uint64_t start_ns, deadline_ns;
+    unsigned int timeout_ms;
+    uint64_t send_bps, recv_bps;
+
+    if (client_out != NULL) *client_out = NULL;
+    if (result != NULL) memset(result, 0, sizeof(*result));
+    if (config == NULL || client_out == NULL ||
+        config->transport.server_host == NULL ||
+        config->transport.port_spec == NULL ||
+        config->username == NULL || config->password == NULL ||
+        config->username[0] == '\0' || config->password[0] == '\0') {
+        set_error(error, error_cap, "server, UDP ports, username, and password are required");
+        return -1;
+    }
+
+    client = (struct udpc_hysteria_client *)calloc(1, sizeof(*client));
+    if (client == NULL) {
+        set_error(error, error_cap, "allocate Hysteria client");
+        return -1;
+    }
+    rt = &client->rt;
+    rt->fd = -1;
+    timeout_ms = config->transport.timeout_ms ? config->transport.timeout_ms : 10000u;
+
+    if (prepare_runtime(rt, &config->transport, error, error_cap) != 0)
+        goto fail;
+    rt->max_udp_datagram_wire_size = config->max_udp_datagram_wire_size;
+    start_ns = monotonic_ns();
+    if (wait_for_quic_handshake(rt, start_ns, timeout_ms, error, error_cap) != 0)
+        goto fail;
+
+    username_len = strlen(config->username);
+    password_len = strlen(config->password);
+    if (username_len > UINT16_MAX || password_len > UINT16_MAX ||
+        username_len > SIZE_MAX - 21u || password_len > SIZE_MAX - 21u - username_len) {
+        set_error(error, error_cap, "username or password is too long");
+        goto fail;
+    }
+    hello_capacity = 21u + username_len + password_len;
+    rt->control_tx = (uint8_t *)malloc(hello_capacity);
+    if (rt->control_tx == NULL) {
+        set_error(error, error_cap, "allocate Hysteria ClientHello");
+        goto fail;
+    }
+
+    send_bps = config->send_bps ? config->send_bps : 10000000u;
+    recv_bps = config->recv_bps ? config->recv_bps : 10000000u;
+    hello.send_bps = send_bps;
+    hello.recv_bps = recv_bps;
+    hello.user = (const uint8_t *)config->username;
+    hello.user_len = username_len;
+    hello.auth = (const uint8_t *)config->password;
+    hello.auth_len = password_len;
+    if (udpc_encode_client_hello(&hello, rt->control_tx, hello_capacity,
+                                 &rt->control_tx_len) != 0) {
+        set_error(error, error_cap, "encode native Hysteria ClientHello");
+        goto fail;
+    }
+
+    rt->phase = "Hysteria ClientHello";
+    if (ngtcp2_conn_open_bidi_stream(rt->conn, &stream_id, NULL) != 0) {
+        set_error(error, error_cap, "open Hysteria control stream");
+        goto fail;
+    }
+    rt->control_stream_id = stream_id;
+    rt->control_rx_len = 0;
+    deadline_ns = monotonic_ns() + (uint64_t)timeout_ms * NGTCP2_MILLISECONDS;
+    if (write_stream_request(rt, stream_id, rt->control_tx, rt->control_tx_len,
+                             deadline_ns, error, error_cap) != 0)
+        goto fail;
+    if (wait_for_response(rt, rt->control_rx, &rt->control_rx_len,
+                          19, 17, deadline_ns, &response_len,
+                          error, error_cap) != 0)
+        goto fail;
+
+    if (udpc_decode_server_hello(rt->control_rx, response_len, &server_hello) != 0) {
+        set_error(error, error_cap, "decode Hysteria ServerHello");
+        goto fail;
+    }
+    rt->server_send_bps = server_hello.send_bps;
+    rt->server_recv_bps = server_hello.recv_bps;
+    if (!server_hello.accepted) {
+        if (error && error_cap)
+            (void)snprintf(error, error_cap, "FastSSH rejected ClientHello: %.*s",
+                           (int)server_hello.message_len,
+                           server_hello.message_len ? (const char *)server_hello.message : "");
+        goto fail;
+    }
+
+    rt->phase = "Hysteria UDP association";
+    if (ngtcp2_conn_open_bidi_stream(rt->conn, &stream_id, NULL) != 0) {
+        set_error(error, error_cap, "open Hysteria UDP association stream");
+        goto fail;
+    }
+    rt->udp_stream_id = stream_id;
+    rt->udp_rx_len = 0;
+    deadline_ns = monotonic_ns() + (uint64_t)timeout_ms * NGTCP2_MILLISECONDS;
+    if (write_stream_request(rt, stream_id, udpc_udp_association_request_bytes,
+                             sizeof(udpc_udp_association_request_bytes),
+                             deadline_ns, error, error_cap) != 0)
+        goto fail;
+    if (wait_for_response(rt, rt->udp_rx, &rt->udp_rx_len,
+                          7, 5, deadline_ns, &response_len,
+                          error, error_cap) != 0)
+        goto fail;
+
+    if (udpc_decode_udp_association_response(rt->udp_rx, response_len,
+                                             &association) != 0) {
+        set_error(error, error_cap, "decode Hysteria UDP association response");
+        goto fail;
+    }
+    if (!association.accepted) {
+        if (error && error_cap)
+            (void)snprintf(error, error_cap, "FastSSH rejected UDP association: %.*s",
+                           (int)association.message_len,
+                           association.message_len ? (const char *)association.message : "");
+        goto fail;
+    }
+
+    rt->session_id = association.session_id;
+    client->session_id = association.session_id;
+    if (result != NULL) {
+        result->session_id = association.session_id;
+        result->client_send_bps = send_bps;
+        result->client_recv_bps = recv_bps;
+        result->server_send_bps = server_hello.send_bps;
+        result->server_recv_bps = server_hello.recv_bps;
+        result->tx_packets = rt->tx_packets;
+        result->rx_packets = rt->rx_packets;
+        result->elapsed_ms = elapsed_ms(start_ns);
+    }
+    if (error != NULL && error_cap > 0) error[0] = '\0';
+    *client_out = client;
+    return 0;
+
+fail:
+    cleanup_runtime(rt);
+    free(client);
+    return -1;
+}
+
+void udpc_hysteria_close(struct udpc_hysteria_client *client)
+{
+    if (client == NULL) return;
+    cleanup_runtime(&client->rt);
+    free(client);
+}
+
+uint32_t udpc_hysteria_session_id(const struct udpc_hysteria_client *client)
+{
+    return client ? client->session_id : 0;
+}
+
+void udpc_hysteria_get_transport_stats(
+    const struct udpc_hysteria_client *client,
+    struct udpc_hysteria_transport_stats *stats)
+{
+    const struct quic_runtime *rt;
+    if (stats == NULL) return;
+    memset(stats, 0, sizeof(*stats));
+    if (client == NULL) return;
+    rt = &client->rt;
+    stats->tx_packets = rt->tx_packets;
+    stats->rx_packets = rt->rx_packets;
+    stats->quic_rx_packets = rt->rx_quic_packets;
+    stats->datagrams_received = rt->datagrams_received;
+    stats->datagrams_accepted = rt->datagrams_accepted;
+    stats->datagram_callbacks = rt->datagram_callbacks;
+    stats->datagrams_oversize_dropped = rt->datagrams_oversize_dropped;
+    stats->datagrams_queue_dropped = rt->datagrams_queue_dropped;
+    stats->datagrams_decode_failed = rt->datagrams_decode_failed;
+    stats->datagrams_session_mismatch = rt->datagrams_session_mismatch;
+    stats->datagram_fragments_fed = rt->datagram_fragments_fed;
+    stats->datagram_messages_reassembled = rt->datagram_messages_reassembled;
+    stats->last_callback_datagram_len = rt->last_callback_datagram_len;
+    stats->max_callback_datagram_len = rt->max_callback_datagram_len;
+    stats->rx_discard_packets = rt->rx_discard_packets;
+    stats->rx_error_packets = rt->rx_error_packets;
+    stats->rx_xplus_error_packets = rt->rx_xplus_error_packets;
+    stats->rx_truncated_packets = rt->rx_truncated_packets;
+    stats->last_rx_wrapped_len = rt->last_rx_wrapped_len;
+    stats->max_rx_wrapped_len = rt->max_rx_wrapped_len;
+    stats->last_rx_quic_payload_len = rt->last_rx_quic_payload_len;
+    stats->max_rx_quic_payload_len = rt->max_rx_quic_payload_len;
+    stats->local_max_datagram_frame_size = rt->local_max_datagram_frame_size;
+    {
+        const ngtcp2_transport_params *peer =
+            ngtcp2_conn_get_remote_transport_params(rt->conn);
+        stats->peer_max_datagram_frame_size =
+            peer != NULL ? peer->max_datagram_frame_size : 0;
+    }
+    stats->last_datagram_wire_len = rt->last_datagram_wire_len;
+    stats->last_quic_packet_len = rt->last_quic_packet_len;
+    stats->last_xplus_packet_len = rt->last_xplus_packet_len;
+    if (rt->conn != NULL) {
+        ngtcp2_conn_info info;
+        const struct udpc_hysteria_tcp_stream *stream;
+
+        memset(&info, 0, sizeof(info));
+        ngtcp2_conn_get_conn_info(rt->conn, &info);
+        stats->latest_rtt_ns = info.latest_rtt;
+        stats->min_rtt_ns = info.min_rtt;
+        stats->smoothed_rtt_ns = info.smoothed_rtt;
+        stats->rttvar_ns = info.rttvar;
+        stats->cwnd_bytes = info.cwnd;
+        stats->ssthresh_bytes = info.ssthresh;
+        stats->bytes_in_flight = info.bytes_in_flight;
+        stats->pto_ns = ngtcp2_conn_get_pto(rt->conn);
+
+        for (stream = rt->tcp_streams; stream != NULL; stream = stream->next) {
+            if (!stream->quic_closed) {
+                stats->active_tcp_streams++;
+                stats->stream_loss_packets +=
+                    (uint64_t)ngtcp2_conn_get_stream_loss_count(
+                        rt->conn, stream->stream_id);
+            }
+        }
+    }
+    stats->tcp_stream_rx_bytes = rt->tcp_stream_rx_bytes;
+    stats->tcp_stream_rx_callbacks = rt->tcp_stream_rx_callbacks;
+    stats->tcp_stream_app_read_bytes = rt->tcp_stream_app_read_bytes;
+    stats->tcp_stream_abandoned_rx_bytes = rt->tcp_stream_abandoned_rx_bytes;
+    stats->tcp_stream_buffered_bytes = (uint64_t)rt->tcp_stream_buffered_bytes;
+    stats->tcp_stream_buffered_peak_bytes =
+        (uint64_t)rt->tcp_stream_buffered_peak_bytes;
+}
+
+
+static struct udpc_pending_datagram *pop_pending_datagram(struct quic_runtime *rt)
+{
+    struct udpc_pending_datagram *entry;
+    if (rt == NULL || rt->datagram_head == NULL) return NULL;
+    entry = rt->datagram_head;
+    rt->datagram_head = entry->next;
+    if (rt->datagram_head == NULL) rt->datagram_tail = NULL;
+    entry->next = NULL;
+    if (rt->datagram_queue_count > 0) rt->datagram_queue_count--;
+    if (rt->datagram_queue_bytes >= entry->len)
+        rt->datagram_queue_bytes -= entry->len;
+    else
+        rt->datagram_queue_bytes = 0;
+    return entry;
+}
+
+static int send_one_quic_datagram(struct quic_runtime *rt,
+                                  const uint8_t *wire, size_t wire_len,
+                                  uint64_t deadline_ns, uint64_t dgram_id,
+                                  char *error, size_t error_cap)
+{
+    uint8_t *packet;
+    ngtcp2_vec vec;
+    unsigned int attempts = 0;
+    int rv = -1;
+
+    packet = (uint8_t *)malloc(UDPC_QUIC_MAX_PACKET);
+    if (packet == NULL) {
+        set_error(error, error_cap, "allocate QUIC DATAGRAM packet buffer");
+        return -1;
+    }
+    vec.base = (uint8_t *)wire;
+    vec.len = wire_len;
+
+    while (attempts++ < 512u) {
+        ngtcp2_pkt_info pi;
+        ngtcp2_ssize nwrite;
+        int accepted = 0;
+        uint64_t now = monotonic_ns();
+
+        if (now >= deadline_ns) {
+            set_error(error, error_cap, "timeout queueing QUIC DATAGRAM");
+            break;
+        }
+        memset(&pi, 0, sizeof(pi));
+        nwrite = ngtcp2_conn_writev_datagram(
+            rt->conn, &rt->path, &pi, packet, UDPC_QUIC_MAX_PACKET,
+            &accepted, NGTCP2_WRITE_DATAGRAM_FLAG_NONE, dgram_id,
+            &vec, 1, now);
+        if (nwrite < 0) {
+            if (error && error_cap)
+                (void)snprintf(error, error_cap,
+                    "ngtcp2_conn_writev_datagram: %s", ngtcp2_strerror((int)nwrite));
+            break;
+        }
+        if (nwrite > 0) {
+            rt->last_quic_packet_len = (size_t)nwrite;
+            if (send_quic_packet(rt, packet, (size_t)nwrite, error, error_cap) != 0)
+                break;
+            rt->last_xplus_packet_len = (size_t)nwrite + UDPC_XPLUS_SALT_SIZE;
+            ngtcp2_conn_update_pkt_tx_time(rt->conn, now);
+        }
+        if (accepted != 0) {
+            rt->datagrams_accepted++;
+            rt->last_datagram_wire_len = wire_len;
+            /*
+             * The DATAGRAM may have been accepted into ngtcp2's queue while
+             * producing no packet yet. Flush queued output before returning.
+             */
+            if (flush_quic_packets(rt, error, error_cap) != 0)
+                break;
+            rv = 0;
+            break;
+        }
+        if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0)
+            break;
+    }
+    if (attempts > 512u && rv != 0)
+        set_error(error, error_cap, "too many attempts queueing QUIC DATAGRAM");
+    free(packet);
+    return rv;
+}
+
+int udpc_hysteria_send_udp(struct udpc_hysteria_client *client,
+                           const char *host, uint16_t port,
+                           const uint8_t *payload, size_t payload_len,
+                           size_t *frames_queued,
+                           char *error, size_t error_cap)
+{
+    struct quic_runtime *rt;
+    const ngtcp2_transport_params *remote_params;
+    struct udpc_udp_datagram input;
+    struct udpc_udp_datagram *fragments = NULL;
+    size_t host_len, max_wire_size, fragment_count = 0, i, sent_count = 0;
+    uint8_t random_id[2];
+    uint64_t deadline_ns;
+    int rv = -1;
+
+    if (frames_queued != NULL) *frames_queued = 0;
+    if (client == NULL || host == NULL || host[0] == '\0' || port == 0 ||
+        (payload == NULL && payload_len != 0) ||
+        payload_len > UDPC_MAX_UDP_PAYLOAD) {
+        set_error(error, error_cap, "invalid Hysteria UDP send arguments");
+        return -1;
+    }
+    rt = &client->rt;
+    if (rt->conn == NULL || !rt->handshake_complete) {
+        set_error(error, error_cap, "Hysteria QUIC connection is not ready");
+        return -1;
+    }
+    host_len = strlen(host);
+    if (host_len == 0 || host_len > UINT16_MAX) {
+        set_error(error, error_cap, "Hysteria UDP destination host is too long");
+        return -1;
+    }
+    remote_params = ngtcp2_conn_get_remote_transport_params(rt->conn);
+    if (remote_params == NULL || remote_params->max_datagram_frame_size == 0) {
+        set_error(error, error_cap, "FastSSH peer did not negotiate QUIC DATAGRAM support");
+        return -1;
+    }
+    max_wire_size = (size_t)(remote_params->max_datagram_frame_size > UDPC_QUIC_DATAGRAM_LIMIT
+        ? UDPC_QUIC_DATAGRAM_LIMIT : remote_params->max_datagram_frame_size);
+    /*
+     * RFC 9221 max_datagram_frame_size includes the DATAGRAM type and length.
+     * The Go reference reports payload=1197 for a 1200-byte frame limit, then
+     * reserves another 64 bytes for the enclosing QUIC packet overhead.
+     */
+    if (max_wire_size <= UDPC_QUIC_DATAGRAM_FRAME_HEADER +
+                         UDPC_DATAGRAM_FRAME_OVERHEAD + 14u + host_len) {
+        set_error(error, error_cap, "negotiated QUIC DATAGRAM size is too small");
+        return -1;
+    }
+    max_wire_size -= UDPC_QUIC_DATAGRAM_FRAME_HEADER +
+                     UDPC_DATAGRAM_FRAME_OVERHEAD;
+    /* Keep the default conservative cap, with an optional lower diagnostic cap. */
+    {
+        size_t configured_cap = rt->max_udp_datagram_wire_size != 0
+            ? rt->max_udp_datagram_wire_size
+            : UDPC_HYSTERIA_DATAGRAM_PAYLOAD_BUDGET;
+        if (max_wire_size > configured_cap)
+            max_wire_size = configured_cap;
+    }
+
+    memset(&input, 0, sizeof(input));
+    input.session_id = client->session_id;
+    input.host = (const uint8_t *)host;
+    input.host_len = host_len;
+    input.port = port;
+    input.fragment = 0;
+    input.fragments = 1;
+    input.data = payload;
+    input.data_len = payload_len;
+    if (gnutls_rnd(GNUTLS_RND_NONCE, random_id, sizeof(random_id)) < 0) {
+        set_error(error, error_cap, "generate Hysteria UDP message ID");
+        return -1;
+    }
+    input.message_id = (uint16_t)(((uint16_t)random_id[0] << 8) | random_id[1]);
+    if (input.message_id == 0) input.message_id = 1;
+
+    fragments = (struct udpc_udp_datagram *)calloc(
+        UDPC_MAX_UDP_FRAGMENTS, sizeof(*fragments));
+    if (fragments == NULL) {
+        set_error(error, error_cap, "allocate Hysteria UDP fragments");
+        return -1;
+    }
+    if (udpc_fragment_udp_datagram(&input, max_wire_size, fragments,
+            UDPC_MAX_UDP_FRAGMENTS, &fragment_count) != 0) {
+        if (error && error_cap)
+            (void)snprintf(error, error_cap, "fragment Hysteria UDP payload: %s", strerror(errno));
+        goto done;
+    }
+
+    rt->phase = "Hysteria UDP DATAGRAM send";
+    deadline_ns = monotonic_ns() +
+        (uint64_t)UDPC_DATAGRAM_OPERATION_TIMEOUT_MS * NGTCP2_MILLISECONDS;
+    for (i = 0; i < fragment_count; i++) {
+        size_t wire_cap = 14u + host_len + fragments[i].data_len;
+        size_t wire_len = 0;
+        uint8_t *wire = (uint8_t *)malloc(wire_cap ? wire_cap : 1u);
+        if (wire == NULL) {
+            set_error(error, error_cap, "allocate Hysteria UDP wire frame");
+            goto done;
+        }
+        if (udpc_encode_udp_datagram(&fragments[i], wire, wire_cap, &wire_len) != 0) {
+            free(wire);
+            set_error(error, error_cap, "encode Hysteria UDP DATAGRAM frame");
+            goto done;
+        }
+        if (send_one_quic_datagram(rt, wire, wire_len, deadline_ns,
+                                   ++rt->next_datagram_id, error, error_cap) != 0) {
+            free(wire);
+            goto done;
+        }
+        free(wire);
+        sent_count++;
+        if (frames_queued != NULL) *frames_queued = sent_count;
+    }
+    rv = 0;
+    if (error != NULL && error_cap > 0) error[0] = '\0';
+
+done:
+    free(fragments);
+    return rv;
+}
+
+int udpc_hysteria_receive_udp(struct udpc_hysteria_client *client,
+                              unsigned int timeout_ms,
+                              struct udpc_udp_datagram *result,
+                              char *error, size_t error_cap)
+{
+    struct quic_runtime *rt;
+    uint64_t deadline_ns;
+
+    if (result != NULL) memset(result, 0, sizeof(*result));
+    if (client == NULL || result == NULL) {
+        set_error(error, error_cap, "invalid Hysteria UDP receive arguments");
+        return -1;
+    }
+    rt = &client->rt;
+    if (rt->conn == NULL || !rt->handshake_complete) {
+        set_error(error, error_cap, "Hysteria QUIC connection is not ready");
+        return -1;
+    }
+    if (rt->defragger == NULL) {
+        rt->defragger = udpc_defragger_new();
+        if (rt->defragger == NULL) {
+            set_error(error, error_cap, "allocate Hysteria UDP reassembler");
+            return -1;
+        }
+    }
+    if (timeout_ms == 0) timeout_ms = 10000u;
+    deadline_ns = monotonic_ns() + (uint64_t)timeout_ms * NGTCP2_MILLISECONDS;
+    rt->phase = "Hysteria UDP DATAGRAM receive";
+
+    for (;;) {
+        struct udpc_pending_datagram *entry = pop_pending_datagram(rt);
+        if (entry != NULL) {
+            struct udpc_udp_datagram fragment;
+            int ready = 0;
+            int decoded = udpc_decode_udp_datagram(entry->data, entry->len, &fragment);
+            if (decoded == 0 && fragment.session_id == client->session_id) {
+                rt->datagram_fragments_fed++;
+                if (udpc_defragger_feed(rt->defragger, &fragment,
+                        monotonic_ns() / NGTCP2_MILLISECONDS, result, &ready) != 0) {
+                    free(entry->data);
+                    free(entry);
+                    set_error(error, error_cap, "reassemble Hysteria UDP DATAGRAM");
+                    return -1;
+                }
+                free(entry->data);
+                free(entry);
+                if (ready) {
+                    rt->datagram_messages_reassembled++;
+                    if (error != NULL && error_cap > 0) error[0] = '\0';
+                    return 0;
+                }
+            } else {
+                if (decoded != 0)
+                    rt->datagrams_decode_failed++;
+                else
+                    rt->datagrams_session_mismatch++;
+                free(entry->data);
+                free(entry);
+            }
+            continue;
+        }
+        if (monotonic_ns() >= deadline_ns) {
+            if (error != NULL && error_cap > 0) {
+                (void)snprintf(error, error_cap,
+                    "timeout waiting for Hysteria UDP DATAGRAM "
+                    "(udp_rx=%llu quic_rx=%llu callbacks=%llu queued_datagrams=%llu "
+                    "oversize_drop=%llu queue_drop=%llu decode_fail=%llu session_mismatch=%llu "
+                    "fragments_fed=%llu reassembled=%llu last_len=%zu max_len=%zu queue=%zu "
+                    "rx_discard=%llu rx_error=%llu xplus_error=%llu truncated=%llu "
+                    "last_udp=%zu max_udp=%zu "
+                    "last_quic=%zu max_quic=%zu local_dgram_tp=%llu peer_dgram_tp=%llu)",
+                    (unsigned long long)rt->rx_packets,
+                    (unsigned long long)rt->rx_quic_packets,
+                    (unsigned long long)rt->datagram_callbacks,
+                    (unsigned long long)rt->datagrams_received,
+                    (unsigned long long)rt->datagrams_oversize_dropped,
+                    (unsigned long long)rt->datagrams_queue_dropped,
+                    (unsigned long long)rt->datagrams_decode_failed,
+                    (unsigned long long)rt->datagrams_session_mismatch,
+                    (unsigned long long)rt->datagram_fragments_fed,
+                    (unsigned long long)rt->datagram_messages_reassembled,
+                    rt->last_callback_datagram_len,
+                    rt->max_callback_datagram_len,
+                    rt->datagram_queue_count,
+                    (unsigned long long)rt->rx_discard_packets,
+                    (unsigned long long)rt->rx_error_packets,
+                    (unsigned long long)rt->rx_xplus_error_packets,
+                    (unsigned long long)rt->rx_truncated_packets,
+                    rt->last_rx_wrapped_len,
+                    rt->max_rx_wrapped_len,
+                    rt->last_rx_quic_payload_len,
+                    rt->max_rx_quic_payload_len,
+                    (unsigned long long)rt->local_max_datagram_frame_size,
+                    (unsigned long long)(ngtcp2_conn_get_remote_transport_params(rt->conn) != NULL
+                        ? ngtcp2_conn_get_remote_transport_params(rt->conn)->max_datagram_frame_size : 0));
+            }
+            return -1;
+        }
+        if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0)
+            return -1;
+    }
+}
+
+int udpc_hysteria_receive_udp_available(
+    struct udpc_hysteria_client *client,
+    struct udpc_udp_datagram *result,
+    char *error, size_t error_cap)
+{
+    struct quic_runtime *rt;
+    if (result != NULL) memset(result, 0, sizeof(*result));
+    if (client == NULL || result == NULL) {
+        set_error(error, error_cap, "invalid Hysteria UDP receive arguments");
+        return -1;
+    }
+    rt = &client->rt;
+    if (rt->conn == NULL || !rt->handshake_complete) {
+        set_error(error, error_cap, "Hysteria QUIC connection is not ready");
+        return -1;
+    }
+    if (rt->defragger == NULL) {
+        rt->defragger = udpc_defragger_new();
+        if (rt->defragger == NULL) {
+            set_error(error, error_cap, "allocate Hysteria UDP reassembler");
+            return -1;
+        }
+    }
+    for (;;) {
+        struct udpc_pending_datagram *entry = pop_pending_datagram(rt);
+        struct udpc_udp_datagram fragment;
+        int ready = 0, decoded;
+        if (entry == NULL) {
+            if (error != NULL && error_cap > 0) error[0] = '\0';
+            return 0;
+        }
+        decoded = udpc_decode_udp_datagram(entry->data, entry->len, &fragment);
+        if (decoded == 0 && fragment.session_id == client->session_id) {
+            rt->datagram_fragments_fed++;
+            if (udpc_defragger_feed(rt->defragger, &fragment,
+                    monotonic_ns() / NGTCP2_MILLISECONDS, result, &ready) != 0) {
+                free(entry->data);
+                free(entry);
+                set_error(error, error_cap, "reassemble Hysteria UDP DATAGRAM");
+                return -1;
+            }
+            free(entry->data);
+            free(entry);
+            if (ready) {
+                rt->datagram_messages_reassembled++;
+                if (error != NULL && error_cap > 0) error[0] = '\0';
+                return 1;
+            }
+        } else {
+            if (decoded != 0) rt->datagrams_decode_failed++;
+            else rt->datagrams_session_mismatch++;
+            free(entry->data);
+            free(entry);
+        }
+    }
+}
+
+static int tcp_wait_for_rx(struct udpc_hysteria_tcp_stream *stream,
+                            size_t needed, uint64_t deadline_ns,
+                            char *error, size_t error_cap)
+{
+    struct quic_runtime *rt = stream->rt;
+    while (stream->rx_len < needed) {
+        if (stream->rx_fin) {
+            set_error(error, error_cap, stream->rx_reset
+                ? "FastSSH reset the Hysteria TCP stream before the response completed"
+                : "FastSSH closed the Hysteria TCP stream before the response completed");
+            return -1;
+        }
+        if (monotonic_ns() >= deadline_ns) {
+            set_error(error, error_cap, "timeout waiting for Hysteria TCP stream data");
+            return -1;
+        }
+        if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0) return -1;
+    }
+    return 0;
+}
+
+static int tcp_consume_rx(struct udpc_hysteria_tcp_stream *stream, size_t len,
+                          char *error, size_t error_cap)
+{
+    struct quic_runtime *rt = stream->rt;
+    int rv;
+    if (len > stream->rx_len) {
+        set_error(error, error_cap, "Hysteria TCP receive consume exceeds buffered data");
+        return -1;
+    }
+    if (len == 0) return 0;
+    rt->tcp_stream_app_read_bytes += (uint64_t)len;
+    stream->rx_off += len;
+    stream->rx_len -= len;
+    if (stream->rx_len == 0) stream->rx_off = 0;
+    if (rt->tcp_stream_buffered_bytes >= len)
+        rt->tcp_stream_buffered_bytes -= len;
+    else
+        rt->tcp_stream_buffered_bytes = 0;
+
+    rv = ngtcp2_conn_extend_max_stream_offset(rt->conn, stream->stream_id, len);
+    if (rv != 0) {
+        if (error && error_cap)
+            (void)snprintf(error, error_cap,
+                           "extend Hysteria TCP stream receive window: %s",
+                           ngtcp2_strerror(rv));
+        return -1;
+    }
+    ngtcp2_conn_extend_max_offset(rt->conn, len);
+    return flush_quic_packets(rt, error, error_cap);
+}
+
+static int tcp_write_stream_data(struct udpc_hysteria_tcp_stream *stream,
+                                 const uint8_t *data, size_t datalen,
+                                 char *error, size_t error_cap)
+{
+    struct quic_runtime *rt = stream->rt;
+    struct udpc_tcp_tx_chunk *chunk;
+    uint8_t *packet;
+    size_t offset = 0;
+    unsigned int attempts = 0;
+    uint64_t deadline_ns;
+
+    if (datalen == 0) return 0;
+    if (data == NULL || stream->tx_fin || stream->user_closed ||
+        datalen > UDPC_MAX_TCP_STREAM_RX_BYTES) {
+        set_error(error, error_cap, "invalid Hysteria TCP stream write arguments");
+        return -1;
+    }
+    if (datalen > UINT64_MAX - stream->tx_next_offset) {
+        set_error(error, error_cap, "Hysteria TCP stream send offset overflow");
+        return -1;
+    }
+
+    chunk = (struct udpc_tcp_tx_chunk *)calloc(1, sizeof(*chunk));
+    if (chunk == NULL) {
+        set_error(error, error_cap, "allocate Hysteria TCP stream send chunk");
+        return -1;
+    }
+    chunk->data = (uint8_t *)malloc(datalen);
+    if (chunk->data == NULL) {
+        free(chunk);
+        set_error(error, error_cap, "allocate Hysteria TCP stream send data");
+        return -1;
+    }
+    memcpy(chunk->data, data, datalen);
+    chunk->offset = stream->tx_next_offset;
+    chunk->len = datalen;
+    if (stream->tx_tail != NULL)
+        stream->tx_tail->next = chunk;
+    else
+        stream->tx_head = chunk;
+    stream->tx_tail = chunk;
+
+    packet = (uint8_t *)malloc(UDPC_QUIC_MAX_PACKET);
+    if (packet == NULL) {
+        set_error(error, error_cap, "allocate Hysteria TCP QUIC packet buffer");
+        return -1;
+    }
+    deadline_ns = monotonic_ns() +
+        (uint64_t)UDPC_TCP_OPERATION_TIMEOUT_MS * NGTCP2_MILLISECONDS;
+    rt->phase = "Hysteria TCP stream send";
+
+    while (offset < datalen) {
+        ngtcp2_pkt_info pi;
+        ngtcp2_ssize accepted = -1;
+        ngtcp2_ssize nwrite;
+        uint64_t now = monotonic_ns();
+
+        if (now >= deadline_ns || ++attempts > 512u) {
+            set_error(error, error_cap, "timeout sending Hysteria TCP stream data");
+            free(packet);
+            return -1;
+        }
+        memset(&pi, 0, sizeof(pi));
+        nwrite = ngtcp2_conn_write_stream(
+            rt->conn, &rt->path, &pi, packet, UDPC_QUIC_MAX_PACKET, &accepted,
+            NGTCP2_WRITE_STREAM_FLAG_NONE, stream->stream_id,
+            chunk->data + offset, datalen - offset, now);
+        if (nwrite == NGTCP2_ERR_STREAM_DATA_BLOCKED ||
+            nwrite == NGTCP2_ERR_STREAM_ID_BLOCKED) {
+            if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0) {
+                free(packet);
+                return -1;
+            }
+            continue;
+        }
+        if (nwrite < 0) {
+            if (error && error_cap)
+                (void)snprintf(error, error_cap,
+                    "ngtcp2_conn_write_stream for TCP data: %s", ngtcp2_strerror((int)nwrite));
+            free(packet);
+            return -1;
+        }
+        if (accepted > 0) {
+            if ((uint64_t)accepted > datalen - offset) {
+                set_error(error, error_cap, "ngtcp2 accepted too many TCP stream bytes");
+                free(packet);
+                return -1;
+            }
+            offset += (size_t)accepted;
+            stream->tx_next_offset += (uint64_t)accepted;
+        }
+        if (nwrite > 0) {
+            if (send_quic_packet(rt, packet, (size_t)nwrite, error, error_cap) != 0) {
+                free(packet);
+                return -1;
+            }
+            ngtcp2_conn_update_pkt_tx_time(rt->conn, now);
+        }
+        if (accepted <= 0 && offset < datalen) {
+            if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0) {
+                free(packet);
+                return -1;
+            }
+        } else if (nwrite == 0 && flush_quic_packets(rt, error, error_cap) != 0) {
+            free(packet);
+            return -1;
+        }
+    }
+    free(packet);
+    rt->phase = "Hysteria TCP stream";
+    return flush_quic_packets(rt, error, error_cap);
+}
+
+int udpc_hysteria_tcp_open(struct udpc_hysteria_client *client,
+                           const char *host, uint16_t port,
+                           struct udpc_hysteria_tcp_stream **stream_out,
+                           char *error, size_t error_cap)
+{
+    struct quic_runtime *rt;
+    struct udpc_hysteria_tcp_stream *stream;
+    struct udpc_tcp_response response;
+    uint8_t *request;
+    size_t host_len, request_cap, request_len, response_len, message_len;
+    int64_t stream_id = -1;
+    uint64_t deadline_ns;
+    unsigned int attempts = 0;
+    int rv;
+
+    if (stream_out != NULL) *stream_out = NULL;
+    if (client == NULL || host == NULL || host[0] == '\0' || port == 0 ||
+        stream_out == NULL) {
+        set_error(error, error_cap, "invalid Hysteria TCP open arguments");
+        return -1;
+    }
+    rt = &client->rt;
+    if (rt->conn == NULL || !rt->handshake_complete) {
+        set_error(error, error_cap, "Hysteria QUIC connection is not ready");
+        return -1;
+    }
+    if (rt->tcp_stream_count >= UDPC_MAX_TCP_STREAMS) {
+        set_error(error, error_cap, "Hysteria TCP stream limit reached");
+        return -1;
+    }
+    host_len = strlen(host);
+    if (host_len == 0 || host_len > UINT16_MAX || host_len > SIZE_MAX - 5u) {
+        set_error(error, error_cap, "Hysteria TCP destination host is too long");
+        return -1;
+    }
+    request_cap = host_len + 5u;
+    request = (uint8_t *)malloc(request_cap);
+    if (request == NULL) {
+        set_error(error, error_cap, "allocate Hysteria TCP request");
+        return -1;
+    }
+    if (udpc_encode_tcp_request((const uint8_t *)host, host_len, port,
+                                request, request_cap, &request_len) != 0) {
+        free(request);
+        set_error(error, error_cap, "encode Hysteria TCP request");
+        return -1;
+    }
+
+    deadline_ns = monotonic_ns() +
+        (uint64_t)UDPC_TCP_OPERATION_TIMEOUT_MS * NGTCP2_MILLISECONDS;
+    rt->phase = "Hysteria TCP stream open";
+    for (;;) {
+        rv = ngtcp2_conn_open_bidi_stream(rt->conn, &stream_id, NULL);
+        if (rv == 0) break;
+        if (rv != NGTCP2_ERR_STREAM_ID_BLOCKED || ++attempts > 512u ||
+            monotonic_ns() >= deadline_ns) {
+            if (error && error_cap)
+                (void)snprintf(error, error_cap, "open Hysteria TCP stream: %s",
+                               ngtcp2_strerror(rv));
+            free(request);
+            return -1;
+        }
+        if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0) {
+            free(request);
+            return -1;
+        }
+    }
+
+    stream = (struct udpc_hysteria_tcp_stream *)calloc(1, sizeof(*stream));
+    if (stream == NULL) {
+        (void)ngtcp2_conn_shutdown_stream(rt->conn, 0, stream_id, UDPC_TCP_STREAM_APP_ERROR);
+        free(request);
+        set_error(error, error_cap, "allocate Hysteria TCP stream state");
+        return -1;
+    }
+    stream->rt = rt;
+    stream->stream_id = stream_id;
+    stream->next = rt->tcp_streams;
+    rt->tcp_streams = stream;
+    rt->tcp_stream_count++;
+
+    rv = tcp_write_stream_data(stream, request, request_len, error, error_cap);
+    free(request);
+    if (rv != 0) {
+        udpc_hysteria_tcp_close(stream);
+        return -1;
+    }
+
+    if (tcp_wait_for_rx(stream, 7u, deadline_ns, error, error_cap) != 0) {
+        udpc_hysteria_tcp_close(stream);
+        return -1;
+    }
+    message_len = read_be16(stream->rx_data + stream->rx_off + 5);
+    if (message_len > SIZE_MAX - 7u) {
+        set_error(error, error_cap, "Hysteria TCP response message length overflow");
+        udpc_hysteria_tcp_close(stream);
+        return -1;
+    }
+    response_len = 7u + message_len;
+    if (tcp_wait_for_rx(stream, response_len, deadline_ns, error, error_cap) != 0) {
+        udpc_hysteria_tcp_close(stream);
+        return -1;
+    }
+    if (udpc_decode_tcp_response(stream->rx_data + stream->rx_off,
+                                 stream->rx_len, &response) != 0) {
+        set_error(error, error_cap, "decode Hysteria TCP connection response");
+        udpc_hysteria_tcp_close(stream);
+        return -1;
+    }
+    if (!response.accepted) {
+        if (error && error_cap)
+            (void)snprintf(error, error_cap, "FastSSH rejected TCP destination: %.*s",
+                (int)(response.message_len > 180u ? 180u : response.message_len),
+                response.message_len ? (const char *)response.message : "");
+        udpc_hysteria_tcp_close(stream);
+        return -1;
+    }
+    if (tcp_consume_rx(stream, response_len, error, error_cap) != 0) {
+        udpc_hysteria_tcp_close(stream);
+        return -1;
+    }
+    rt->phase = "Hysteria TCP stream";
+    if (error != NULL && error_cap > 0) error[0] = '\0';
+    *stream_out = stream;
+    return 0;
+}
+
+int udpc_hysteria_tcp_write(struct udpc_hysteria_tcp_stream *stream,
+                            const uint8_t *data, size_t data_len,
+                            char *error, size_t error_cap)
+{
+    if (stream == NULL || stream->rt == NULL || stream->user_closed) {
+        set_error(error, error_cap, "invalid or closed Hysteria TCP stream");
+        return -1;
+    }
+    if (stream->quic_closed || stream->tx_fin) {
+        set_error(error, error_cap, "Hysteria TCP stream write side is closed");
+        return -1;
+    }
+    return tcp_write_stream_data(stream, data, data_len, error, error_cap);
+}
+
+int udpc_hysteria_tcp_close_write(struct udpc_hysteria_tcp_stream *stream,
+                                  char *error, size_t error_cap)
+{
+    struct quic_runtime *rt;
+    uint8_t *packet;
+    uint64_t deadline_ns;
+    unsigned int attempts = 0;
+
+    if (stream == NULL || stream->rt == NULL || stream->user_closed) {
+        set_error(error, error_cap, "invalid or closed Hysteria TCP stream");
+        return -1;
+    }
+    if (stream->tx_fin || stream->quic_closed) {
+        stream->tx_fin = 1;
+        return 0;
+    }
+    rt = stream->rt;
+    packet = (uint8_t *)malloc(UDPC_QUIC_MAX_PACKET);
+    if (packet == NULL) {
+        set_error(error, error_cap, "allocate Hysteria TCP FIN packet");
+        return -1;
+    }
+    deadline_ns = monotonic_ns() +
+        (uint64_t)UDPC_TCP_OPERATION_TIMEOUT_MS * NGTCP2_MILLISECONDS;
+    rt->phase = "Hysteria TCP stream half-close";
+
+    for (;;) {
+        ngtcp2_pkt_info pi;
+        ngtcp2_ssize accepted = -1;
+        ngtcp2_ssize nwrite;
+        uint64_t now = monotonic_ns();
+        if (now >= deadline_ns || ++attempts > 512u) {
+            set_error(error, error_cap, "timeout closing Hysteria TCP stream write side");
+            free(packet);
+            return -1;
+        }
+        memset(&pi, 0, sizeof(pi));
+        nwrite = ngtcp2_conn_write_stream(
+            rt->conn, &rt->path, &pi, packet, UDPC_QUIC_MAX_PACKET, &accepted,
+            NGTCP2_WRITE_STREAM_FLAG_FIN, stream->stream_id, NULL, 0, now);
+        if (nwrite == NGTCP2_ERR_STREAM_DATA_BLOCKED ||
+            nwrite == NGTCP2_ERR_STREAM_ID_BLOCKED) {
+            if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0) {
+                free(packet);
+                return -1;
+            }
+            continue;
+        }
+        if (nwrite < 0) {
+            if (error && error_cap)
+                (void)snprintf(error, error_cap, "ngtcp2 TCP FIN: %s",
+                               ngtcp2_strerror((int)nwrite));
+            free(packet);
+            return -1;
+        }
+        if (nwrite > 0) {
+            if (send_quic_packet(rt, packet, (size_t)nwrite, error, error_cap) != 0) {
+                free(packet);
+                return -1;
+            }
+            ngtcp2_conn_update_pkt_tx_time(rt->conn, now);
+        }
+        if (nwrite > 0 && accepted == 0) {
+            stream->tx_fin = 1;
+            break;
+        }
+        if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0) {
+            free(packet);
+            return -1;
+        }
+    }
+    free(packet);
+    rt->phase = "Hysteria TCP stream";
+    return flush_quic_packets(rt, error, error_cap);
+}
+
+int udpc_hysteria_tcp_read(struct udpc_hysteria_tcp_stream *stream,
+                           unsigned int timeout_ms,
+                           uint8_t *buffer, size_t buffer_cap,
+                           size_t *received, int *eof,
+                           char *error, size_t error_cap)
+{
+    struct quic_runtime *rt;
+    uint64_t deadline_ns;
+    size_t amount;
+
+    if (received != NULL) *received = 0;
+    if (eof != NULL) *eof = 0;
+    if (stream == NULL || stream->rt == NULL || stream->user_closed ||
+        buffer == NULL || buffer_cap == 0 || received == NULL || eof == NULL) {
+        set_error(error, error_cap, "invalid Hysteria TCP read arguments");
+        return -1;
+    }
+    rt = stream->rt;
+    if (timeout_ms == 0) timeout_ms = UDPC_TCP_OPERATION_TIMEOUT_MS;
+    deadline_ns = monotonic_ns() + (uint64_t)timeout_ms * NGTCP2_MILLISECONDS;
+    rt->phase = "Hysteria TCP stream receive";
+
+    while (stream->rx_len == 0 && !stream->rx_fin) {
+        if (monotonic_ns() >= deadline_ns) {
+            set_error(error, error_cap, "timeout waiting for Hysteria TCP stream data");
+            return -1;
+        }
+        if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0) return -1;
+    }
+    if (stream->rx_len == 0) {
+        if (stream->rx_reset) {
+            if (error && error_cap)
+                (void)snprintf(error, error_cap,
+                    "FastSSH reset Hysteria TCP stream (error=%llu)",
+                    (unsigned long long)stream->reset_error);
+            return -1;
+        }
+        *eof = 1;
+        if (error != NULL && error_cap > 0) error[0] = '\0';
+        return 0;
+    }
+
+    amount = stream->rx_len < buffer_cap ? stream->rx_len : buffer_cap;
+    memcpy(buffer, stream->rx_data + stream->rx_off, amount);
+    if (tcp_consume_rx(stream, amount, error, error_cap) != 0) return -1;
+    *received = amount;
+    rt->phase = "Hysteria TCP stream";
+    if (error != NULL && error_cap > 0) error[0] = '\0';
+    return 0;
+}
+
+int udpc_hysteria_tcp_read_available(
+    struct udpc_hysteria_tcp_stream *stream,
+    uint8_t *buffer, size_t buffer_cap,
+    size_t *received, int *eof,
+    char *error, size_t error_cap)
+{
+    size_t amount;
+    if (received != NULL) *received = 0;
+    if (eof != NULL) *eof = 0;
+    if (stream == NULL || stream->rt == NULL || stream->user_closed ||
+        buffer == NULL || buffer_cap == 0 || received == NULL || eof == NULL) {
+        set_error(error, error_cap, "invalid Hysteria TCP read arguments");
+        return -1;
+    }
+    if (stream->rx_len == 0) {
+        if (stream->rx_reset) {
+            if (error && error_cap)
+                (void)snprintf(error, error_cap,
+                    "FastSSH reset Hysteria TCP stream (error=%llu)",
+                    (unsigned long long)stream->reset_error);
+            return -1;
+        }
+        if (stream->rx_fin || stream->quic_closed) *eof = 1;
+        if (error != NULL && error_cap > 0) error[0] = '\0';
+        return 0;
+    }
+    amount = stream->rx_len < buffer_cap ? stream->rx_len : buffer_cap;
+    memcpy(buffer, stream->rx_data + stream->rx_off, amount);
+    if (tcp_consume_rx(stream, amount, error, error_cap) != 0) return -1;
+    *received = amount;
+    if (error != NULL && error_cap > 0) error[0] = '\0';
+    return 0;
+}
+
+void udpc_hysteria_tcp_close(struct udpc_hysteria_tcp_stream *stream)
+{
+    struct quic_runtime *rt;
+    int64_t stream_id;
+    int already_quic_closed;
+    size_t abandoned_rx_bytes;
+
+    if (stream == NULL || stream->user_closed) return;
+    rt = stream->rt;
+    stream_id = stream->stream_id;
+    already_quic_closed = stream->quic_closed;
+    abandoned_rx_bytes = stream->rx_len;
+    stream->user_closed = 1;
+
+    if (rt != NULL && rt->conn != NULL) {
+        /*
+         * recv_stream_data has already transferred these bytes out of
+         * ngtcp2's reorder buffer, so shutdown_stream_read cannot account
+         * for them. They are being discarded by the application; return
+         * their connection-level credit before releasing the stream state.
+         * No stream-level credit is needed because this stream is stopping.
+         */
+        if (abandoned_rx_bytes > 0) {
+            ngtcp2_conn_extend_max_offset(rt->conn,
+                                          (uint64_t)abandoned_rx_bytes);
+            rt->tcp_stream_abandoned_rx_bytes +=
+                (uint64_t)abandoned_rx_bytes;
+        }
+
+        if (!already_quic_closed) {
+            (void)ngtcp2_conn_shutdown_stream(rt->conn, 0, stream_id,
+                                              UDPC_TCP_STREAM_APP_ERROR);
+        }
+        (void)flush_quic_packets(rt, NULL, 0);
+
+        /*
+         * shutdown_stream may synchronously invoke stream_close_cb, which
+         * can unlink a user-closed stream. Look it up again instead of
+         * dereferencing the original pointer after the ngtcp2 call.
+         */
+        if (already_quic_closed) {
+            struct udpc_hysteria_tcp_stream *remaining =
+                find_tcp_stream(rt, stream_id);
+            if (remaining != NULL)
+                unlink_tcp_stream(rt, remaining);
+        }
+    }
+}
+
+int udpc_quic_handshake_run(const struct udpc_quic_handshake_config *config,
+                            struct udpc_quic_handshake_result *result,
+                            char *error, size_t error_cap)
+{
+    struct quic_runtime rt;
+    uint16_t *ports = NULL;
+    size_t port_count = 0;
+    uint8_t random_start[4];
+    size_t start_index;
+    const char *server_name;
+    uint64_t start_ns;
+    unsigned int timeout_ms;
+    int rv = -1;
+
+    memset(&rt, 0, sizeof(rt));
+    rt.fd = -1;
+    if (result != NULL) memset(result, 0, sizeof(*result));
+    if (config == NULL || config->server_host == NULL ||
+        config->server_host[0] == '\0' || config->port_spec == NULL ||
+        config->port_spec[0] == '\0') {
+        set_error(error, error_cap, "server host and UDP port specification are required");
+        return -1;
+    }
+    server_name = (config->server_name != NULL && config->server_name[0] != '\0')
+                    ? config->server_name : config->server_host;
+    timeout_ms = config->timeout_ms ? config->timeout_ms : UDPC_QUIC_DEFAULT_TIMEOUT_MS;
+    start_ns = monotonic_ns();
+
+    if (udpc_parse_port_spec(config->port_spec, &ports, &port_count) != 0) {
+        set_error(error, error_cap, "invalid UDP port specification");
+        goto done;
+    }
+    if (resolve_server_ipv4(config->server_host, &rt.server_addr, error, error_cap) != 0)
+        goto done;
+    if (gnutls_rnd(GNUTLS_RND_NONCE, random_start, sizeof(random_start)) < 0) {
+        set_error(error, error_cap, "generate initial port hop index");
+        goto done;
+    }
+    start_index = ((size_t)random_start[0] << 24) |
+                  ((size_t)random_start[1] << 16) |
+                  ((size_t)random_start[2] << 8) | random_start[3];
+    start_index %= port_count;
+    udpc_port_hopper_init(&rt.hopper, ports, port_count, start_index);
+    ports = NULL;
+
+    if (create_udp_socket(&rt, error, error_cap) != 0) goto done;
+    rt.logical_remote = rt.server_addr;
+    rt.logical_remote.sin_port = htons(rt.hopper.ports[0]);
+
+    if (initialize_ngtcp2(&rt, server_name, config->allow_insecure,
+                          error, error_cap) != 0) goto done;
+    if (flush_quic_packets(&rt, error, error_cap) != 0) goto done;
+
+    while (!rt.handshake_complete && elapsed_ms(start_ns) < timeout_ms) {
+        uint64_t expiry = ngtcp2_conn_get_expiry(rt.conn);
+        int ready = wait_for_quic_event(&rt, expiry);
+        if (ready < 0) {
+            if (error && error_cap)
+                (void)snprintf(error, error_cap, "poll UDP socket: %s", strerror(errno));
+            goto done;
+        }
+        if (ready > 0 && drain_quic_packets(&rt, error, error_cap) != 0)
+            goto done;
+
+        expiry = ngtcp2_conn_get_expiry(rt.conn);
+        if (expiry != UINT64_MAX && monotonic_ns() >= expiry) {
+            int expiry_rv = ngtcp2_conn_handle_expiry(rt.conn, monotonic_ns());
+            if (expiry_rv != 0) {
+                if (error && error_cap)
+                    (void)snprintf(error, error_cap, "QUIC timer expiry: %s",
+                                   ngtcp2_strerror(expiry_rv));
+                goto done;
+            }
+        }
+        if (flush_quic_packets(&rt, error, error_cap) != 0) goto done;
+    }
+
+    if (!rt.handshake_complete) {
+        set_error(error, error_cap, "QUIC TLS handshake timed out");
+        goto done;
+    }
+
+    if (result != NULL) {
+        result->tx_packets = rt.tx_packets;
+        result->rx_packets = rt.rx_packets;
+        result->rx_quic_packets = rt.rx_quic_packets;
+        result->elapsed_ms = elapsed_ms(start_ns);
+    }
+    if (error != NULL && error_cap > 0) error[0] = '\0';
+    rv = 0;
+
+done:
+    free(ports);
+    cleanup_runtime(&rt);
+    return rv;
+}

@@ -45,6 +45,10 @@ Paket disiapkan untuk OpenWrt **24.10.7** dan **25.12.6**, dengan target arsitek
 
 ---
 
+## HTTP Custom UDP Custom (native C)
+
+Proyek native C HTTP Custom UDP, termasuk source, konfigurasi, skrip build OpenWrt, referensi protokol, dan pengujian, dikelompokkan di [`UDP- Custom/`](<UDP- Custom/>). Proyek ini tetap berdiri sendiri dan belum diintegrasikan ke layanan Passwall-SSH.
+
 <div align="center">
 
 **Passwall-SSH**  

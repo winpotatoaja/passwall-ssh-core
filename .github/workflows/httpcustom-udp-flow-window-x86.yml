@@ -1,18 +1,9 @@
 name: HTTP Custom UDP — flow-window experiment / OpenWrt 25 x86_64
+# Only this experiment branch is built; MT7621 is intentionally excluded.
 # Dedicated x86_64 build; avoids running the unrelated MT7621 matrix.
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - 'experiment/httpcustom-udp-flow-window-test'
-    paths:
-      - '.github/workflows/httpcustom-udp-flow-window-x86.yml'
-      - '.github/scripts/openwrt25-x86_64/**'
-      - 'experiments/httpcustom-udp-c-port/cmd/**'
-      - 'experiments/httpcustom-udp-c-port/include/**'
-      - 'experiments/httpcustom-udp-c-port/src/**'
-      - 'experiments/httpcustom-udp-c-port/config/**'
 
 concurrency:
   group: udp-custom-flow-window-x86-${{ github.ref }}
@@ -48,14 +39,14 @@ jobs:
           echo "OPENWRT_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
       - name: Build udp-custom APK for OpenWrt 25.12.5 x86_64
-        run: sh .github/scripts/openwrt25-x86_64/build.sh
+        run: sh "UDP- Custom/scripts/openwrt25-x86_64/build.sh"
         env:
           JOBS: "4"
 
       - name: Verify x86_64 binary and APK metadata
         run: |
           set -eu
-          OUT="experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64"
+          OUT="UDP- Custom/.build/openwrt25-x86_64"
           BIN="$OUT/udp-custom"
           APK=$(find "$OUT" -maxdepth 1 -type f -name 'udp-custom-*.apk' -print -quit)
           test -s "$BIN"
@@ -72,10 +63,10 @@ jobs:
         with:
           name: udp-custom-flow-window-openwrt-25.12.5-x86_64
           path: |
-            experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/udp-custom
-            experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/udp-custom-*.apk
-            experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/BUILD_INFO.txt
-            experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/dynamic-dependencies.txt
-            experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/package-file-info.txt
+            UDP- Custom/.build/openwrt25-x86_64/udp-custom
+            UDP- Custom/.build/openwrt25-x86_64/udp-custom-*.apk
+            UDP- Custom/.build/openwrt25-x86_64/BUILD_INFO.txt
+            UDP- Custom/.build/openwrt25-x86_64/dynamic-dependencies.txt
+            UDP- Custom/.build/openwrt25-x86_64/package-file-info.txt
           if-no-files-found: error
           retention-days: 14

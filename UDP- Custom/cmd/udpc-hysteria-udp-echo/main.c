@@ -1,0 +1,156 @@
+#define _POSIX_C_SOURCE 200809L
+#include "udpc_quic_transport.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const char *env_or_default(const char *name, const char *fallback)
+{
+    const char *value = getenv(name);
+    return (value != NULL && value[0] != '\0') ? value : fallback;
+}
+
+static int read_u64_env(const char *name, uint64_t fallback, uint64_t *out)
+{
+    const char *value = getenv(name);
+    char *end = NULL;
+    unsigned long long parsed;
+
+    if (out == NULL) return -1;
+    if (value == NULL || value[0] == '\0') {
+        *out = fallback;
+        return 0;
+    }
+    errno = 0;
+    parsed = strtoull(value, &end, 10);
+    if (errno != 0 || end == value || *end != '\0') return -1;
+    *out = (uint64_t)parsed;
+    return 0;
+}
+
+static void make_echo_payload(uint8_t *payload, size_t length)
+{
+    static const char prefix[] = "HC-UDP-ECHO:";
+    size_t i;
+
+    for (i = 0; i < length; i++)
+        payload[i] = (uint8_t)('a' + ((i * 7u) % 26u));
+    if (length >= sizeof(prefix) - 1u)
+        memcpy(payload, prefix, sizeof(prefix) - 1u);
+}
+
+static int valid_echo_response(const struct udpc_udp_datagram *response,
+                               const uint8_t *expected, size_t expected_len)
+{
+    static const uint8_t starts_with[] = "Time: ";
+    static const uint8_t separator[] = " Message: ";
+    size_t i, separator_len = sizeof(separator) - 1u;
+
+    if (response == NULL || response->data == NULL ||
+        response->data_len < sizeof(starts_with) - 1u + separator_len + expected_len)
+        return 0;
+    if (memcmp(response->data, starts_with, sizeof(starts_with) - 1u) != 0)
+        return 0;
+
+    for (i = sizeof(starts_with) - 1u;
+         i + separator_len + expected_len <= response->data_len; i++) {
+        if (memcmp(response->data + i, separator, separator_len) == 0) {
+            size_t offset = i + separator_len;
+            return response->data_len - offset == expected_len &&
+                   memcmp(response->data + offset, expected, expected_len) == 0;
+        }
+    }
+    return 0;
+}
+
+int main(void)
+{
+    static const size_t lengths[] = {64u, 900u};
+    const char *echo_host = env_or_default(
+        "HC_UDP_ECHO_HOST", "udp-echo.nordicsemi.academy");
+    const uint16_t echo_port = 2444u;
+    struct udpc_hysteria_config config;
+    struct udpc_hysteria_client *client = NULL;
+    struct udpc_hysteria_result connect_result;
+    struct udpc_udp_datagram response;
+    char error[512];
+    uint8_t payload[900];
+    size_t i;
+    int success = 0;
+
+    memset(&config, 0, sizeof(config));
+    memset(&response, 0, sizeof(response));
+    config.transport.server_host = env_or_default("HC_UDP_SERVER", "");
+    config.transport.port_spec = env_or_default("HC_UDP_PORTS", "1-65535");
+    config.transport.server_name = env_or_default("HC_UDP_SNI", "");
+    config.transport.allow_insecure =
+        strcmp(env_or_default("HC_UDP_ALLOW_INSECURE", "false"), "true") == 0;
+    config.transport.timeout_ms = 10000u;
+    config.username = env_or_default("HC_UDP_USERNAME", "");
+    config.password = env_or_default("HC_UDP_PASSWORD", "");
+    config.max_udp_datagram_wire_size = 500u; /* Force a 900-byte request into 2 fragments. */
+
+    if (read_u64_env("HC_UDP_SEND_BPS", 10000000u, &config.send_bps) != 0 ||
+        read_u64_env("HC_UDP_RECV_BPS", 10000000u, &config.recv_bps) != 0) {
+        fprintf(stderr, "FAIL: HC_UDP_SEND_BPS and HC_UDP_RECV_BPS must be unsigned integers\n");
+        return 2;
+    }
+    if (echo_host[0] == '\0') {
+        fprintf(stderr, "FAIL: HC_UDP_ECHO_HOST is empty\n");
+        return 2;
+    }
+    if (udpc_hysteria_connect(&config, &client, &connect_result,
+                              error, sizeof(error)) != 0) {
+        fprintf(stderr, "FAIL: Hysteria UDP echo client connect: %s\n", error);
+        return 1;
+    }
+
+    for (i = 0; i < sizeof(lengths) / sizeof(lengths[0]); i++) {
+        size_t frames = 0;
+        size_t expected_frames = lengths[i] == 900u ? 2u : 1u;
+
+        make_echo_payload(payload, lengths[i]);
+        if (udpc_hysteria_send_udp(client, echo_host, echo_port,
+                                   payload, lengths[i], &frames,
+                                   error, sizeof(error)) != 0) {
+            fprintf(stderr, "FAIL: send %zu-byte UDP echo probe: %s\n",
+                    lengths[i], error);
+            goto done;
+        }
+        if (frames != expected_frames) {
+            fprintf(stderr,
+                "FAIL: %zu-byte probe used %zu fragment(s), expected %zu\n",
+                lengths[i], frames, expected_frames);
+            goto done;
+        }
+        if (udpc_hysteria_receive_udp(client, 8000u, &response,
+                                      error, sizeof(error)) != 0) {
+            fprintf(stderr, "FAIL: receive %zu-byte UDP echo response: %s\n",
+                    lengths[i], error);
+            goto done;
+        }
+        if (response.port != echo_port ||
+            !valid_echo_response(&response, payload, lengths[i])) {
+            fprintf(stderr,
+                "FAIL: %zu-byte UDP echo response did not contain the exact payload "
+                "(reply_bytes=%zu reply_port=%u)\n",
+                lengths[i], response.data_len, response.port);
+            goto done;
+        }
+        printf("PASS: C UDP echo; payload_bytes=%zu fragments=%zu "
+               "response_bytes=%zu endpoint=%.*s:%u session_id=%u\n",
+               lengths[i], frames, response.data_len,
+               (int)response.host_len, response.host, response.port,
+               connect_result.session_id);
+        udpc_udp_datagram_free(&response);
+    }
+
+    success = 1;
+
+done:
+    udpc_udp_datagram_free(&response);
+    udpc_hysteria_close(client);
+    return success ? 0 : 1;
+}

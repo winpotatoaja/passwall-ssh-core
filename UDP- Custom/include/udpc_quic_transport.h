@@ -1,0 +1,159 @@
+#ifndef UDPC_QUIC_TRANSPORT_H
+#define UDPC_QUIC_TRANSPORT_H
+#include <stddef.h>
+#include <stdint.h>
+#include "udpc_protocol.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+struct udpc_quic_handshake_config {
+    const char *server_host;
+    const char *port_spec;
+    const char *server_name;
+    int allow_insecure;
+    unsigned int timeout_ms;
+};
+struct udpc_quic_handshake_result {
+    uint64_t tx_packets;
+    uint64_t rx_packets;
+    uint64_t rx_quic_packets;
+    unsigned int elapsed_ms;
+};
+int udpc_quic_handshake_run(const struct udpc_quic_handshake_config *config,
+                            struct udpc_quic_handshake_result *result,
+                            char *error, size_t error_cap);
+
+struct udpc_hysteria_transport_stats {
+    uint64_t tx_packets;
+    uint64_t rx_packets;
+    uint64_t quic_rx_packets;
+    uint64_t datagrams_received;
+    uint64_t datagrams_accepted;
+    uint64_t datagram_callbacks;
+    uint64_t datagrams_oversize_dropped;
+    uint64_t datagrams_queue_dropped;
+    uint64_t datagrams_decode_failed;
+    uint64_t datagrams_session_mismatch;
+    uint64_t datagram_fragments_fed;
+    uint64_t datagram_messages_reassembled;
+    size_t last_callback_datagram_len;
+    size_t max_callback_datagram_len;
+    uint64_t rx_discard_packets;
+    uint64_t rx_error_packets;
+    uint64_t rx_xplus_error_packets;
+    uint64_t rx_truncated_packets;
+    size_t last_rx_wrapped_len;
+    size_t max_rx_wrapped_len;
+    size_t last_rx_quic_payload_len;
+    size_t max_rx_quic_payload_len;
+    uint64_t local_max_datagram_frame_size;
+    uint64_t peer_max_datagram_frame_size;
+    size_t last_datagram_wire_len;
+    size_t last_quic_packet_len;
+    size_t last_xplus_packet_len;
+    /* ngtcp2 v1 connection recovery statistics; time values are nanoseconds. */
+    uint64_t latest_rtt_ns;
+    uint64_t min_rtt_ns;
+    uint64_t smoothed_rtt_ns;
+    uint64_t rttvar_ns;
+    uint64_t cwnd_bytes;
+    uint64_t ssthresh_bytes;
+    uint64_t bytes_in_flight;
+    uint64_t pto_ns;
+    /* Cumulative packets with STREAM frames declared lost on active streams;
+     * may include spurious loss reports and is not an exact retransmission count. */
+    uint64_t stream_loss_packets;
+    uint64_t active_tcp_streams;
+    /* Download stream byte counters: QUIC callback vs. application read. */
+    uint64_t tcp_stream_rx_bytes;
+    uint64_t tcp_stream_rx_callbacks;
+    uint64_t tcp_stream_app_read_bytes;
+    uint64_t tcp_stream_abandoned_rx_bytes;
+    uint64_t tcp_stream_buffered_bytes;
+    uint64_t tcp_stream_buffered_peak_bytes;
+};
+
+struct udpc_hysteria_client;
+struct udpc_hysteria_tcp_stream;
+struct udpc_hysteria_config {
+    struct udpc_quic_handshake_config transport;
+    const char *username;
+    const char *password;
+    uint64_t send_bps;
+    uint64_t recv_bps;
+    /* Optional Hysteria UDP wire-size cap; 0 uses the conservative default. */
+    size_t max_udp_datagram_wire_size;
+};
+struct udpc_hysteria_result {
+    uint32_t session_id;
+    uint64_t client_send_bps;
+    uint64_t client_recv_bps;
+    uint64_t server_send_bps;
+    uint64_t server_recv_bps;
+    uint64_t tx_packets;
+    uint64_t rx_packets;
+    unsigned int elapsed_ms;
+};
+int udpc_hysteria_connect(const struct udpc_hysteria_config *config,
+                          struct udpc_hysteria_client **client_out,
+                          struct udpc_hysteria_result *result,
+                          char *error, size_t error_cap);
+void udpc_hysteria_close(struct udpc_hysteria_client *client);
+uint32_t udpc_hysteria_session_id(const struct udpc_hysteria_client *client);
+void udpc_hysteria_get_transport_stats(
+    const struct udpc_hysteria_client *client,
+    struct udpc_hysteria_transport_stats *stats);
+
+/* File descriptor used by the QUIC UDP transport; owned by the client. */
+int udpc_hysteria_get_poll_fd(const struct udpc_hysteria_client *client);
+/* Advance QUIC timers and receive events; timeout_ms=0 is nonblocking. */
+int udpc_hysteria_poll(struct udpc_hysteria_client *client,
+                       unsigned int timeout_ms,
+                       char *error, size_t error_cap);
+/* Send a UDP payload through the authenticated association. */
+int udpc_hysteria_send_udp(struct udpc_hysteria_client *client,
+                           const char *host, uint16_t port,
+                           const uint8_t *payload, size_t payload_len,
+                           size_t *frames_queued,
+                           char *error, size_t error_cap);
+/* Caller owns returned host/data and releases them with udpc_udp_datagram_free. */
+int udpc_hysteria_receive_udp(struct udpc_hysteria_client *client,
+                              unsigned int timeout_ms,
+                              struct udpc_udp_datagram *result,
+                              char *error, size_t error_cap);
+/* Nonblocking: 1=complete datagram, 0=none queued, -1=error. */
+int udpc_hysteria_receive_udp_available(
+    struct udpc_hysteria_client *client,
+    struct udpc_udp_datagram *result,
+    char *error, size_t error_cap);
+
+/* Open one native Hysteria bidirectional TCP forwarding stream. */
+int udpc_hysteria_tcp_open(struct udpc_hysteria_client *client,
+                           const char *host, uint16_t port,
+                           struct udpc_hysteria_tcp_stream **stream_out,
+                           char *error, size_t error_cap);
+/* Write application bytes; send buffers remain alive until QUIC ACKs them. */
+int udpc_hysteria_tcp_write(struct udpc_hysteria_tcp_stream *stream,
+                            const uint8_t *data, size_t data_len,
+                            char *error, size_t error_cap);
+/* Send FIN on the write side while leaving the receive side open. */
+int udpc_hysteria_tcp_close_write(struct udpc_hysteria_tcp_stream *stream,
+                                  char *error, size_t error_cap);
+/* Read available bytes. eof is set when the peer has closed its write side. */
+int udpc_hysteria_tcp_read(struct udpc_hysteria_tcp_stream *stream,
+                           unsigned int timeout_ms,
+                           uint8_t *buffer, size_t buffer_cap,
+                           size_t *received, int *eof,
+                           char *error, size_t error_cap);
+/* Nonblocking receive from data already delivered by QUIC. */
+int udpc_hysteria_tcp_read_available(
+    struct udpc_hysteria_tcp_stream *stream,
+    uint8_t *buffer, size_t buffer_cap,
+    size_t *received, int *eof,
+    char *error, size_t error_cap);
+/* Reset both directions and release the application stream handle. */
+void udpc_hysteria_tcp_close(struct udpc_hysteria_tcp_stream *stream);
+#ifdef __cplusplus
+}
+#endif
+#endif
