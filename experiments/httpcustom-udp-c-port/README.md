@@ -74,6 +74,24 @@ an HTTP HEAD request to example.com:80 and DNS A lookup through 1.1.1.1:53.
 It does not yet prove NTP/STUN interoperability, high concurrency, throughput,
 or long-duration stability.
 
+## Stage 8 — OpenWrt MT7621 cross-build
+
+The dedicated `.github/workflows/httpcustom-udp-c-mt7621.yml` workflow uses the
+official OpenWrt 24.10.6 SDK for `ramips/mt7621` (`mipsel_24kc`). It builds the
+target GnuTLS and OpenSSL development dependencies, compiles pinned ngtcp2
+1.7.0 with its GnuTLS crypto backend, then cross-compiles the native C SOCKS5
+frontend. The workflow verifies the resulting ELF architecture and dynamic
+dependencies and publishes the binary as a CI artifact.
+
+For a local SDK build, extract the matching official SDK and run:
+
+    OPENWRT_SDK_ROOT=/path/to/openwrt-sdk-24.10.6-ramips-mt7621 \\
+      ./scripts/build-openwrt-mt7621.sh
+
+This is a cross-compilation check only. It does not execute the binary on
+MT7621 hardware, prove the runtime libraries are installed on a router, or
+replace physical-router validation. No Passwall integration is made here.
+
 ## Previous UDP stage — scope
 
 A successful live DNS run proves one real Hysteria UDP DATAGRAM round-trip
@@ -89,7 +107,7 @@ long-duration stability.
 - C TCP forwarding and native SOCKS5 TCP CONNECT/UDP ASSOCIATE now have live CI
 coverage. IPv6 local UDP relay, high concurrency, throughput, and long-duration
 stability remain unverified.
-- OpenWrt MT7621 cross-build, runtime packaging, and x86 runtime checks.
+- OpenWrt runtime packaging and x86 runtime checks; the Stage 8 cross-build does not prove runtime behavior.
 - Physical-router tests after CI checks pass.
 
 Do not deploy this stage into Passwall or replace the Go prototype.

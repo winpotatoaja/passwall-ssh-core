@@ -1,0 +1,67 @@
+name: HTTP Custom UDP — OpenWrt 24.10.6 MT7621 cross-build
+
+on:
+  push:
+    branches:
+      - experiment/httpcustom-udp-c-port
+    paths:
+      - '.github/workflows/httpcustom-udp-c-mt7621.yml'
+      - 'experiments/httpcustom-udp-c-port/scripts/build-openwrt-mt7621.sh'
+      - 'experiments/httpcustom-udp-c-port/src/**'
+      - 'experiments/httpcustom-udp-c-port/include/**'
+      - 'experiments/httpcustom-udp-c-port/cmd/udpc-hysteria-socks5/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cross-build-mt7621:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake curl file pkg-config zstd
+
+      - name: Download and verify official OpenWrt 24.10.6 MT7621 SDK
+        run: |
+          set -eu
+          SDK_URL="https://downloads.openwrt.org/releases/24.10.6/targets/ramips/mt7621/openwrt-sdk-24.10.6-ramips-mt7621_gcc-13.3.0_musl.Linux-x86_64.tar.zst"
+          SDK_SHA256="dcb9f5fa4e93006d9b65f54ddc49c5d1ac5449fbf63bc388125c03de9964c19b"
+          SDK_ARCHIVE="$RUNNER_TEMP/openwrt-sdk-mt7621.tar.zst"
+          SDK_ROOT="$RUNNER_TEMP/openwrt-sdk-mt7621"
+          curl -fL --retry 3 "$SDK_URL" -o "$SDK_ARCHIVE"
+          printf '%s  %s\n' "$SDK_SHA256" "$SDK_ARCHIVE" | sha256sum -c -
+          mkdir -p "$SDK_ROOT"
+          tar --zstd -xf "$SDK_ARCHIVE" --strip-components=1 -C "$SDK_ROOT"
+          echo "OPENWRT_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+      - name: Cross-build native C SOCKS5 frontend for mipsel_24kc
+        run: |
+          experiments/httpcustom-udp-c-port/scripts/build-openwrt-mt7621.sh
+        env:
+          JOBS: "4"
+
+      - name: Verify target binary metadata
+        run: |
+          set -eu
+          BIN="experiments/httpcustom-udp-c-port/.build/openwrt-mt7621/udpc-hysteria-socks5"
+          test -s "$BIN"
+          file "$BIN"
+          grep -q 'Class:.*ELF32' experiments/httpcustom-udp-c-port/.build/openwrt-mt7621/BUILD_INFO.txt || true
+          cat experiments/httpcustom-udp-c-port/.build/openwrt-mt7621/BUILD_INFO.txt
+          cat experiments/httpcustom-udp-c-port/.build/openwrt-mt7621/dynamic-dependencies.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: udpc-hysteria-socks5-openwrt-24.10.6-mt7621
+          path: |
+            experiments/httpcustom-udp-c-port/.build/openwrt-mt7621/udpc-hysteria-socks5
+            experiments/httpcustom-udp-c-port/.build/openwrt-mt7621/BUILD_INFO.txt
+            experiments/httpcustom-udp-c-port/.build/openwrt-mt7621/dynamic-dependencies.txt
+          if-no-files-found: error
+          retention-days: 14
