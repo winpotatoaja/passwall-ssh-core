@@ -108,6 +108,28 @@ SessionID matching, and DNS response validation. It does not prove general
 UDP interoperability for every destination, larger inbound fragmentation from the live peer, TCP forwarding, SOCKS5 operation, throughput, or
 long-duration stability.
 
+## Stage 9 — bounded QUIC TCP receive-window experiment
+
+This branch isolates a receive-flow-control experiment based on the observed
+single-stream and two-stream SOCKS5 throughput results.
+
+- The client-advertised receive limit for locally initiated bidirectional TCP
+  streams is increased from 256 KiB to 1 MiB.
+- The connection-level receive limit is increased from 1 MiB to 4 MiB.
+- Application receive-buffer limits are matched to those values: 1 MiB per
+  stream and 4 MiB total.
+- ngtcp2 stream and connection receive-window auto-tuning remains disabled, so
+  the experiment uses fixed, explicit limits.
+- The TCP receive buffer uses a read offset and compacts only when its tail
+  space is exhausted, rather than moving the remaining bytes on every read.
+
+This is an experiment, not a release or deployment candidate. It has not yet
+proven a throughput improvement or runtime stability. Compare the same
+Account A endpoint and download URL against the parent branch, first with one
+stream and then with two simultaneous streams. OpenWrt x86_64 runtime results
+must be reviewed before considering the MT7621 target; no physical MT7621
+runtime pass is implied.
+
 ## Remaining work
 
 - Outbound client-to-server Hysteria fragmentation is live-verified for a
