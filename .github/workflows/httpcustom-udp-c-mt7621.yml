@@ -25,7 +25,7 @@ jobs:
       - name: Install host build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake curl file pkg-config zstd
+          sudo apt-get install -y build-essential cmake curl file pkg-config zstd qemu-user
 
       - name: Download and verify official OpenWrt 24.10.6 MT7621 SDK
         run: |
@@ -39,6 +39,9 @@ jobs:
           mkdir -p "$SDK_ROOT"
           tar --zstd -xf "$SDK_ARCHIVE" --strip-components=1 -C "$SDK_ROOT"
           echo "OPENWRT_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SYSROOT=$(find "$SDK_ROOT/staging_dir" -mindepth 1 -maxdepth 1 -type d -name 'target-*mipsel*' -print -quit)
+          test -n "$SYSROOT"
+          echo "OPENWRT_SYSROOT=$SYSROOT" >> "$GITHUB_ENV"
 
       - name: Cross-build native C SOCKS5 frontend for mipsel_24kc
         run: |
@@ -46,6 +49,41 @@ jobs:
         env:
           JOBS: "4"
 
+      - name: Run SOCKS5 integration through QEMU MIPS user-mode
+        working-directory: experiments/httpcustom-udp-c-port
+        timeout-minutes: 1
+        env:
+          HC_UDP_SERVER: "23.158.72.132"
+          HC_UDP_PORTS: "1-65535"
+          HC_UDP_ALLOW_INSECURE: "true"
+          HC_UDP_SEND_BPS: "10000000"
+          HC_UDP_RECV_BPS: "10000000"
+          HC_UDP_SOCKS5_LISTEN: "127.0.0.1:1080"
+          HC_UDP_USERNAME: ${{ secrets.HC_UDP_USERNAME }}
+          HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          BIN=".build/openwrt-mt7621/udpc-hysteria-socks5"
+          SYSROOT="$OPENWRT_SYSROOT"
+          CHECKER=".build/openwrt-mt7621/udpc-socks5-check"
+          cc -O2 -std=c11 -Wall -Wextra -Wpedantic -Werror cmd/udpc-socks5-check/main.c -o "$CHECKER"
+          CAPTURE="$RUNNER_TEMP/udpc-mips-qemu.log"
+          qemu-mipsel -L "$SYSROOT" "$BIN" >"$CAPTURE" 2>&1 &
+          SERVICE_PID=$!
+          cleanup() {
+            kill "$SERVICE_PID" 2>/dev/null || true
+            wait "$SERVICE_PID" 2>/dev/null || true
+            cat "$CAPTURE"
+          }
+          trap cleanup EXIT
+          READY=0
+          for _ in $(seq 1 200); do
+            if grep -q '^SOCKS5 listening on 127.0.0.1:1080' "$CAPTURE"; then READY=1; break; fi
+            if ! kill -0 "$SERVICE_PID" 2>/dev/null; then cat "$CAPTURE"; exit 1; fi
+            sleep 0.1
+          done
+          if [[ "$READY" != "1" ]]; then cat "$CAPTURE"; echo "::error::QEMU MIPS SOCKS5 service did not become ready"; exit 1; fi
+          timeout 30s "$CHECKER"
       - name: Verify target binary metadata
         run: |
           set -eu
@@ -62,5 +100,8 @@ jobs:
             experiments/httpcustom-udp-c-port/.build/openwrt-mt7621/udpc-hysteria-socks5
             experiments/httpcustom-udp-c-port/.build/openwrt-mt7621/BUILD_INFO.txt
             experiments/httpcustom-udp-c-port/.build/openwrt-mt7621/dynamic-dependencies.txt
+            experiments/httpcustom-udp-c-port/.build/openwrt-mt7621/udpc-hysteria-socks5_*.ipk
+            experiments/httpcustom-udp-c-port/.build/openwrt-mt7621/ipk-archive-members.txt
+            experiments/httpcustom-udp-c-port/.build/openwrt-mt7621/ipk-control-files.txt
           if-no-files-found: error
           retention-days: 14

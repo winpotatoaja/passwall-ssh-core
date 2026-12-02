@@ -83,6 +83,14 @@ target GnuTLS and OpenSSL development dependencies, compiles pinned ngtcp2
 frontend. The workflow verifies the resulting ELF architecture and dynamic
 dependencies and publishes the binary as a CI artifact.
 
+The build now also emits an installable `udpc-hysteria-socks5` IPK.
+The package includes the pinned ngtcp2 1.7.0 GnuTLS backend shared libraries
+and declares OpenWrt `libgnutls` and `libopenssl` runtime dependencies.
+The workflow checks the IPK archive/control metadata and runs the compiled
+MIPS binary under QEMU user-mode against the live test endpoint via both
+SOCKS5 TCP CONNECT and UDP ASSOCIATE. QEMU success is emulated runtime evidence,
+not a physical MT7621 router test.
+
 For a local SDK build, extract the matching official SDK and run:
 
     OPENWRT_SDK_ROOT=/path/to/openwrt-sdk-24.10.6-ramips-mt7621 \\

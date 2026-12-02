@@ -90,6 +90,9 @@ rm -rf "$SDK_ROOT/package/devel/gperf"
 cp -a "$OPENWRT_SOURCE_ROOT/package/devel/gperf" "$SDK_ROOT/package/devel/"
 cp "$OPENWRT_SOURCE_ROOT/include/openssl-module.mk" "$SDK_ROOT/include/"
 
+mkdir -p "$SDK_ROOT/package/udpc-hysteria-socks5"
+cp "$ROOT_DIR/openwrt-package/Makefile" "$SDK_ROOT/package/udpc-hysteria-socks5/Makefile"
+
 if [ ! -f "$SDK_ROOT/package/feeds/packages/gnutls/Makefile" ]; then
     (cd "$SDK_ROOT" && ./scripts/feeds update packages && ./scripts/feeds install -p packages gnutls)
 fi
@@ -112,6 +115,7 @@ CONFIG_OPENSSL_PREFER_CHACHA_OVER_GCM=y
 # CONFIG_GNUTLS_CRYPTODEV is not set
 # CONFIG_PACKAGE_libgnutls-dane is not set
 # CONFIG_OPENSSL_ENGINE is not set
+CONFIG_PACKAGE_udpc-hysteria-socks5=y
 CONFIG
 (cd "$SDK_ROOT" && make defconfig)
 
@@ -206,6 +210,28 @@ fi
 "$TARGET_READELF" -l "$OUT_DIR/udpc-hysteria-socks5" | grep -q 'Requesting program interpreter'
 "$TARGET_READELF" -d "$OUT_DIR/udpc-hysteria-socks5" > "$OUT_DIR/dynamic-dependencies.txt"
 
+printf '%s\n' "== Build installable OpenWrt IPK =="
+PACKAGE_DIR="$SDK_ROOT/package/udpc-hysteria-socks5"
+mkdir -p "$PACKAGE_DIR/files"
+cp "$OUT_DIR/udpc-hysteria-socks5" "$PACKAGE_DIR/files/"
+cp -a "$SYSROOT/usr/lib/libngtcp2.so"* "$PACKAGE_DIR/files/"
+cp -a "$SYSROOT/usr/lib/libngtcp2_crypto_gnutls.so"* "$PACKAGE_DIR/files/"
+test -s "$PACKAGE_DIR/files/udpc-hysteria-socks5"
+test -e "$PACKAGE_DIR/files/libngtcp2.so.16"
+test -e "$PACKAGE_DIR/files/libngtcp2_crypto_gnutls.so.8"
+
+make -C "$SDK_ROOT" -j"$JOBS" package/udpc-hysteria-socks5/compile V=s
+IPK_PATH=$(find "$SDK_ROOT/bin/packages" -type f -name 'udpc-hysteria-socks5_*.ipk' -print -quit)
+if [ -z "$IPK_PATH" ]; then
+    printf '%s\n' "ERROR: OpenWrt IPK was not produced."
+    find "$SDK_ROOT/bin/packages" -type f -name '*.ipk' -print | tail -50
+    false
+fi
+cp "$IPK_PATH" "$OUT_DIR/"
+printf 'OpenWrt package: %s\n' "$OUT_DIR/$(basename "$IPK_PATH")"
+ar t "$IPK_PATH" | tee "$OUT_DIR/ipk-archive-members.txt"
+ar p "$IPK_PATH" control.tar.gz | tar -tzf - | tee "$OUT_DIR/ipk-control-files.txt"
+
 {
     printf '%s\n' "OpenWrt release: 24.10.6"
     printf '%s\n' "Target: ramips/mt7621"
@@ -213,7 +239,8 @@ fi
     printf '%s\n' "Compiler: $TARGET_CC"
     printf '%s\n' "ngtcp2: $NGTCP2_VERSION (GnuTLS backend)"
     printf '%s\n' "Binary: udpc-hysteria-socks5"
-    printf '%s\n' "Runtime: not executed by this cross-build workflow"
+    printf '%s\n' "Package: $(basename "$IPK_PATH")"
+    printf '%s\n' "Runtime: QEMU MIPS user-mode validation is performed in workflow"
 } > "$OUT_DIR/BUILD_INFO.txt"
 
 printf '%s\n' "PASS: OpenWrt MT7621 cross-build produced an ELF32 MIPS SOCKS5 binary."
