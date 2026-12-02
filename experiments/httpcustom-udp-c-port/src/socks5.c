@@ -50,7 +50,10 @@ static int s5_read_target(int fd,uint8_t atyp,char*host,size_t cap,uint16_t*port
     else if(atyp==S5_IPV6){if(s5_readn(fd,raw,16)||!inet_ntop(AF_INET6,raw,host,(socklen_t)cap))return-1;}
     else if(atyp==S5_DOMAIN){if(s5_readn(fd,&len,1)||!len||(size_t)len>=cap)return-1;if(s5_readn(fd,(uint8_t*)host,len)||memchr(host,0,len))return-1;host[len]=0;}
     else{errno=EAFNOSUPPORT;return-2;}
-    if(s5_readn(fd,pb,2))return-1;*port=s5_be16(pb);if(!allow_zero&&!*port)return-1;return 0;
+    if (s5_readn(fd, pb, 2) != 0) return -1;
+    *port = s5_be16(pb);
+    if (!allow_zero && *port == 0) return -1;
+    return 0;
 }
 static int s5_same_ip(const struct sockaddr_storage*a,const struct sockaddr_storage*b){
     if(a->ss_family!=b->ss_family)return 0;
@@ -85,11 +88,20 @@ static int s5_listener(const char*address,char*error,size_t cap){
     if(!address||!*address){s5_error(error,cap,"SOCKS5 listen address is empty");return-1;}
     if(address[0]=='['){const char*end=strchr(address,']');if(!end||end[1]!=':')return-1;n=(size_t)(end-address-1);if(n>=sizeof(host))return-1;memcpy(host,address+1,n);host[n]=0;port=end+2;}
     else{colon=strrchr(address,':');if(!colon)return-1;n=(size_t)(colon-address);if(n>=sizeof(host))return-1;memcpy(host,address,n);host[n]=0;port=colon+1;}
-    if(!*port||strlen(port)>=sizeof(service))return-1;(void)snprintf(service,sizeof(service),"%s",port);
+    if (!*port || strlen(port) >= sizeof(service)) return -1;
+    (void)snprintf(service, sizeof(service), "%s", port);
     memset(&h,0,sizeof(h));h.ai_family=AF_UNSPEC;h.ai_socktype=SOCK_STREAM;h.ai_flags=AI_PASSIVE;
     rv=getaddrinfo(*host?host:NULL,service,&h,&list);if(rv){if(error&&cap)snprintf(error,cap,"resolve SOCKS5 listen address: %s",gai_strerror(rv));return-1;}
-    for(it=list;it;it=it->ai_next){int yes=1;fd=socket(it->ai_family,it->ai_socktype,it->ai_protocol);if(fd<0)continue;(void)setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&yes,sizeof(yes));
-        if(bind(fd,it->ai_addr,it->ai_addrlen)==0&&listen(fd,S5_MAX_TCP)==0&&s5_nonblock(fd)==0)break;close(fd);fd=-1;}
+    for (it = list; it != NULL; it = it->ai_next) {
+        int yes = 1;
+        fd = socket(it->ai_family, it->ai_socktype, it->ai_protocol);
+        if (fd < 0) continue;
+        (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+        if (bind(fd, it->ai_addr, it->ai_addrlen) == 0 &&
+            listen(fd, S5_MAX_TCP) == 0 && s5_nonblock(fd) == 0) break;
+        close(fd);
+        fd = -1;
+    }
     freeaddrinfo(list);if(fd<0&&error&&cap)snprintf(error,cap,"bind/listen SOCKS5 on %s: %s",address,strerror(errno));return fd;
 }
 static int s5_make_udp(int control,int*relay,struct sockaddr_storage*bound,socklen_t*bound_len){
@@ -111,15 +123,23 @@ static void s5_drop_peer(struct s5_tcp_peer*p){if(!p||!p->active)return;if(p->fd
 static void s5_drop_udp(struct s5_udp_assoc*a){if(!a||!a->active)return;if(a->relay_fd>=0)close(a->relay_fd);if(a->control_fd>=0)close(a->control_fd);memset(a,0,sizeof(*a));a->control_fd=-1;a->relay_fd=-1;}
 static int s5_accept_socks(struct udpc_hysteria_client*client,int fd,struct s5_tcp_peer*peers,struct s5_udp_assoc*ua,char*error,size_t cap){
     uint8_t h[4],methods[255];size_t i;int noauth=0;char host[256];uint16_t port;struct sockaddr_storage peer;socklen_t peer_len=sizeof(peer);
-    if(s5_readn(fd,h,2)||h[0]!=S5_VER||!h[1])goto fail;if(s5_readn(fd,methods,h[1]))goto fail;for(i=0;i<h[1];i++)if(methods[i]==S5_NOAUTH)noauth=1;
+    if (s5_readn(fd, h, 2) != 0 || h[0] != S5_VER || h[1] == 0) goto fail;
+    if (s5_readn(fd, methods, h[1]) != 0) goto fail;
+    for (i = 0; i < h[1]; i++) {
+        if (methods[i] == S5_NOAUTH) noauth = 1;
+    }
     {uint8_t r[2]={S5_VER,noauth?S5_NOAUTH:S5_REJECT};if(s5_writen(fd,r,2))goto fail;}if(!noauth||s5_readn(fd,h,4)||h[0]!=S5_VER||h[2])goto fail;
     if(h[1]==S5_CONNECT){struct s5_tcp_peer*slot=NULL;int rv=s5_read_target(fd,h[3],host,sizeof(host),&port,0);if(rv){(void)s5_reply(fd,rv==-2?S5_ATYP_UNSUPPORTED:S5_FAIL);goto fail;}
-        for(i=0;i<S5_MAX_TCP;i++)if(!peers[i].active){slot=&peers[i];break;}if(!slot){(void)s5_reply(fd,S5_FAIL);goto fail;}
+        for (i = 0; i < S5_MAX_TCP; i++) {
+            if (!peers[i].active) { slot = &peers[i]; break; }
+        }
+        if (!slot) { (void)s5_reply(fd, S5_FAIL); goto fail; }
         {struct udpc_hysteria_tcp_stream*s=NULL;if(udpc_hysteria_tcp_open(client,host,port,&s,error,cap)){(void)s5_reply(fd,S5_FAIL);goto fail;}
             if(s5_reply(fd,S5_OK)||s5_nonblock(fd)){udpc_hysteria_tcp_close(s);goto fail;}memset(slot,0,sizeof(*slot));slot->active=1;slot->fd=fd;slot->stream=s;}
         return 1;}
     if(h[1]==S5_UDP_ASSOC){struct sockaddr_storage bound;socklen_t bound_len=sizeof(bound);int relay=-1;
-        if(s5_read_target(fd,h[3],host,sizeof(host),&port,1))goto fail;if(ua->active){(void)s5_reply(fd,S5_FAIL);goto fail;}
+        if (s5_read_target(fd, h[3], host, sizeof(host), &port, 1) != 0) goto fail;
+        if (ua->active) { (void)s5_reply(fd, S5_FAIL); goto fail; }
         memset(&bound,0,sizeof(bound));if(s5_make_udp(fd,&relay,&bound,&bound_len)){(void)s5_reply(fd,S5_FAIL);goto fail;}
         if(s5_udp_reply(fd,&bound)||getpeername(fd,(struct sockaddr*)&peer,&peer_len)||s5_nonblock(fd)){close(relay);goto fail;}
         memset(ua,0,sizeof(*ua));ua->active=1;ua->control_fd=fd;ua->relay_fd=relay;memcpy(&ua->control_peer,&peer,peer_len);ua->control_peer_len=peer_len;return 2;}
@@ -128,7 +148,9 @@ fail:close(fd);return 0;
 }
 static void s5_process_udp(struct udpc_hysteria_client*client,struct s5_udp_assoc*ua){
     uint8_t wire[S5_UDP_BUF];for(;;){struct sockaddr_storage from;socklen_t fl=sizeof(from);struct udpc_socks5_udp_packet p;char err[256];ssize_t n=recvfrom(ua->relay_fd,wire,sizeof(wire),0,(struct sockaddr*)&from,&fl);
-        if(n<0&&errno==EINTR)continue;if(n<0&&(errno==EAGAIN||errno==EWOULDBLOCK))return;if(n<0){s5_drop_udp(ua);return;}
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
+        if (n < 0) { s5_drop_udp(ua); return; }
         if(!s5_same_ip(&from,&ua->control_peer)||udpc_socks5_parse_udp(wire,(size_t)n,&p))continue;
         if(ua->client_locked){if(from.ss_family==AF_INET){const struct sockaddr_in*x=(const struct sockaddr_in*)&from,*y=(const struct sockaddr_in*)&ua->client_addr;if(x->sin_port!=y->sin_port)continue;}
             else if(from.ss_family==AF_INET6){const struct sockaddr_in6*x=(const struct sockaddr_in6*)&from,*y=(const struct sockaddr_in6*)&ua->client_addr;if(x->sin6_port!=y->sin6_port)continue;}}
