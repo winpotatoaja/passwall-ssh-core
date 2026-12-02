@@ -84,6 +84,8 @@ void udpc_hysteria_get_transport_stats(
     const struct udpc_hysteria_client *client,
     struct udpc_hysteria_transport_stats *stats);
 
+/* File descriptor used by the QUIC UDP transport; owned by the client. */
+int udpc_hysteria_get_poll_fd(const struct udpc_hysteria_client *client);
 /* Advance QUIC timers and receive events; timeout_ms=0 is nonblocking. */
 int udpc_hysteria_poll(struct udpc_hysteria_client *client,
                        unsigned int timeout_ms,
