@@ -13,7 +13,11 @@ static int greet(int fd){uint8_t h[3]={5,1,0},r[2];if(wr(fd,h,3)||rd(fd,r,2)||r[
 static int reply(int fd){uint8_t h[4],tail[258];size_t n;if(rd(fd,h,4)||h[0]!=5||h[1]!=0||h[2])return-1;if(h[3]==1)n=6;else if(h[3]==4)n=18;else if(h[3]==3){uint8_t l;if(rd(fd,&l,1))return-1;n=(size_t)l+2;}else return-1;return rd(fd,tail,n);}
 static int tcp_test(void){
  int fd=socket(AF_INET,SOCK_STREAM,0);struct sockaddr_in a;uint8_t req[18],buf[2048];size_t used=0;const char http[]="HEAD / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n";int ok=0;
- if(fd<0)return-1;memset(&a,0,sizeof(a));a.sin_family=AF_INET;a.sin_port=htons(1080);(void)inet_pton(AF_INET,"127.0.0.1",&a.sin_addr);
+ if (fd < 0) return -1;
+ memset(&a, 0, sizeof(a));
+ a.sin_family = AF_INET;
+ a.sin_port = htons(1080);
+ (void)inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
  if(connect(fd,(struct sockaddr*)&a,sizeof(a))||greet(fd))goto done;
  req[0]=5;req[1]=1;req[2]=0;req[3]=3;req[4]=11;memcpy(req+5,"example.com",11);req[16]=0;req[17]=80;
  if(wr(fd,req,sizeof(req))||reply(fd)||wr(fd,(const uint8_t*)http,sizeof(http)-1))goto done;
