@@ -1,17 +1,4 @@
-name: HTTP Custom UDP - FastSSH account test
-
 on:
-  # Run automatically for every push to this experiment branch only.
-  push:
-    branches:
-      - main
-    paths:
-      - '.github/workflows/httpcustom-udp-fastssh-test.yml'
-      - 'UDP- Custom/reference-go/**/*.go'
-      - 'UDP- Custom/reference-go/go.mod'
-      - 'UDP- Custom/reference-go/go.sum'
-      - 'UDP- Custom/reference-go/scripts/build-openwrt.sh'
-      - 'UDP- Custom/reference-go/OPENWRT-TEST.md'
   workflow_dispatch:
     inputs:
       server:
