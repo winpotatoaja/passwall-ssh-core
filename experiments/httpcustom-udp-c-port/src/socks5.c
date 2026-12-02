@@ -115,15 +115,16 @@ static void s5_log_quic_stats(struct udpc_hysteria_client*client,uint64_t start_
         (unsigned long long)st.rx_truncated_packets);
     fprintf(stderr,
         "[SOCKS-IO] sample=%s elapsed_ms=%llu "
-        "quic_tcp_rx_bytes=%llu quic_rx_callbacks=%llu quic_to_socks_bytes=%llu "
+        "quic_tcp_rx_bytes=%llu quic_rx_callbacks=%llu quic_to_socks_bytes=%llu transport_app_read_bytes=%llu "
         "quic_buf_now=%llu quic_buf_peak=%llu socks_to_local_bytes=%llu "
         "pending_now=%llu pending_peak=%llu send_calls=%llu send_eagain=%llu "
         "send_partial=%llu send_errors=%llu pending_hold_avg/max_ms=%.3f/%.3f "
-        "pending_hold_batches=%llu local_to_quic_bytes=%llu "
+        "pending_hold_batches=%llu local_to_quic_bytes=%llu local_recv_calls=%llu "
         "loop_iterations=%llu poll_wakeups=%llu poll_timeouts=%llu poll_wait_ms=%.3f\n",
         sample,(unsigned long long)elapsed_ms,
         (unsigned long long)st.tcp_stream_rx_bytes,
         (unsigned long long)st.tcp_stream_rx_callbacks,
+        (unsigned long long)io->quic_to_socks_bytes,
         (unsigned long long)st.tcp_stream_app_read_bytes,
         (unsigned long long)st.tcp_stream_buffered_bytes,
         (unsigned long long)st.tcp_stream_buffered_peak_bytes,
@@ -138,6 +139,7 @@ static void s5_log_quic_stats(struct udpc_hysteria_client*client,uint64_t start_
         (double)io->pending_hold_ns_max/1000000.0,
         (unsigned long long)io->pending_hold_completed,
         (unsigned long long)io->local_to_quic_bytes,
+        (unsigned long long)io->local_recv_calls,
         (unsigned long long)io->loop_iterations,
         (unsigned long long)io->poll_wakeups,
         (unsigned long long)io->poll_timeouts,
