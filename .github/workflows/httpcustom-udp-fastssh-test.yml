@@ -4,14 +4,14 @@ on:
   # Run automatically for every push to this experiment branch only.
   push:
     branches:
-      - analysis/httpcustom-udp-prototype-stage1
+      - main
     paths:
       - '.github/workflows/httpcustom-udp-fastssh-test.yml'
-      - 'experiments/httpcustom-udp-proto-stage1/**/*.go'
-      - 'experiments/httpcustom-udp-proto-stage1/go.mod'
-      - 'experiments/httpcustom-udp-proto-stage1/go.sum'
-      - 'experiments/httpcustom-udp-proto-stage1/scripts/build-openwrt.sh'
-      - 'experiments/httpcustom-udp-proto-stage1/OPENWRT-TEST.md'
+      - 'UDP- Custom/reference-go/**/*.go'
+      - 'UDP- Custom/reference-go/go.mod'
+      - 'UDP- Custom/reference-go/go.sum'
+      - 'UDP- Custom/reference-go/scripts/build-openwrt.sh'
+      - 'UDP- Custom/reference-go/OPENWRT-TEST.md'
   workflow_dispatch:
     inputs:
       server:
@@ -69,7 +69,7 @@ jobs:
         with:
           go-version: "1.24.x"
           cache: true
-          cache-dependency-path: experiments/httpcustom-udp-proto-stage1/go.sum
+          cache-dependency-path: 'UDP- Custom/reference-go/go.sum'
 
       - name: Verify required repository secrets
         shell: bash
@@ -86,7 +86,7 @@ jobs:
           echo "Required credentials are configured (values hidden)."
 
       - name: Compile and run unit tests
-        working-directory: experiments/httpcustom-udp-proto-stage1
+        working-directory: "UDP- Custom/reference-go"
         run: |
           go version
           go mod download
@@ -95,7 +95,7 @@ jobs:
           go build ./...
 
       - name: Test FastSSH authentication, UDP association, and payload round-trip
-        working-directory: experiments/httpcustom-udp-proto-stage1
+        working-directory: "UDP- Custom/reference-go"
         shell: bash
         env:
           HC_UDP_SERVER: ${{ inputs.server || '23.158.72.132' }}
@@ -115,7 +115,7 @@ jobs:
           go run ./cmd/udpc-probe
 
       - name: Build standalone SOCKS5 service and checker
-        working-directory: experiments/httpcustom-udp-proto-stage1
+        working-directory: "UDP- Custom/reference-go"
         run: |
           mkdir -p "$RUNNER_TEMP/httpcustom-bin"
           go build -o "$RUNNER_TEMP/httpcustom-bin/udpc-socks5" ./cmd/udpc-socks5
@@ -123,7 +123,7 @@ jobs:
           file "$RUNNER_TEMP/httpcustom-bin/udpc-socks5" "$RUNNER_TEMP/httpcustom-bin/udpc-socks5-check"
 
       - name: Capture standalone SOCKS5 relay with tcpdump
-        working-directory: experiments/httpcustom-udp-proto-stage1
+        working-directory: "UDP- Custom/reference-go"
         shell: bash
         env:
           HC_UDP_SERVER: ${{ inputs.server || '23.158.72.132' }}
@@ -240,7 +240,7 @@ jobs:
           retention-days: 5
 
       - name: Build OpenWrt deployment binaries
-        working-directory: experiments/httpcustom-udp-proto-stage1
+        working-directory: "UDP- Custom/reference-go"
         run: |
           ./scripts/build-openwrt.sh
           file dist/openwrt/openwrt-x86_64/udpc-socks5
@@ -254,9 +254,9 @@ jobs:
         with:
           name: httpcustom-udp-socks5-openwrt-${{ github.run_id }}
           path: |
-            experiments/httpcustom-udp-proto-stage1/dist/openwrt/*.tar.gz
-            experiments/httpcustom-udp-proto-stage1/dist/openwrt/README-OPENWRT-TEST.md
-            experiments/httpcustom-udp-proto-stage1/dist/openwrt/SHA256SUMS
+            UDP- Custom/reference-go/dist/openwrt/*.tar.gz
+            UDP- Custom/reference-go/dist/openwrt/README-OPENWRT-TEST.md
+            UDP- Custom/reference-go/dist/openwrt/SHA256SUMS
           if-no-files-found: error
           retention-days: 7
 
