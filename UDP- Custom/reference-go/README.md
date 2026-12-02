@@ -100,7 +100,7 @@ HC_UDP_SERVER must be supplied. The default port list is 1-65535. Leave SNI empt
 Example:
 
 ```sh
-cd experiments/httpcustom-udp-proto-stage1
+cd "UDP- Custom/reference-go"
 export HC_UDP_SERVER=23.158.72.132
 export HC_UDP_PORTS=1-65535
 export HC_UDP_USERNAME='YOUR_FASTSSH_USERNAME'
@@ -120,7 +120,7 @@ The probe performs QUIC authentication, direct UDP DNS round-trip, large DNS res
 ## Run the local SOCKS5 service
 
 ```sh
-cd experiments/httpcustom-udp-proto-stage1
+cd "UDP- Custom/reference-go"
 export HC_UDP_SERVER=23.158.72.132
 export HC_UDP_PORTS=1-65535
 export HC_UDP_USERNAME='YOUR_FASTSSH_USERNAME'
