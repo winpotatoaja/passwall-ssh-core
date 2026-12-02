@@ -3,10 +3,10 @@ name: HTTP Custom UDP — C port tests
 on:
   push:
     branches:
-      - experiment/httpcustom-udp-c-port
+      - main
     paths:
       - '.github/workflows/httpcustom-udp-c-port.yml'
-      - 'experiments/httpcustom-udp-c-port/**'
+      - 'UDP- Custom/**'
   workflow_dispatch:
 
 permissions:
@@ -28,21 +28,21 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential cmake curl pkg-config libgnutls28-dev
       - name: Run protocol codec tests
-        working-directory: experiments/httpcustom-udp-c-port
+        working-directory: "UDP- Custom"
         run: make test
       - name: Build pinned ngtcp2 1.7.0 with GnuTLS
-        working-directory: experiments/httpcustom-udp-c-port
+        working-directory: "UDP- Custom"
         run: ./scripts/build-ngtcp2-gnutls.sh
       - name: Compile and test ngtcp2 GnuTLS TLS adapter
-        working-directory: experiments/httpcustom-udp-c-port
+        working-directory: "UDP- Custom"
         run: make -f quic.mk test-quic
       - name: Build C QUIC and Hysteria clients
-        working-directory: experiments/httpcustom-udp-c-port
+        working-directory: "UDP- Custom"
         run: |
           make -f quic-runtime.mk build-quic-handshake test-quic-transport
           make -f quic-runtime.mk build-hysteria-connect build-hello-dump build-hysteria-dns build-hysteria-udp-echo build-hysteria-tcp-echo build-hysteria-socks5 build-hysteria-socks5-check test-socks5 build-datagram-dump test-hysteria-client test-hysteria-datagram
       - name: Test live QUIC TLS handshake against FastSSH
-        working-directory: experiments/httpcustom-udp-c-port
+        working-directory: "UDP- Custom"
         timeout-minutes: 1
         run: |
           timeout 20s .build/udpc-quic-handshake 23.158.72.132 1-65535 - true
@@ -57,7 +57,7 @@ jobs:
           fi
           echo "Hysteria test credentials are configured (values hidden)."
       - name: Compare C ClientHello bytes with proven Go reference
-        working-directory: experiments/httpcustom-udp-c-port
+        working-directory: "UDP- Custom"
         env:
           HC_UDP_USERNAME: ${{ secrets.HC_UDP_USERNAME }}
           HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
@@ -70,7 +70,7 @@ jobs:
           GO_HELLO="$(mktemp)"
           trap 'rm -f "$C_HELLO" "$GO_HELLO"' EXIT
           .build/udpc-hello-dump > "$C_HELLO"
-          (cd ../httpcustom-udp-proto-stage1 && go run ./cmd/udpc-hello-reference) > "$GO_HELLO"
+          (cd reference-go && go run ./cmd/udpc-hello-reference) > "$GO_HELLO"
           if ! cmp -s "$C_HELLO" "$GO_HELLO"; then
             echo "::error::C ClientHello does not match the Go native reference byte-for-byte."
             echo "C length: $(wc -c < "$C_HELLO"); Go length: $(wc -c < "$GO_HELLO")"
@@ -78,7 +78,7 @@ jobs:
           fi
           echo "PASS: C native ClientHello matches Go reference byte-for-byte (payload and credentials not printed)."
       - name: Compare C UDP fragment bytes with Go reference
-        working-directory: experiments/httpcustom-udp-c-port
+        working-directory: "UDP- Custom"
         run: |
           set -eu
           umask 077
@@ -86,7 +86,7 @@ jobs:
           GO_FRAGMENTS="$(mktemp)"
           trap 'rm -f "$C_FRAGMENTS" "$GO_FRAGMENTS"' EXIT
           .build/udpc-datagram-dump > "$C_FRAGMENTS"
-          (cd ../httpcustom-udp-proto-stage1 && go run ../httpcustom-udp-c-port/cmd/udpc-datagram-reference/main.go) > "$GO_FRAGMENTS"
+          (cd reference-go && go run ../cmd/udpc-datagram-reference/main.go) > "$GO_FRAGMENTS"
           if ! cmp -s "$C_FRAGMENTS" "$GO_FRAGMENTS"; then
             echo "::error::C Hysteria UDP fragment bytes differ from Go reference."
             echo "C length: $(wc -c < "$C_FRAGMENTS"); Go length: $(wc -c < "$GO_FRAGMENTS")"
@@ -94,7 +94,7 @@ jobs:
           fi
           echo "PASS: C UDP fragments match Go reference byte-for-byte (payload bytes not printed)."
       - name: Test native Hysteria authentication and UDP association
-        working-directory: experiments/httpcustom-udp-c-port
+        working-directory: "UDP- Custom"
         timeout-minutes: 1
         env:
           HC_UDP_SERVER: "23.158.72.132"
@@ -107,7 +107,7 @@ jobs:
         run: |
           timeout 20s .build/udpc-hysteria-connect
       - name: Test public UDP echo through Go reference client
-        working-directory: experiments/httpcustom-udp-proto-stage1
+        working-directory: "UDP- Custom/reference-go"
         timeout-minutes: 1
         env:
           HC_UDP_SERVER: "23.158.72.132"
@@ -119,9 +119,9 @@ jobs:
           HC_UDP_USERNAME: ${{ secrets.HC_UDP_USERNAME }}
           HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
         run: |
-          timeout 25s go run ../httpcustom-udp-c-port/cmd/udpc-udp-echo-reference/main.go
+          timeout 25s go run ../cmd/udpc-udp-echo-reference/main.go
       - name: Verify large TXT response fragmentation with Go reference client
-        working-directory: experiments/httpcustom-udp-proto-stage1
+        working-directory: "UDP- Custom/reference-go"
         timeout-minutes: 1
         continue-on-error: true
         env:
@@ -134,9 +134,9 @@ jobs:
           HC_UDP_USERNAME: ${{ secrets.HC_UDP_USERNAME }}
           HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
         run: |
-          timeout 30s go run ../httpcustom-udp-c-port/cmd/udpc-large-dns-reference/main.go
+          timeout 30s go run ../cmd/udpc-large-dns-reference/main.go
       - name: Test Hysteria UDP DATAGRAM with a live DNS round-trip
-        working-directory: experiments/httpcustom-udp-c-port
+        working-directory: "UDP- Custom"
         timeout-minutes: 1
         continue-on-error: true
         env:
@@ -151,7 +151,7 @@ jobs:
         run: |
           timeout 35s .build/udpc-hysteria-dns
       - name: Test native Hysteria bidirectional TCP stream (Go-compatible HTTP probe)
-        working-directory: experiments/httpcustom-udp-c-port
+        working-directory: "UDP- Custom"
         timeout-minutes: 1
         env:
           HC_UDP_SERVER: "23.158.72.132"
@@ -165,7 +165,7 @@ jobs:
         run: |
           timeout 30s .build/udpc-hysteria-tcp-echo
       - name: Test native C SOCKS5 TCP CONNECT and UDP ASSOCIATE
-        working-directory: experiments/httpcustom-udp-c-port
+        working-directory: "UDP- Custom"
         timeout-minutes: 1
         env:
           HC_UDP_SERVER: "23.158.72.132"
@@ -210,12 +210,12 @@ jobs:
           if [[ "$READY" != "1" ]]; then cat "$CAPTURE"; echo "::error::C SOCKS5 did not become ready"; exit 1; fi
           timeout 25s .build/udpc-socks5-check
       - name: Run address and undefined-behavior sanitizers on protocol codecs
-        working-directory: experiments/httpcustom-udp-c-port
+        working-directory: "UDP- Custom"
         run: |
           make test CFLAGS='-O1 -g -std=c11 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined'
 
       - name: Test two-fragment UDP echo through C client
-        working-directory: experiments/httpcustom-udp-c-port
+        working-directory: "UDP- Custom"
         timeout-minutes: 1
         env:
           HC_UDP_SERVER: "23.158.72.132"
