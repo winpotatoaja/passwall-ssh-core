@@ -211,7 +211,7 @@ test -e "$PACKAGE_DIR/files/libngtcp2.so.16"
 test -e "$PACKAGE_DIR/files/libngtcp2_crypto_gnutls.so.8"
 
 make -C "$SDK_ROOT" -j"$JOBS" "package/$PACKAGE_NAME/compile" V=s
-APK_PATH=$(find "$SDK_ROOT/bin/packages" -type f -name "$PACKAGE_NAME"_*.apk -print -quit)
+APK_PATH=$(find "$SDK_ROOT/bin/packages" -type f -name "$PACKAGE_NAME"-*.apk -print -quit)
 if [ -z "$APK_PATH" ]; then
     printf '%s\n' "ERROR: OpenWrt x86_64 APK was not produced."
     find "$SDK_ROOT/bin/packages" -type f -name '*.apk' -print | tail -50
@@ -221,7 +221,6 @@ cp "$APK_PATH" "$OUT_DIR/"
 printf 'OpenWrt package: %s\n' "$OUT_DIR/$(basename "$APK_PATH")"
 file "$APK_PATH" | tee "$OUT_DIR/package-file-info.txt"
 test -s "$APK_PATH"
-test -n "$CONTROL_MEMBER"
 
 {
     printf '%s\n' "OpenWrt release: 25.12.5"
