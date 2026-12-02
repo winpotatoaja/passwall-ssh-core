@@ -239,4 +239,3 @@ func main() {
     runDNSPaddingProbe(ctx, client, target, 0x4d5e, 1000)
     runDNSPaddingProbe(ctx, client, target, 0x4d5b, 1300)
 }
-}

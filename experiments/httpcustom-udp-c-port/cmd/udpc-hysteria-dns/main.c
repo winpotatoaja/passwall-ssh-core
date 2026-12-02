@@ -92,7 +92,7 @@ static int build_dns_padded_query(uint8_t *query, size_t capacity,
     const size_t opt_pos = 12u + sizeof(qname) + 4u;
     const size_t total_len = opt_pos + 11u + 4u + padding_len;
 
-    if (query == NULL || query_len == NULL || query_id == NULL ||
+    if (query == NULL || query_len == NULL ||
         capacity < total_len || padding_len > UINT16_MAX - 4u)
         return -1;
 
@@ -426,8 +426,6 @@ int main(void)
             goto done;
     }
     success = 1;
-done:
-    udpc_udp_datagram_free(&response);
 done:
     udpc_udp_datagram_free(&response);
     udpc_hysteria_close(client);
