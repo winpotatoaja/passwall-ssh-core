@@ -807,7 +807,7 @@ static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t erro
                            rt->phase != NULL ? rt->phase : "unknown phase",
                            ngtcp2_strerror(rv));
         }
-        if (rt->callback_error[0] != '\\0')
+        if (rt->callback_error[0] != '\0')
             set_error(error, error_cap, rt->callback_error);
         return -1;
     }
@@ -2253,6 +2253,7 @@ int udpc_quic_handshake_run(const struct udpc_quic_handshake_config *config,
         if (ready > 0 && drain_quic_packets(&rt, error, error_cap) != 0)
             goto done;
 
+        expiry = ngtcp2_conn_get_expiry(rt.conn);
         if (expiry != UINT64_MAX && monotonic_ns() >= expiry) {
             int expiry_rv = ngtcp2_conn_handle_expiry(rt.conn, monotonic_ns());
             if (expiry_rv != 0) {
