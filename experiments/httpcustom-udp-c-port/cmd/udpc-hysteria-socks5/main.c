@@ -335,6 +335,14 @@ int main(int argc, char **argv)
 
     printf("Connected to FastSSH UDP Custom; session_id=%u\n",
            result.session_id);
+    printf("Hysteria bandwidth (bytes/s): client TX=%llu, RX=%llu; server TX=%llu, RX=%llu\n",
+           (unsigned long long)result.client_send_bps,
+           (unsigned long long)result.client_recv_bps,
+           (unsigned long long)result.server_send_bps,
+           (unsigned long long)result.server_recv_bps);
+    printf("Server TX allowance: %.2f Mbps; server RX allowance: %.2f Mbps\n",
+           (double)result.server_send_bps * 8.0 / 1000000.0,
+           (double)result.server_recv_bps * 8.0 / 1000000.0);
 
     if (udpc_socks5_serve(client, getenv("HC_UDP_SOCKS5_LISTEN"), &stopped,
                           error, sizeof(error)) != 0) {
