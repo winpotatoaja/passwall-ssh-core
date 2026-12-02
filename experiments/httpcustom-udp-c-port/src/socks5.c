@@ -9,6 +9,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
+#include <stdint.h>
 #include <unistd.h>
 #define S5_VER 5u
 #define S5_NOAUTH 0u
@@ -25,6 +27,7 @@
 #define S5_MAX_TCP 16u
 #define S5_TCP_BUF 16384u
 #define S5_UDP_BUF 65535u
+#define S5_QUIC_STATS_INTERVAL_MS 5000u
 struct s5_tcp_peer {
     int active, fd, local_eof, remote_eof, remote_write_shutdown;
     struct udpc_hysteria_tcp_stream *stream;
@@ -37,6 +40,42 @@ struct s5_udp_assoc {
     socklen_t control_peer_len, client_addr_len;
 };
 static void s5_error(char *dst,size_t cap,const char *s){if(dst&&cap)(void)snprintf(dst,cap,"%s",s?s:"SOCKS5 error");}
+static uint64_t s5_monotonic_ms(void){
+    struct timespec ts;
+    if(clock_gettime(CLOCK_MONOTONIC,&ts)!=0)return 0;
+    return (uint64_t)ts.tv_sec*1000u+(uint64_t)ts.tv_nsec/1000000u;
+}
+static void s5_log_quic_stats(struct udpc_hysteria_client*client,uint64_t start_ms,const char*sample){
+    struct udpc_hysteria_transport_stats st;
+    uint64_t now_ms=s5_monotonic_ms();
+    uint64_t elapsed_ms=now_ms>=start_ms?now_ms-start_ms:0;
+    udpc_hysteria_get_transport_stats(client,&st);
+    fprintf(stderr,
+        "[QUIC-STAT] sample=%s elapsed_ms=%llu "
+        "rtt_ms_latest/min/smoothed/var=%.3f/%.3f/%.3f/%.3f "
+        "cwnd_bytes=%llu ssthresh_bytes=%llu in_flight_bytes=%llu pto_ms=%.3f "
+        "stream_loss_pkts=%llu active_tcp_streams=%llu "
+        "tx_udp=%llu rx_udp=%llu rx_quic=%llu "
+        "rx_discard=%llu rx_error=%llu xplus_error=%llu truncated=%llu\n",
+        sample,(unsigned long long)elapsed_ms,
+        (double)st.latest_rtt_ns/1000000.0,
+        (double)st.min_rtt_ns/1000000.0,
+        (double)st.smoothed_rtt_ns/1000000.0,
+        (double)st.rttvar_ns/1000000.0,
+        (unsigned long long)st.cwnd_bytes,
+        (unsigned long long)st.ssthresh_bytes,
+        (unsigned long long)st.bytes_in_flight,
+        (double)st.pto_ns/1000000.0,
+        (unsigned long long)st.stream_loss_packets,
+        (unsigned long long)st.active_tcp_streams,
+        (unsigned long long)st.tx_packets,
+        (unsigned long long)st.rx_packets,
+        (unsigned long long)st.quic_rx_packets,
+        (unsigned long long)st.rx_discard_packets,
+        (unsigned long long)st.rx_error_packets,
+        (unsigned long long)st.rx_xplus_error_packets,
+        (unsigned long long)st.rx_truncated_packets);
+}
 static uint16_t s5_be16(const uint8_t*p){return(uint16_t)(((uint16_t)p[0]<<8)|p[1]);}
 static void s5_put16(uint8_t*p,uint16_t v){p[0]=(uint8_t)(v>>8);p[1]=(uint8_t)v;}
 static int s5_nonblock(int fd){int f=fcntl(fd,F_GETFL,0);return f<0?-1:fcntl(fd,F_SETFL,f|O_NONBLOCK);}
@@ -166,11 +205,14 @@ static void s5_flush_udp(struct udpc_hysteria_client*client,struct s5_udp_assoc*
 }
 int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,volatile sig_atomic_t*stop,char*error,size_t cap){
     struct s5_tcp_peer peers[S5_MAX_TCP];struct s5_udp_assoc ua;int listener,quic_fd;size_t i;
+    uint64_t stats_start_ms,next_stats_ms;
     if(!client||!address){s5_error(error,cap,"Hysteria client and SOCKS5 listen address are required");return-1;}
     memset(peers,0,sizeof(peers));for(i=0;i<S5_MAX_TCP;i++)peers[i].fd=-1;memset(&ua,0,sizeof(ua));ua.control_fd=-1;ua.relay_fd=-1;
     quic_fd=udpc_hysteria_get_poll_fd(client);
     if(quic_fd<0){s5_error(error,cap,"Hysteria QUIC UDP socket is unavailable");return-1;}
     listener=s5_listener(address,error,cap);if(listener<0)return-1;
+    stats_start_ms=s5_monotonic_ms();
+    next_stats_ms=stats_start_ms+S5_QUIC_STATS_INTERVAL_MS;
     printf("SOCKS5 listening on %s (no local authentication; loopback is recommended)\n",address);fflush(stdout);
     while(!stop||!*stop){
         struct pollfd fds[3+2+S5_MAX_TCP];struct{int kind;size_t idx;}map[3+2+S5_MAX_TCP];nfds_t nf=0;int pr;
@@ -204,7 +246,15 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
             if(p->pending_len==p->pending_off){size_t got=0;int eof=0;if(udpc_hysteria_tcp_read_available(p->stream,p->pending,sizeof(p->pending),&got,&eof,error,cap)){s5_drop_peer(p);continue;}p->pending_off=0;p->pending_len=got;if(eof)p->remote_eof=1;}
             if(p->remote_eof&&p->pending_len==0&&!p->remote_write_shutdown){(void)shutdown(p->fd,SHUT_WR);p->remote_write_shutdown=1;}
             if(p->active&&p->local_eof&&p->remote_eof&&p->pending_len==0)s5_drop_peer(p);}
+        {
+            uint64_t now_ms=s5_monotonic_ms();
+            if(next_stats_ms!=0&&now_ms>=next_stats_ms){
+                s5_log_quic_stats(client,stats_start_ms,"periodic");
+                do{next_stats_ms+=S5_QUIC_STATS_INTERVAL_MS;}while(next_stats_ms<=now_ms);
+            }
+        }
     }
+    s5_log_quic_stats(client,stats_start_ms,"final");
     close(listener);for(i=0;i<S5_MAX_TCP;i++)s5_drop_peer(&peers[i]);s5_drop_udp(&ua);
     if(error&&cap)error[0]=0;
     return 0;

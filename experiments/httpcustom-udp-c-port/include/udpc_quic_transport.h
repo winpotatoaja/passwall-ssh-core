@@ -51,6 +51,18 @@ struct udpc_hysteria_transport_stats {
     size_t last_datagram_wire_len;
     size_t last_quic_packet_len;
     size_t last_xplus_packet_len;
+    /* ngtcp2 v1 connection recovery statistics; time values are nanoseconds. */
+    uint64_t latest_rtt_ns;
+    uint64_t min_rtt_ns;
+    uint64_t smoothed_rtt_ns;
+    uint64_t rttvar_ns;
+    uint64_t cwnd_bytes;
+    uint64_t ssthresh_bytes;
+    uint64_t bytes_in_flight;
+    uint64_t pto_ns;
+    /* Packets containing STREAM frames declared lost on active TCP streams. */
+    uint64_t stream_loss_packets;
+    uint64_t active_tcp_streams;
 };
 
 struct udpc_hysteria_client;

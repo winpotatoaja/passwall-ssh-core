@@ -1341,6 +1341,30 @@ void udpc_hysteria_get_transport_stats(
     stats->last_datagram_wire_len = rt->last_datagram_wire_len;
     stats->last_quic_packet_len = rt->last_quic_packet_len;
     stats->last_xplus_packet_len = rt->last_xplus_packet_len;
+    if (rt->conn != NULL) {
+        ngtcp2_conn_info info;
+        const struct udpc_hysteria_tcp_stream *stream;
+
+        memset(&info, 0, sizeof(info));
+        ngtcp2_conn_get_conn_info(rt->conn, &info);
+        stats->latest_rtt_ns = info.latest_rtt;
+        stats->min_rtt_ns = info.min_rtt;
+        stats->smoothed_rtt_ns = info.smoothed_rtt;
+        stats->rttvar_ns = info.rttvar;
+        stats->cwnd_bytes = info.cwnd;
+        stats->ssthresh_bytes = info.ssthresh;
+        stats->bytes_in_flight = info.bytes_in_flight;
+        stats->pto_ns = ngtcp2_conn_get_pto(rt->conn);
+
+        for (stream = rt->tcp_streams; stream != NULL; stream = stream->next) {
+            if (!stream->quic_closed) {
+                stats->active_tcp_streams++;
+                stats->stream_loss_packets +=
+                    (uint64_t)ngtcp2_conn_get_stream_loss_count(
+                        rt->conn, stream->stream_id);
+            }
+        }
+    }
 }
 
 
