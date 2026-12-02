@@ -146,10 +146,6 @@ func runDNSPaddingProbe(parent context.Context, client *udpcustom.Client,
     label := fmt.Sprintf("EDNS-padding-%d", paddingBytes)
     runDNSPayloadProbe(parent, client, target, label, id, query)
 }
-}
-
-func main() {
-}
 
 func main() {
     server := env("HC_UDP_SERVER", "")
