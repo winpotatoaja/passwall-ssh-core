@@ -305,7 +305,7 @@ int main(int argc, char **argv)
                     error, sizeof(error)) ||
         publish_env("HC_UDP_SEND_BPS", send_bps, error, sizeof(error)) ||
         publish_env("HC_UDP_RECV_BPS", recv_bps, error, sizeof(error))) {
-        fprintf(stderr, "ERROR: %s\\n", error);
+        fprintf(stderr, "ERROR: %s\n", error);
         return 2;
     }
 
