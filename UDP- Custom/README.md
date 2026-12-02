@@ -4,11 +4,15 @@ This directory contains the standalone native C implementation of HTTP Custom UD
 The Go protocol reference is retained under `reference-go/` for interoperability tests.
 This project is separate from the production Passwall-SSH core and is not integrated into Passwall.
 
-## Backend
+## Backend and build targets
 
-The target is OpenWrt 24.10.x / MT7621. This port uses ngtcp2 1.7.0 with its
-GnuTLS crypto helper because stock OpenSSL 3.0.x does not expose the QUIC-TLS
-API expected by ngtcp2's OpenSSL backend.
+The implementation uses ngtcp2 1.7.0 with its GnuTLS crypto helper because
+stock OpenSSL 3.0.x does not expose the QUIC-TLS API expected by ngtcp2's
+OpenSSL backend.
+
+The repository contains build workflows for OpenWrt 24.10.6 / MT7621
+(`mipsel_24kc`) and OpenWrt 25.12.5 / x86_64. The x86_64 runtime results below
+are from the BenQ OpenWrt test VM. They are not a physical MT7621 pass.
 
 ## Implemented
 
@@ -63,16 +67,19 @@ DNS resolver and timed out under both Go and C; those outcomes are invalid
 evidence about Hysteria fragmentation. See
 https://www.rfc-editor.org/rfc/rfc7830.html.
 
-## What Stage 7 proves — and does not prove
+## SOCKS5 behavior and validation scope
 
 The C SOCKS5 frontend supports no-auth TCP CONNECT and one active UDP ASSOCIATE
 per QUIC client. TCP peers use separate Hysteria bidirectional streams, while
 UDP packets use QUIC DATAGRAM. The local UDP relay binds to the TCP connection's
 local interface and accepts only a client source IP matching the SOCKS5 control
-peer. SOCKS5 UDP fragmentation (FRAG != 0) is rejected. The live CI probe checks
-an HTTP HEAD request to example.com:80 and DNS A lookup through 1.1.1.1:53.
-It does not yet prove NTP/STUN interoperability, high concurrency, throughput,
-or long-duration stability.
+peer. SOCKS5 UDP fragmentation (FRAG != 0) is rejected.
+
+The Go reference implementation has separate live DNS, NTP, and STUN coverage.
+The native C implementation has live TCP forwarding, SOCKS5 CONNECT, UDP
+fragmentation/echo, and the x86_64 throughput and abort-recovery tests described
+below. Broader IPv6 relay, multi-client UDP ASSOCIATE, and physical MT7621
+runtime behavior remain unverified.
 
 ## Stage 8 — OpenWrt MT7621 cross-build
 
@@ -99,14 +106,6 @@ For a local SDK build, extract the matching official SDK and run:
 This is a cross-compilation check only. It does not execute the binary on
 MT7621 hardware, prove the runtime libraries are installed on a router, or
 replace physical-router validation. No Passwall integration is made here.
-
-## Previous UDP stage — scope
-
-A successful live DNS run proves one real Hysteria UDP DATAGRAM round-trip
-through the selected FastSSH endpoint, including authentication, association,
-SessionID matching, and DNS response validation. It does not prove general
-UDP interoperability for every destination, larger inbound fragmentation from the live peer, TCP forwarding, SOCKS5 operation, throughput, or
-long-duration stability.
 
 ## Receive-window and abort-recovery validation
 
@@ -149,7 +148,8 @@ difference, not evidence of a C build or protocol failure.
 ## Remaining work
 
 - Outbound client-to-server Hysteria fragmentation is live-verified for a
-900-byte UDP Echo payload forced into two fragments. NTP/STUN tests remain pending.
+900-byte UDP Echo payload forced into two fragments. NTP/STUN interoperability
+is covered by the Go reference, not yet fully validated through native C.
 - C TCP forwarding and native SOCKS5 TCP CONNECT/UDP ASSOCIATE have live CI
 coverage. IPv6 local UDP relay and broader multi-peer concurrency remain to be
 validated.
@@ -158,12 +158,12 @@ runtime tests; these results do not replace OpenWrt MT7621 cross-build checks
 or physical-router runtime validation.
 - Physical MT7621 tests remain pending.
 
-Do not deploy this stage into Passwall or replace the Go prototype.
+Do not treat this standalone project as integrated into Passwall.
 
 
 ## Public UDP Echo fragmentation diagnostic
 
-The workflow also uses the Nordic Developer Academy public UDP echo service:
+The manual C protocol workflow also uses the Nordic Developer Academy public UDP echo service:
 
     udp-echo.nordicsemi.academy:2444
 
