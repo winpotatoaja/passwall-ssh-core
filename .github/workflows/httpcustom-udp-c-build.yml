@@ -4,16 +4,16 @@ name: HTTP Custom UDP — OpenWrt 24 + 25 builds
 on:
   push:
     branches:
-      - experiment/httpcustom-udp-c-port
+      - main
     paths:
       - '.github/workflows/httpcustom-udp-c-build.yml'
-      - '.github/scripts/openwrt25-x86_64/**'
-      - 'experiments/httpcustom-udp-c-port/cmd/**'
-      - 'experiments/httpcustom-udp-c-port/include/**'
-      - 'experiments/httpcustom-udp-c-port/src/**'
-      - 'experiments/httpcustom-udp-c-port/config/**'
-      - 'experiments/httpcustom-udp-c-port/scripts/build-openwrt-mt7621.sh'
-      - 'experiments/httpcustom-udp-c-port/openwrt-package/Makefile'
+      - 'UDP- Custom/scripts/openwrt25-x86_64/**'
+      - 'UDP- Custom/cmd/**'
+      - 'UDP- Custom/include/**'
+      - 'UDP- Custom/src/**'
+      - 'UDP- Custom/config/**'
+      - 'UDP- Custom/scripts/build-openwrt-mt7621.sh'
+      - 'UDP- Custom/openwrt-package/Makefile'
   workflow_dispatch:
 
 concurrency:
@@ -50,12 +50,12 @@ jobs:
           echo "OPENWRT_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
       - name: Build udp-custom IPK for OpenWrt 24.10.6 MT7621
-        run: sh experiments/httpcustom-udp-c-port/scripts/build-openwrt-mt7621.sh
+        run: sh "UDP- Custom/scripts/build-openwrt-mt7621.sh"
         env:
           JOBS: "4"
 
       - name: Test MIPS SOCKS5 integration through QEMU
-        working-directory: experiments/httpcustom-udp-c-port
+        working-directory: "UDP- Custom"
         timeout-minutes: 2
         env:
           HC_UDP_SERVER: "23.158.72.132"
@@ -109,7 +109,7 @@ jobs:
       - name: Verify MIPS binary and IPK metadata
         run: |
           set -eu
-          OUT="experiments/httpcustom-udp-c-port/.build/openwrt-mt7621"
+          OUT="UDP- Custom/.build/openwrt-mt7621"
           BIN="$OUT/udp-custom"
           IPK=$(find "$OUT" -maxdepth 1 -type f -name 'udp-custom_*.ipk' -print -quit)
           test -s "$BIN"
@@ -127,12 +127,12 @@ jobs:
         with:
           name: udp-custom-openwrt-24.10.6-mipsel_24kc
           path: |
-            experiments/httpcustom-udp-c-port/.build/openwrt-mt7621/udp-custom
-            experiments/httpcustom-udp-c-port/.build/openwrt-mt7621/udp-custom_*.ipk
-            experiments/httpcustom-udp-c-port/.build/openwrt-mt7621/BUILD_INFO.txt
-            experiments/httpcustom-udp-c-port/.build/openwrt-mt7621/dynamic-dependencies.txt
-            experiments/httpcustom-udp-c-port/.build/openwrt-mt7621/ipk-archive-members.txt
-            experiments/httpcustom-udp-c-port/.build/openwrt-mt7621/ipk-control-files.txt
+            UDP- Custom/.build/openwrt-mt7621/udp-custom
+            UDP- Custom/.build/openwrt-mt7621/udp-custom_*.ipk
+            UDP- Custom/.build/openwrt-mt7621/BUILD_INFO.txt
+            UDP- Custom/.build/openwrt-mt7621/dynamic-dependencies.txt
+            UDP- Custom/.build/openwrt-mt7621/ipk-archive-members.txt
+            UDP- Custom/.build/openwrt-mt7621/ipk-control-files.txt
           if-no-files-found: error
           retention-days: 14
 
@@ -162,14 +162,14 @@ jobs:
           echo "OPENWRT_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
       - name: Build udp-custom APK for OpenWrt 25.12.5 x86_64
-        run: sh .github/scripts/openwrt25-x86_64/build.sh
+        run: sh "UDP- Custom/scripts/openwrt25-x86_64/build.sh"
         env:
           JOBS: "4"
 
       - name: Verify x86_64 binary and APK metadata
         run: |
           set -eu
-          OUT="experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64"
+          OUT="UDP- Custom/.build/openwrt25-x86_64"
           BIN="$OUT/udp-custom"
           APK=$(find "$OUT" -maxdepth 1 -type f -name 'udp-custom-*.apk' -print -quit)
           test -s "$BIN"
@@ -186,10 +186,10 @@ jobs:
         with:
           name: udp-custom-openwrt-25.12.5-x86_64
           path: |
-            experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/udp-custom
-            experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/udp-custom-*.apk
-            experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/BUILD_INFO.txt
-            experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/dynamic-dependencies.txt
-            experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/package-file-info.txt
+            UDP- Custom/.build/openwrt25-x86_64/udp-custom
+            UDP- Custom/.build/openwrt25-x86_64/udp-custom-*.apk
+            UDP- Custom/.build/openwrt25-x86_64/BUILD_INFO.txt
+            UDP- Custom/.build/openwrt25-x86_64/dynamic-dependencies.txt
+            UDP- Custom/.build/openwrt25-x86_64/package-file-info.txt
           if-no-files-found: error
           retention-days: 14
