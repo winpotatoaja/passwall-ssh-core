@@ -174,8 +174,8 @@ jobs:
           HC_UDP_SEND_BPS: "10000000"
           HC_UDP_RECV_BPS: "10000000"
           HC_UDP_SOCKS5_LISTEN: "127.0.0.1:1080"
-          HC_UDP_USERNAME: \${{ secrets.HC_UDP_USERNAME }}
-          HC_UDP_PASSWORD: \${{ secrets.HC_UDP_PASSWORD }}
+          HC_UDP_USERNAME: ${{ secrets.HC_UDP_USERNAME }}
+          HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
         run: |
           set -euo pipefail
           CAPTURE="$RUNNER_TEMP/udpc-socks5.log"
