@@ -232,8 +232,21 @@ if [ -z "$IPK_PATH" ]; then
 fi
 cp "$IPK_PATH" "$OUT_DIR/"
 printf 'OpenWrt package: %s\n' "$OUT_DIR/$(basename "$IPK_PATH")"
-ar t "$IPK_PATH" | tee "$OUT_DIR/ipk-archive-members.txt"
-ar p "$IPK_PATH" control.tar.gz | tar -tzf - | tee "$OUT_DIR/ipk-control-files.txt"
+
+# QEMU needs the MIPS musl runtime loader. The OpenWrt target sysroot holds
+# application libraries under /usr/lib, while the loader lives in toolchain staging.
+if [ ! -e "$TOOLCHAIN_DIR/lib/ld-musl-mipsel-sf.so.1" ]; then
+    printf '%s\n' "ERROR: MIPS musl loader was not found in the SDK toolchain."
+    find "$TOOLCHAIN_DIR" -name 'ld-musl-mipsel-sf.so.1' -print
+    false
+fi
+mkdir -p "$SYSROOT/lib"
+cp -aL "$TOOLCHAIN_DIR/lib/." "$SYSROOT/lib/"
+test -e "$SYSROOT/lib/ld-musl-mipsel-sf.so.1"
+printf '%s\n' "QEMU runtime loader: $SYSROOT/lib/ld-musl-mipsel-sf.so.1"
+
+tar -tzf "$IPK_PATH" | tee "$OUT_DIR/ipk-archive-members.txt"
+tar -xOzf "$IPK_PATH" ./control.tar.gz | tar -tzf - | tee "$OUT_DIR/ipk-control-files.txt"
 
 {
     printf '%s\n' "OpenWrt release: 24.10.6"
