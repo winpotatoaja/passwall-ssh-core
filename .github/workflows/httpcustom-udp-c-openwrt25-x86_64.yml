@@ -50,8 +50,8 @@ jobs:
         run: |
           set -eu
           OUT="experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64"
-          BIN="$OUT/udpc-hysteria-socks5"
-          APK=$(find "$OUT" -maxdepth 1 -type f -name 'udpc-hysteria-socks5-*.apk' -print -quit)
+          BIN="$OUT/udp-custom"
+          APK=$(find "$OUT" -maxdepth 1 -type f -name 'udp-custom-*.apk' -print -quit)
           test -s "$BIN"
           test -s "$APK"
           file "$BIN"
@@ -64,10 +64,10 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: udpc-hysteria-socks5-openwrt-25.12.5-x86_64
+          name: udp-custom-openwrt-25.12.5-x86_64
           path: |
-            experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/udpc-hysteria-socks5
-            experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/udpc-hysteria-socks5-*.apk
+            experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/udp-custom
+            experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/udp-custom-*.apk
             experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/BUILD_INFO.txt
             experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/dynamic-dependencies.txt
             experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/package-file-info.txt
