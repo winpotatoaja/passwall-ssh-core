@@ -32,65 +32,96 @@ jobs:
 
   build:
     needs: setup
-    name: OpenWrt ${{ matrix.openwrt_version }} / ${{ matrix.target }}/${{ matrix.subtarget }} / ${{ matrix.arch }}
+    name: OpenWrt ${{ matrix.owrt.version }} / ${{ matrix.arch_item.target }}/${{ matrix.arch_item.subtarget }} / ${{ matrix.arch_item.arch }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - openwrt_version: "24.10.7"
-            target: ramips
-            subtarget: mt7621
-            arch: mipsel_24kc
-            goarch: mipsle
-            gomips: softfloat
+        owrt:
+          - version: "24.10.7"
+          - version: "25.12.6"
+        arch_item:
+          - target: "ramips"
+            subtarget: "mt7621"
+            arch: "mipsel_24kc"
+            goarch: "mipsle"
+            gomips: "softfloat"
             goarm: ""
             go386: ""
-            sdk_file: openwrt-sdk-24.10.7-ramips-mt7621_gcc-13.3.0_musl.Linux-x86_64.tar.zst
-            sdk_sha256: 014cd0f69b2b28088fd89e5b00e4f4d5087e2fe6da52cbaa48cd521087ebf10d
-          - openwrt_version: "24.10.7"
-            target: x86
-            subtarget: 64
-            arch: x86_64
-            goarch: amd64
+          - target: "ath79"
+            subtarget: "generic"
+            arch: "mips_24kc"
+            goarch: "mips"
+            gomips: "softfloat"
+            goarm: ""
+            go386: ""
+          - target: "sunxi"
+            subtarget: "cortexa53"
+            arch: "aarch64_cortex-a53"
+            goarch: "arm64"
             gomips: ""
             goarm: ""
             go386: ""
-            sdk_file: openwrt-sdk-24.10.7-x86-64_gcc-13.3.0_musl.Linux-x86_64.tar.zst
-            sdk_sha256: 996d71f9eab7df2e8acb0bb2c9726426f05c10d419e5f9600d59b14d871f2acb
-          - openwrt_version: "25.12.6"
-            target: ramips
-            subtarget: mt7621
-            arch: mipsel_24kc
-            goarch: mipsle
-            gomips: softfloat
-            goarm: ""
-            go386: ""
-            sdk_file: openwrt-sdk-25.12.6-ramips-mt7621_gcc-14.3.0_musl.Linux-x86_64.tar.zst
-            sdk_sha256: e4e3f25962ddf3ed55207fed456ecd1d6e55f3482c976b3183a640df6ef0adf0
-          - openwrt_version: "25.12.6"
-            target: x86
-            subtarget: 64
-            arch: x86_64
-            goarch: amd64
+          - target: "rockchip"
+            subtarget: "armv8"
+            arch: "aarch64_generic"
+            goarch: "arm64"
             gomips: ""
             goarm: ""
             go386: ""
-            sdk_file: openwrt-sdk-25.12.6-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst
-            sdk_sha256: 1864152619092e781fa36a401960c8e9ae42d6a364c44ee5f0b197ca5f3c0fcc
+          - target: "mediatek"
+            subtarget: "mt7629"
+            arch: "arm_cortex-a7"
+            goarch: "arm"
+            gomips: ""
+            goarm: "7,softfloat"
+            go386: ""
+          - target: "sunxi"
+            subtarget: "cortexa7"
+            arch: "arm_cortex-a7_neon-vfpv4"
+            goarch: "arm"
+            gomips: ""
+            goarm: "7"
+            go386: ""
+          - target: "bcm53xx"
+            subtarget: "generic"
+            arch: "arm_cortex-a9"
+            goarch: "arm"
+            gomips: ""
+            goarm: "7,softfloat"
+            go386: ""
+          - target: "mvebu"
+            subtarget: "cortexa9"
+            arch: "arm_cortex-a9_vfpv3-d16"
+            goarch: "arm"
+            gomips: ""
+            goarm: "7"
+            go386: ""
+          - target: "x86"
+            subtarget: "64"
+            arch: "x86_64"
+            goarch: "amd64"
+            gomips: ""
+            goarm: ""
+            go386: ""
+          - target: "x86"
+            subtarget: "generic"
+            arch: "i386_pentium4"
+            goarch: "386"
+            gomips: ""
+            goarm: ""
+            go386: "sse2"
     env:
       APP_VERSION: ${{ needs.setup.outputs.version }}
-      OPENWRT_VERSION: ${{ matrix.openwrt_version }}
-      TARGET: ${{ matrix.target }}
-      SUBTARGET: ${{ matrix.subtarget }}
-      PACKAGE_ARCH: ${{ matrix.arch }}
-      GOARCH: ${{ matrix.goarch }}
-      GOMIPS: ${{ matrix.gomips }}
-      GOARM: ${{ matrix.goarm }}
-      GO386: ${{ matrix.go386 }}
-      SDK_FILE: ${{ matrix.sdk_file }}
-      SDK_SHA256: ${{ matrix.sdk_sha256 }}
+      OPENWRT_VERSION: ${{ matrix.owrt.version }}
+      TARGET: ${{ matrix.arch_item.target }}
+      SUBTARGET: ${{ matrix.arch_item.subtarget }}
+      PACKAGE_ARCH: ${{ matrix.arch_item.arch }}
+      GOARCH: ${{ matrix.arch_item.goarch }}
+      GOMIPS: ${{ matrix.arch_item.gomips }}
+      GOARM: ${{ matrix.arch_item.goarm }}
+      GO386: ${{ matrix.arch_item.go386 }}
 
     steps:
       - name: Checkout source
@@ -177,6 +208,12 @@ jobs:
         run: |
           set -euo pipefail
           BASE="https://downloads.openwrt.org/releases/$OPENWRT_VERSION/targets/$TARGET/$SUBTARGET"
+          SDK_LINE="$(curl -fsSL --retry 3 "$BASE/sha256sums" | awk '!found && /openwrt-sdk-.*Linux-x86_64\.tar\.zst$/ { found=1; print }')"
+          test -n "$SDK_LINE"
+          SDK_SHA256="$(printf '%s\n' "$SDK_LINE" | awk '{print $1}')"
+          SDK_FILE="$(printf '%s\n' "$SDK_LINE" | awk '{sub(/^\*/, "", $2); print $2}')"
+          echo "Resolved SDK: $SDK_FILE"
+
           curl -fL --retry 3 --connect-timeout 20 --max-time 1200 \
             "$BASE/$SDK_FILE" -o /tmp/openwrt-sdk.tar.zst
           echo "$SDK_SHA256  /tmp/openwrt-sdk.tar.zst" | sha256sum -c -
@@ -450,13 +487,12 @@ jobs:
       - name: Upload single OpenWrt package artifact
         uses: actions/upload-artifact@v4
         with:
-          name: passwall-ssh-single-openwrt-${{ matrix.openwrt_version }}-${{ matrix.arch }}
+          name: passwall-ssh-single-openwrt-${{ matrix.owrt.version }}-${{ matrix.arch_item.arch }}
           if-no-files-found: error
           path: |
-            output/passwall-ssh_*_${{ needs.setup.outputs.version }}_${{ matrix.arch }}.*
+            output/passwall-ssh_*_${{ needs.setup.outputs.version }}_${{ matrix.arch_item.arch }}.*
             output/package.sha256
             output/build-manifest.txt
-
 
   release:
     needs: [setup, build]
@@ -484,7 +520,7 @@ jobs:
             Passwall-SSH release v${{ needs.setup.outputs.version }}.
 
             OpenWrt 24 packages use IPK; OpenWrt 25 packages use APK.
-            Architectures: mipsel_24kc and x86_64.
+            Architectures: mipsel_24kc, mips_24kc, aarch64_cortex-a53, aarch64_generic, arm_cortex-a7, arm_cortex-a7_neon-vfpv4, arm_cortex-a9, arm_cortex-a9_vfpv3-d16, x86_64, and i386_pentium4.
 
             See SHA256SUMS for package checksums.
           draft: false

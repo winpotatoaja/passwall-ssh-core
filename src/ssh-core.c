@@ -5839,6 +5839,10 @@ static int core_worker_run(int argc, char **argv) {
                 goto fail_cleanup;
             }
             SSL_CTX_set_verify(ssl_ctx, SSL_VERIFY_PEER, NULL);
+            log_blue("TLS Certificate Verification: Enabled (CA + hostname)");
+        } else {
+            SSL_CTX_set_verify(ssl_ctx, SSL_VERIFY_NONE, NULL);
+            log_yellow("TLS Certificate Verification: Skipped (Allow Insecure)");
         }
 
         const char *sni = cfg.sni[0] ? cfg.sni : cfg.host;
