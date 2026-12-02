@@ -36,8 +36,15 @@ struct udpc_pending_datagram {
 };
 
 #define UDPC_MAX_TCP_STREAMS 16u
-#define UDPC_MAX_TCP_STREAM_RX_BYTES (256u * 1024u)
-#define UDPC_MAX_TCP_TOTAL_RX_BYTES (1024u * 1024u)
+/*
+ * Stage 9 receive-window experiment: advertise 1 MiB for each locally
+ * initiated bidirectional TCP stream and 4 MiB at connection level.
+ * Keep the application buffering limits aligned with those fixed windows.
+ */
+#define UDPC_INITIAL_TCP_STREAM_RX_WINDOW (1024u * 1024u)
+#define UDPC_INITIAL_TCP_CONNECTION_RX_WINDOW (4u * 1024u * 1024u)
+#define UDPC_MAX_TCP_STREAM_RX_BYTES UDPC_INITIAL_TCP_STREAM_RX_WINDOW
+#define UDPC_MAX_TCP_TOTAL_RX_BYTES UDPC_INITIAL_TCP_CONNECTION_RX_WINDOW
 #define UDPC_TCP_OPERATION_TIMEOUT_MS 10000u
 #define UDPC_TCP_STREAM_APP_ERROR 0u
 
@@ -57,6 +64,7 @@ struct udpc_hysteria_tcp_stream {
     uint64_t rx_next_offset;
     uint64_t tx_next_offset;
     uint8_t *rx_data;
+    size_t rx_off;
     size_t rx_len;
     size_t rx_cap;
     struct udpc_tcp_tx_chunk *tx_head;
@@ -450,13 +458,39 @@ static int quic_recv_stream_data_cb(ngtcp2_conn *conn, uint32_t flags,
 #endif
         if ((uint64_t)datalen > UINT64_MAX - offset ||
             offset != tcp_stream->rx_next_offset ||
+            tcp_stream->rx_len > UDPC_MAX_TCP_STREAM_RX_BYTES ||
+            rt->tcp_stream_buffered_bytes > UDPC_MAX_TCP_TOTAL_RX_BYTES ||
             datalen > UDPC_MAX_TCP_STREAM_RX_BYTES - tcp_stream->rx_len ||
-            datalen > UDPC_MAX_TCP_TOTAL_RX_BYTES - rt->tcp_stream_buffered_bytes) {
+            datalen > UDPC_MAX_TCP_TOTAL_RX_BYTES - rt->tcp_stream_buffered_bytes ||
+            tcp_stream->rx_off > tcp_stream->rx_cap ||
+            tcp_stream->rx_len > tcp_stream->rx_cap - tcp_stream->rx_off) {
             set_error(rt->callback_error, sizeof(rt->callback_error),
                       "Hysteria TCP stream receive offset or buffer limit exceeded");
             return NGTCP2_ERR_CALLBACK_FAILURE;
         }
-        needed = tcp_stream->rx_len + datalen;
+
+        /*
+         * Keep consumed bytes as a read offset. Compact only when the
+         * remaining tail space cannot hold this callback's data, avoiding
+         * a memmove on every 16 KiB SOCKS read.
+         */
+        if (datalen > tcp_stream->rx_cap -
+                          (tcp_stream->rx_off + tcp_stream->rx_len) &&
+            tcp_stream->rx_off > 0) {
+            if (tcp_stream->rx_len > 0)
+                memmove(tcp_stream->rx_data,
+                        tcp_stream->rx_data + tcp_stream->rx_off,
+                        tcp_stream->rx_len);
+            tcp_stream->rx_off = 0;
+        }
+
+        if (tcp_stream->rx_off > SIZE_MAX - tcp_stream->rx_len ||
+            datalen > SIZE_MAX - (tcp_stream->rx_off + tcp_stream->rx_len)) {
+            set_error(rt->callback_error, sizeof(rt->callback_error),
+                      "Hysteria TCP stream receive buffer size overflow");
+            return NGTCP2_ERR_CALLBACK_FAILURE;
+        }
+        needed = tcp_stream->rx_off + tcp_stream->rx_len + datalen;
         if (needed > tcp_stream->rx_cap) {
             next_cap = tcp_stream->rx_cap ? tcp_stream->rx_cap : 4096u;
             while (next_cap < needed) {
@@ -465,6 +499,11 @@ static int quic_recv_stream_data_cb(ngtcp2_conn *conn, uint32_t flags,
                     break;
                 }
                 next_cap *= 2u;
+            }
+            if (next_cap < needed) {
+                set_error(rt->callback_error, sizeof(rt->callback_error),
+                          "Hysteria TCP stream receive window exceeded");
+                return NGTCP2_ERR_CALLBACK_FAILURE;
             }
             next_data = (uint8_t *)realloc(tcp_stream->rx_data, next_cap);
             if (next_data == NULL) {
@@ -477,7 +516,8 @@ static int quic_recv_stream_data_cb(ngtcp2_conn *conn, uint32_t flags,
         }
         rt->tcp_stream_rx_callbacks++;
         if (datalen > 0) {
-            memcpy(tcp_stream->rx_data + tcp_stream->rx_len, data, datalen);
+            memcpy(tcp_stream->rx_data + tcp_stream->rx_off + tcp_stream->rx_len,
+                   data, datalen);
             rt->tcp_stream_rx_bytes += (uint64_t)datalen;
         }
         tcp_stream->rx_len += datalen;
@@ -589,12 +629,15 @@ static int initialize_ngtcp2(struct quic_runtime *rt, const char *server_name,
     settings.max_tx_udp_payload_size = NGTCP2_MAX_PMTUD_UDP_PAYLOAD_SIZE;
     settings.handshake_timeout = 10 * NGTCP2_SECONDS;
     settings.no_pmtud = 0;
+    /* Fixed windows make this experiment comparable; ngtcp2 auto-tuning stays off. */
+    settings.max_stream_window = 0;
+    settings.max_window = 0;
 
     ngtcp2_transport_params_default(&params);
-    params.initial_max_stream_data_bidi_local = 256u * 1024u;
+    params.initial_max_stream_data_bidi_local = UDPC_INITIAL_TCP_STREAM_RX_WINDOW;
     params.initial_max_stream_data_bidi_remote = 256u * 1024u;
     params.initial_max_stream_data_uni = 64u * 1024u;
-    params.initial_max_data = 1024u * 1024u;
+    params.initial_max_data = UDPC_INITIAL_TCP_CONNECTION_RX_WINDOW;
     params.initial_max_streams_bidi = 16;
     params.initial_max_streams_uni = 16;
     params.max_idle_timeout = UDPC_QUIC_IDLE_TIMEOUT_MS * NGTCP2_MILLISECONDS;
@@ -1780,9 +1823,9 @@ static int tcp_consume_rx(struct udpc_hysteria_tcp_stream *stream, size_t len,
     }
     if (len == 0) return 0;
     rt->tcp_stream_app_read_bytes += (uint64_t)len;
-    if (len < stream->rx_len)
-        memmove(stream->rx_data, stream->rx_data + len, stream->rx_len - len);
+    stream->rx_off += len;
     stream->rx_len -= len;
+    if (stream->rx_len == 0) stream->rx_off = 0;
     if (rt->tcp_stream_buffered_bytes >= len)
         rt->tcp_stream_buffered_bytes -= len;
     else
@@ -2005,7 +2048,7 @@ int udpc_hysteria_tcp_open(struct udpc_hysteria_client *client,
         udpc_hysteria_tcp_close(stream);
         return -1;
     }
-    message_len = read_be16(stream->rx_data + 5);
+    message_len = read_be16(stream->rx_data + stream->rx_off + 5);
     if (message_len > SIZE_MAX - 7u) {
         set_error(error, error_cap, "Hysteria TCP response message length overflow");
         udpc_hysteria_tcp_close(stream);
@@ -2016,7 +2059,8 @@ int udpc_hysteria_tcp_open(struct udpc_hysteria_client *client,
         udpc_hysteria_tcp_close(stream);
         return -1;
     }
-    if (udpc_decode_tcp_response(stream->rx_data, stream->rx_len, &response) != 0) {
+    if (udpc_decode_tcp_response(stream->rx_data + stream->rx_off,
+                                 stream->rx_len, &response) != 0) {
         set_error(error, error_cap, "decode Hysteria TCP connection response");
         udpc_hysteria_tcp_close(stream);
         return -1;
@@ -2173,7 +2217,7 @@ int udpc_hysteria_tcp_read(struct udpc_hysteria_tcp_stream *stream,
     }
 
     amount = stream->rx_len < buffer_cap ? stream->rx_len : buffer_cap;
-    memcpy(buffer, stream->rx_data, amount);
+    memcpy(buffer, stream->rx_data + stream->rx_off, amount);
     if (tcp_consume_rx(stream, amount, error, error_cap) != 0) return -1;
     *received = amount;
     rt->phase = "Hysteria TCP stream";
@@ -2208,7 +2252,7 @@ int udpc_hysteria_tcp_read_available(
         return 0;
     }
     amount = stream->rx_len < buffer_cap ? stream->rx_len : buffer_cap;
-    memcpy(buffer, stream->rx_data, amount);
+    memcpy(buffer, stream->rx_data + stream->rx_off, amount);
     if (tcp_consume_rx(stream, amount, error, error_cap) != 0) return -1;
     *received = amount;
     if (error != NULL && error_cap > 0) error[0] = '\0';
