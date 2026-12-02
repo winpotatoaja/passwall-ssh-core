@@ -200,7 +200,7 @@ fi
 "$TARGET_READELF" -l "$OUT_DIR/udpc-hysteria-socks5" | grep -q 'Requesting program interpreter'
 "$TARGET_READELF" -d "$OUT_DIR/udpc-hysteria-socks5" > "$OUT_DIR/dynamic-dependencies.txt"
 
-printf '%s\n' "== Build installable OpenWrt 25.12.5 x86_64 IPK =="
+printf '%s\n' "== Build installable OpenWrt 25.12.5 x86_64 APK =="
 PACKAGE_DIR="$SDK_ROOT/package/$PACKAGE_NAME"
 mkdir -p "$PACKAGE_DIR/files"
 cp "$OUT_DIR/udpc-hysteria-socks5" "$PACKAGE_DIR/files/"
@@ -211,18 +211,17 @@ test -e "$PACKAGE_DIR/files/libngtcp2.so.16"
 test -e "$PACKAGE_DIR/files/libngtcp2_crypto_gnutls.so.8"
 
 make -C "$SDK_ROOT" -j"$JOBS" "package/$PACKAGE_NAME/compile" V=s
-IPK_PATH=$(find "$SDK_ROOT/bin/packages" -type f -name "$PACKAGE_NAME"_*.ipk -print -quit)
-if [ -z "$IPK_PATH" ]; then
-    printf '%s\n' "ERROR: OpenWrt x86_64 IPK was not produced."
-    find "$SDK_ROOT/bin/packages" -type f -name '*.ipk' -print | tail -50
+APK_PATH=$(find "$SDK_ROOT/bin/packages" -type f -name "$PACKAGE_NAME"_*.apk -print -quit)
+if [ -z "$APK_PATH" ]; then
+    printf '%s\n' "ERROR: OpenWrt x86_64 APK was not produced."
+    find "$SDK_ROOT/bin/packages" -type f -name '*.apk' -print | tail -50
     false
 fi
-cp "$IPK_PATH" "$OUT_DIR/"
-printf 'OpenWrt package: %s\n' "$OUT_DIR/$(basename "$IPK_PATH")"
-ar t "$IPK_PATH" | tee "$OUT_DIR/ipk-archive-members.txt"
-CONTROL_MEMBER=$(ar t "$IPK_PATH" | grep '^control\.tar' | head -n 1)
+cp "$APK_PATH" "$OUT_DIR/"
+printf 'OpenWrt package: %s\n' "$OUT_DIR/$(basename "$APK_PATH")"
+file "$APK_PATH" | tee "$OUT_DIR/package-file-info.txt"
+test -s "$APK_PATH"
 test -n "$CONTROL_MEMBER"
-ar p "$IPK_PATH" "$CONTROL_MEMBER" | tar -tf - | tee "$OUT_DIR/ipk-control-files.txt"
 
 {
     printf '%s\n' "OpenWrt release: 25.12.5"
@@ -231,14 +230,14 @@ ar p "$IPK_PATH" "$CONTROL_MEMBER" | tar -tf - | tee "$OUT_DIR/ipk-control-files
     printf '%s\n' "Compiler: $TARGET_CC"
     printf '%s\n' "ngtcp2: $NGTCP2_VERSION (GnuTLS backend)"
     printf '%s\n' "Binary: udpc-hysteria-socks5"
-    printf '%s\n' "Package: $(basename "$IPK_PATH")"
+    printf '%s\n' "Package: $(basename "$APK_PATH")"
     printf '%s\n' "Runtime: not executed by this build-only workflow"
 } > "$OUT_DIR/BUILD_INFO.txt"
 
-printf '%s\n' "PASS: OpenWrt 25.12.5 x86_64 IPK produced."
+printf '%s\n' "PASS: OpenWrt 25.12.5 x86_64 APK produced."
 printf 'Binary size: '
 wc -c < "$OUT_DIR/udpc-hysteria-socks5"
 printf 'Package size: '
-wc -c < "$IPK_PATH"
+wc -c < "$APK_PATH"
 printf 'ELF interpreter and dependencies:\n'
 grep -E 'interpreter|NEEDED' "$OUT_DIR/dynamic-dependencies.txt" || true
