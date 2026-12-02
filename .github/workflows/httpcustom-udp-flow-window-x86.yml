@@ -2,6 +2,7 @@ name: HTTP Custom UDP — flow-window experiment / OpenWrt 25 x86_64
 # Dedicated x86_64 build; avoids running the unrelated MT7621 matrix.
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - 'experiment/httpcustom-udp-flow-window-test'
