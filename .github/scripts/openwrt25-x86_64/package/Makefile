@@ -21,6 +21,10 @@ CONNECT and UDP ASSOCIATE frontend. The ngtcp2 GnuTLS runtime libraries are
 bundled in this package; GnuTLS and OpenSSL are provided by OpenWrt packages.
 endef
 
+define Package/udpc-hysteria-socks5/conffiles
+/etc/udpc-hysteria-socks5.conf
+endef
+
 define Build/Prepare
 	mkdir -p $(PKG_BUILD_DIR)
 endef
@@ -32,7 +36,8 @@ define Build/Compile
 endef
 
 define Package/udpc-hysteria-socks5/install
-	$(INSTALL_DIR) $(1)/usr/bin $(1)/usr/lib
+	$(INSTALL_DIR) $(1)/usr/bin $(1)/usr/lib $(1)/etc
+	$(INSTALL_CONF) $(CURDIR)/files/udpc-hysteria-socks5.conf $(1)/etc/udpc-hysteria-socks5.conf
 	$(INSTALL_BIN) $(CURDIR)/files/udpc-hysteria-socks5 $(1)/usr/bin/udpc-hysteria-socks5
 	$(CP) $(CURDIR)/files/libngtcp2.so* $(1)/usr/lib/
 	$(CP) $(CURDIR)/files/libngtcp2_crypto_gnutls.so* $(1)/usr/lib/

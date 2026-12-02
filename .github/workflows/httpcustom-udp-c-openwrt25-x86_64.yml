@@ -7,6 +7,10 @@ on:
     paths:
       - '.github/workflows/httpcustom-udp-c-openwrt25-x86_64.yml'
       - '.github/scripts/openwrt25-x86_64/**'
+      - 'experiments/httpcustom-udp-c-port/cmd/**'
+      - 'experiments/httpcustom-udp-c-port/include/**'
+      - 'experiments/httpcustom-udp-c-port/src/**'
+      - 'experiments/httpcustom-udp-c-port/config/**'
   workflow_dispatch:
 
 permissions:
