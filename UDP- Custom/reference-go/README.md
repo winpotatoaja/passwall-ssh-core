@@ -135,7 +135,7 @@ Other optional settings: HC_UDP_SNI, HC_UDP_AUTH_FORMAT, HC_UDP_SEND_BPS, and HC
 
 ## GitHub Actions
 
-The workflow .github/workflows/httpcustom-udp-fastssh-test.yml runs on pushes to analysis/httpcustom-udp-prototype-stage1 only. It uses repository secrets HC_UDP_USERNAME and HC_UDP_PASSWORD, verifies them without printing their values, runs race-enabled unit tests, go vet, go build, and the live probe. It does not run for pushes to main.
+The workflow .github/workflows/httpcustom-udp-fastssh-test.yml is available through manual GitHub Actions dispatch. It uses repository secrets HC_UDP_USERNAME and HC_UDP_PASSWORD, verifies them without printing their values, runs race-enabled unit tests, go vet, go build, and the live probe. It is manual-only to avoid consuming Actions quota on every push.
 
 ## Build and unit tests
 
