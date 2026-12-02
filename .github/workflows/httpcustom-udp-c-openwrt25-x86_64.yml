@@ -47,7 +47,7 @@ jobs:
           set -eu
           OUT="experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64"
           BIN="$OUT/udpc-hysteria-socks5"
-          APK=$(find "$OUT" -maxdepth 1 -type f -name 'udpc-hysteria-socks5_*.apk' -print -quit)
+          APK=$(find "$OUT" -maxdepth 1 -type f -name 'udpc-hysteria-socks5-*.apk' -print -quit)
           test -s "$BIN"
           test -s "$APK"
           file "$BIN"
