@@ -52,7 +52,6 @@ jobs:
           BIN="experiments/httpcustom-udp-c-port/.build/openwrt-mt7621/udpc-hysteria-socks5"
           test -s "$BIN"
           file "$BIN"
-          grep -q 'Class:.*ELF32' experiments/httpcustom-udp-c-port/.build/openwrt-mt7621/BUILD_INFO.txt || true
           cat experiments/httpcustom-udp-c-port/.build/openwrt-mt7621/BUILD_INFO.txt
           cat experiments/httpcustom-udp-c-port/.build/openwrt-mt7621/dynamic-dependencies.txt
 

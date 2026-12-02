@@ -31,14 +31,15 @@ HOST_PKG_CONFIG=$(command -v pkg-config)
 test -x "$TARGET_CC"
 test -x "$TARGET_READELF"
 test -d "$SYSROOT"
+test -f "$SDK_ROOT/.config"
 
 mkdir -p "$OUT_DIR" "$DEPS_DIR"
 
 printf '%s\n' "== OpenWrt SDK: 24.10.6 / ramips-mt7621 / mipsel_24kc =="
-printf '%s\n' "== Enable target development libraries =="
 if [ ! -f "$SDK_ROOT/package/feeds/packages/gnutls/Makefile" ]; then
     (cd "$SDK_ROOT" && ./scripts/feeds update packages && ./scripts/feeds install -p packages gnutls gettext-full)
 fi
+test -f "$SDK_ROOT/package/feeds/packages/gnutls/Makefile"
 
 cat >> "$SDK_ROOT/.config" <<'CONFIG'
 CONFIG_PACKAGE_libgmp=y
@@ -46,63 +47,21 @@ CONFIG_PACKAGE_libnettle=y
 CONFIG_PACKAGE_libgnutls=y
 CONFIG_GNUTLS_ALPN=y
 CONFIG_PACKAGE_libopenssl=y
-CONFIG_PACKAGE_libatomic=y
-CONFIG_PACKAGE_libgcc=y
-CONFIG_PACKAGE_libpthread=y
-CONFIG_PACKAGE_libstdcpp=n
-CONFIG_PACKAGE_libopenssl-conf=n
-CONFIG_PACKAGE_libopenssl-util=n
 CONFIG_OPENSSL_WITH_ASM=y
 CONFIG_OPENSSL_WITH_TLS13=y
 CONFIG_OPENSSL_WITH_CHACHA_POLY1305=y
 CONFIG_OPENSSL_PREFER_CHACHA_OVER_GCM=y
-CONFIG_LIBNETTLE_MINI=n
-CONFIG_GNUTLS_PKCS11=n
-CONFIG_GNUTLS_EXT_LIBTASN1=n
-CONFIG_GNUTLS_TPM=n
-CONFIG_GNUTLS_CRYPTODEV=n
-CONFIG_PACKAGE_libgnutls-dane=n
-CONFIG_PACKAGE_gnutls-utils=n
-CONFIG_PACKAGE_certtool=n
-CONFIG_PACKAGE_libgnutls-dane=n
-CONFIG_PACKAGE_libopenssl-legacy=n
-CONFIG_PACKAGE_libopenssl-conf=n
-CONFIG_PACKAGE_openssl-util=n
-CONFIG_PACKAGE_libopenssl-afalg=n
-CONFIG_PACKAGE_libopenssl-devcrypto=n
-CONFIG_PACKAGE_libopenssl-padlock=n
-CONFIG_PACKAGE_libopenssl-conf=n
-CONFIG_PACKAGE_libopenssl-legacy=n
-CONFIG_PACKAGE_libopenssl-util=n
-CONFIG_PACKAGE_libopenssl=n
-CONFIG_PACKAGE_libgnutls=n
-CONFIG_PACKAGE_libnettle=n
-CONFIG_PACKAGE_libgmp=n
-CONFIG_PACKAGE_libatomic=n
-CONFIG_PACKAGE_libgcc=n
-CONFIG_PACKAGE_libpthread=n
-CONFIG_PACKAGE_libstdcpp=n
-CONFIG_PACKAGE_libopenssl=y
-CONFIG_PACKAGE_libgnutls=y
-CONFIG_PACKAGE_libnettle=y
-CONFIG_PACKAGE_libgmp=y
-CONFIG_PACKAGE_libatomic=y
-CONFIG_PACKAGE_libgcc=y
-CONFIG_PACKAGE_libpthread=y
-CONFIG_OPENSSL_ENGINE=n
-CONFIG_OPENSSL_SMALL_FOOTPRINT=n
-CONFIG_LIBNETTLE_MINI=n
-CONFIG_GNUTLS_ALPN=y
-CONFIG_PACKAGE_libgnutls-dane=n
-CONFIG_PACKAGE_libgnutls=y
-CONFIG_PACKAGE_libopenssl=y
-CONFIG_PACKAGE_libnettle=y
-CONFIG_PACKAGE_libgmp=y
-CONFIG_PACKAGE_libatomic=y
+# CONFIG_LIBNETTLE_MINI is not set
+# CONFIG_GNUTLS_PKCS11 is not set
+# CONFIG_GNUTLS_EXT_LIBTASN1 is not set
+# CONFIG_GNUTLS_TPM is not set
+# CONFIG_GNUTLS_CRYPTODEV is not set
+# CONFIG_PACKAGE_libgnutls-dane is not set
+# CONFIG_OPENSSL_ENGINE is not set
 CONFIG
 (cd "$SDK_ROOT" && make defconfig)
 
-printf '%s\n' "== Build target crypto dependencies into the SDK staging sysroot =="
+printf '%s\n' "== Build OpenWrt target crypto development dependencies =="
 make -C "$SDK_ROOT" -j"$JOBS" package/libs/gmp/compile V=s
 make -C "$SDK_ROOT" -j"$JOBS" package/libs/nettle/compile V=s
 make -C "$SDK_ROOT" -j"$JOBS" package/libs/openssl/compile V=s
@@ -131,6 +90,8 @@ export PKG_CONFIG_LIBDIR="$SYSROOT/usr/lib/pkgconfig:$SYSROOT/usr/share/pkgconfi
 export PKG_CONFIG_PATH="$PKG_CONFIG_LIBDIR"
 export CFLAGS="-Os -pipe"
 export LDFLAGS="-L$SYSROOT/usr/lib -Wl,-rpath-link,$SYSROOT/usr/lib"
+
+"$HOST_PKG_CONFIG" --modversion gnutls
 
 cmake -S "$NGTCP2_SOURCE" -B "$NGTCP2_BUILD" \
     -DCMAKE_BUILD_TYPE=Release \
@@ -163,7 +124,6 @@ cmake --build "$NGTCP2_BUILD" --parallel "$JOBS"
 cmake --install "$NGTCP2_BUILD"
 
 printf '%s\n' "== Cross-compile the native C SOCKS5 frontend =="
-mkdir -p "$OUT_DIR"
 "$TARGET_CC" \
     -I"$ROOT_DIR/include" \
     -I"$SYSROOT/usr/include" \
