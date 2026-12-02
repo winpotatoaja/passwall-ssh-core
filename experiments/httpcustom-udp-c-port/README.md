@@ -1,4 +1,4 @@
-# HTTP Custom UDP Custom — C port (Stage 5: QUIC DATAGRAM)
+# HTTP Custom UDP Custom — C port (Stage 6: TCP streams)
 
 This branch is a staged C migration. The Go prototype remains the protocol
 reference and must not be replaced until the C client passes the same live
@@ -29,6 +29,7 @@ API expected by ngtcp2's OpenSSL backend.
 - Live DNS probes through the UDP association to 1.1.1.1:53, including a fragmented 1,187-byte TXT response and `google.com A` comparisons without EDNS and with EDNS but no options.
 - A public UDP echo diagnostic comparing the Go reference with C using deterministic printable-ASCII payloads.
 - A configurable Hysteria UDP wire-size cap for controlled fragmentation tests; zero retains the conservative default cap.
+- Native Hysteria TCP forwarding on independent QUIC bidirectional streams, including the 7-byte TCP response header, bounded receive buffering, ACK-owned send buffers, and write-side FIN (half-close).
 
 ## Build and test
 
@@ -38,7 +39,7 @@ From this directory:
     make test
     make -f quic.mk test-quic
     make -f quic-runtime.mk build-quic-handshake test-quic-transport
-    make -f quic-runtime.mk build-hysteria-connect build-hello-dump build-hysteria-dns
+    make -f quic-runtime.mk build-hysteria-connect build-hello-dump build-hysteria-dns build-hysteria-tcp-echo
     make -f quic-runtime.mk test-hysteria-client test-hysteria-datagram
 
 For the live DNS probe, set HC_UDP_SERVER, HC_UDP_PORTS, HC_UDP_USERNAME,
@@ -74,8 +75,8 @@ long-duration stability.
 - Outbound client-to-server Hysteria fragmentation is live-verified for a
 900-byte UDP Echo payload forced into two fragments. NTP/STUN round-trips,
 TCP streams, and SOCKS5 remain pending.
-- TCP Hysteria streams and bidirectional relay.
-- Local SOCKS5 frontend in C.
+- C TCP forwarding stream is now implemented and live-tested with an HTTP request to example.com:80, including client half-close and remote response/FIN.
+- Local SOCKS5 frontend in C; it will reuse the new TCP stream API in the next stage.
 - OpenWrt MT7621 cross-build, runtime packaging, and x86 runtime checks.
 - Physical-router tests after CI checks pass.
 

@@ -40,7 +40,7 @@ jobs:
         working-directory: experiments/httpcustom-udp-c-port
         run: |
           make -f quic-runtime.mk build-quic-handshake test-quic-transport
-          make -f quic-runtime.mk build-hysteria-connect build-hello-dump build-hysteria-dns build-hysteria-udp-echo build-datagram-dump test-hysteria-client test-hysteria-datagram
+          make -f quic-runtime.mk build-hysteria-connect build-hello-dump build-hysteria-dns build-hysteria-udp-echo build-hysteria-tcp-echo build-datagram-dump test-hysteria-client test-hysteria-datagram
       - name: Test live QUIC TLS handshake against FastSSH
         working-directory: experiments/httpcustom-udp-c-port
         timeout-minutes: 1
@@ -150,6 +150,20 @@ jobs:
           HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
         run: |
           timeout 35s .build/udpc-hysteria-dns
+      - name: Test native Hysteria bidirectional TCP stream and half-close
+        working-directory: experiments/httpcustom-udp-c-port
+        timeout-minutes: 1
+        env:
+          HC_UDP_SERVER: "23.158.72.132"
+          HC_UDP_PORTS: "1-65535"
+          HC_UDP_ALLOW_INSECURE: "true"
+          HC_UDP_SEND_BPS: "10000000"
+          HC_UDP_RECV_BPS: "10000000"
+          HC_UDP_TCP_HOST: "example.com"
+          HC_UDP_USERNAME: ${{ secrets.HC_UDP_USERNAME }}
+          HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
+        run: |
+          timeout 30s .build/udpc-hysteria-tcp-echo
       - name: Run address and undefined-behavior sanitizers on protocol codecs
         working-directory: experiments/httpcustom-udp-c-port
         run: |

@@ -54,6 +54,7 @@ struct udpc_hysteria_transport_stats {
 };
 
 struct udpc_hysteria_client;
+struct udpc_hysteria_tcp_stream;
 struct udpc_hysteria_config {
     struct udpc_quic_handshake_config transport;
     const char *username;
@@ -94,6 +95,27 @@ int udpc_hysteria_receive_udp(struct udpc_hysteria_client *client,
                               unsigned int timeout_ms,
                               struct udpc_udp_datagram *result,
                               char *error, size_t error_cap);
+
+/* Open one native Hysteria bidirectional TCP forwarding stream. */
+int udpc_hysteria_tcp_open(struct udpc_hysteria_client *client,
+                           const char *host, uint16_t port,
+                           struct udpc_hysteria_tcp_stream **stream_out,
+                           char *error, size_t error_cap);
+/* Write application bytes; send buffers remain alive until QUIC ACKs them. */
+int udpc_hysteria_tcp_write(struct udpc_hysteria_tcp_stream *stream,
+                            const uint8_t *data, size_t data_len,
+                            char *error, size_t error_cap);
+/* Send FIN on the write side while leaving the receive side open. */
+int udpc_hysteria_tcp_close_write(struct udpc_hysteria_tcp_stream *stream,
+                                  char *error, size_t error_cap);
+/* Read available bytes. eof is set when the peer has closed its write side. */
+int udpc_hysteria_tcp_read(struct udpc_hysteria_tcp_stream *stream,
+                           unsigned int timeout_ms,
+                           uint8_t *buffer, size_t buffer_cap,
+                           size_t *received, int *eof,
+                           char *error, size_t error_cap);
+/* Reset both directions and release the application stream handle. */
+void udpc_hysteria_tcp_close(struct udpc_hysteria_tcp_stream *stream);
 #ifdef __cplusplus
 }
 #endif
