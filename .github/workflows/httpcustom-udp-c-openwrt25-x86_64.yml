@@ -1,0 +1,73 @@
+name: HTTP Custom UDP — OpenWrt 25.12.5 x86_64 build
+
+on:
+  push:
+    branches:
+      - experiment/httpcustom-udp-c-port
+    paths:
+      - '.github/workflows/httpcustom-udp-c-openwrt25-x86_64.yml'
+      - '.github/scripts/openwrt25-x86_64/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-openwrt25-x86_64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake curl file pkg-config zstd
+
+      - name: Download and verify official OpenWrt 25.12.5 x86/64 SDK
+        run: |
+          set -eu
+          SDK_URL="https://downloads.openwrt.org/releases/25.12.5/targets/x86/64/openwrt-sdk-25.12.5-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst"
+          SDK_SHA256="0c8df0151a1e88feb7c03d694d61f6a18d51872815b7c811d76e2b77504d5e9c"
+          SDK_ARCHIVE="$RUNNER_TEMP/openwrt-sdk-25.12.5-x86_64.tar.zst"
+          SDK_ROOT="$RUNNER_TEMP/openwrt-sdk-25.12.5-x86_64"
+          curl -fL --retry 3 "$SDK_URL" -o "$SDK_ARCHIVE"
+          printf '%s  %s\n' "$SDK_SHA256" "$SDK_ARCHIVE" | sha256sum -c -
+          mkdir -p "$SDK_ROOT"
+          tar --zstd -xf "$SDK_ARCHIVE" --strip-components=1 -C "$SDK_ROOT"
+          echo "OPENWRT_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+      - name: Build native C SOCKS5 IPK for OpenWrt 25.12.5 x86_64
+        run: .github/scripts/openwrt25-x86_64/build.sh
+        env:
+          JOBS: "4"
+
+      - name: Verify x86_64 binary and IPK metadata
+        run: |
+          set -eu
+          OUT="experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64"
+          BIN="$OUT/udpc-hysteria-socks5"
+          IPK=$(find "$OUT" -maxdepth 1 -type f -name 'udpc-hysteria-socks5_*.ipk' -print -quit)
+          test -s "$BIN"
+          test -s "$IPK"
+          file "$BIN"
+          readelf -h "$BIN" | grep -E 'Class:|Machine:'
+          readelf -l "$BIN" | grep 'Requesting program interpreter'
+          cat "$OUT/BUILD_INFO.txt"
+          cat "$OUT/dynamic-dependencies.txt"
+          cat "$OUT/ipk-archive-members.txt"
+          cat "$OUT/ipk-control-files.txt"
+          sha256sum "$BIN" "$IPK"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: udpc-hysteria-socks5-openwrt-25.12.5-x86_64
+          path: |
+            experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/udpc-hysteria-socks5
+            experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/udpc-hysteria-socks5_*.ipk
+            experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/BUILD_INFO.txt
+            experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/dynamic-dependencies.txt
+            experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/ipk-archive-members.txt
+            experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/ipk-control-files.txt
+          if-no-files-found: error
+          retention-days: 14
