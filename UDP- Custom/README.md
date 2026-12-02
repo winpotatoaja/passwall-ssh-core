@@ -1,8 +1,8 @@
-# HTTP Custom UDP Custom — C port (Stage 7: native SOCKS5)
+# HTTP Custom UDP Custom — native C client
 
-This branch is a staged C migration. The Go prototype remains the protocol
-reference and must not be replaced until the C client passes the same live
-FastSSH payload and SOCKS5 tests.
+This directory contains the standalone native C implementation of HTTP Custom UDP Custom.
+The Go protocol reference is retained under `reference-go/` for interoperability tests.
+This project is separate from the production Passwall-SSH core and is not integrated into Passwall.
 
 ## Backend
 
@@ -76,14 +76,14 @@ or long-duration stability.
 
 ## Stage 8 — OpenWrt MT7621 cross-build
 
-The dedicated `.github/workflows/httpcustom-udp-c-mt7621.yml` workflow uses the
+The `.github/workflows/httpcustom-udp-c-build.yml` workflow uses the
 official OpenWrt 24.10.6 SDK for `ramips/mt7621` (`mipsel_24kc`). It builds the
 target GnuTLS and OpenSSL development dependencies, compiles pinned ngtcp2
 1.7.0 with its GnuTLS crypto backend, then cross-compiles the native C SOCKS5
 frontend. The workflow verifies the resulting ELF architecture and dynamic
 dependencies and publishes the binary as a CI artifact.
 
-The build now also emits an installable `udpc-hysteria-socks5` IPK.
+The build also emits an installable `udp-custom` IPK.
 The package includes the pinned ngtcp2 1.7.0 GnuTLS backend shared libraries
 and declares OpenWrt `libgnutls` and `libopenssl` runtime dependencies.
 The workflow checks the IPK archive/control metadata and runs the compiled
@@ -108,37 +108,55 @@ SessionID matching, and DNS response validation. It does not prove general
 UDP interoperability for every destination, larger inbound fragmentation from the live peer, TCP forwarding, SOCKS5 operation, throughput, or
 long-duration stability.
 
-## Stage 9 — bounded QUIC TCP receive-window experiment
+## Receive-window and abort-recovery validation
 
-This branch isolates a receive-flow-control experiment based on the observed
-single-stream and two-stream SOCKS5 throughput results.
+The tested x86_64 build includes the following changes:
 
-- The client-advertised receive limit for locally initiated bidirectional TCP
-  streams is increased from 256 KiB to 1 MiB.
-- The connection-level receive limit is increased from 1 MiB to 4 MiB.
-- Application receive-buffer limits are matched to those values: 1 MiB per
-  stream and 4 MiB total.
-- ngtcp2 stream and connection receive-window auto-tuning remains disabled, so
-  the experiment uses fixed, explicit limits.
-- The TCP receive buffer uses a read offset and compacts only when its tail
-  space is exhausted, rather than moving the remaining bytes on every read.
+- Client-advertised receive window for locally initiated bidirectional TCP
+  streams: 1 MiB.
+- Connection-level receive window: 4 MiB.
+- Application receive-buffer limits matched to 1 MiB per stream and 4 MiB total.
+- ngtcp2 receive-window auto-tuning remains disabled for this fixed-window test.
+- TCP stream receive buffering uses a read offset and compacts only when required.
+- When a SOCKS client aborts a download, unread bytes already transferred into
+  the application-owned stream buffer are accounted for and returned as
+  connection-level flow-control credit before the stream state is released.
+- The runtime diagnostic `quic_abandoned_rx_bytes` reports bytes discarded
+  during aborted streams.
 
-This is an experiment, not a release or deployment candidate. It has not yet
-proven a throughput improvement or runtime stability. Compare the same
-Account A endpoint and download URL against the parent branch, first with one
-stream and then with two simultaneous streams. OpenWrt x86_64 runtime results
-must be reviewed before considering the MT7621 target; no physical MT7621
-runtime pass is implied.
+### OpenWrt x86_64 runtime evidence
+
+Testing was performed on OpenWrt 25.12.5 x86_64 using FastSSH Account A and
+the same 10 MiB download endpoint:
+
+- Single-stream throughput reached approximately 1.27 MB/s (about 10.2 Mbps).
+- Ten sequential 10 MiB downloads completed in one process (100 MiB total),
+  averaging approximately 9.5 Mbps. All ten transfers succeeded and final
+  diagnostics reported zero active TCP streams and empty receive/pending buffers.
+- The abort-recovery endurance test completed three rounds, each with five
+  intentional 3-second aborts followed by one complete 10 MiB recovery
+  download. All 15 aborts and all three recovery downloads behaved as expected.
+- Final endurance diagnostics reported zero active streams, zero QUIC receive
+  buffer, zero pending SOCKS bytes, and matching received/read/abandoned byte
+  accounting.
+
+These are runtime results for the tested x86_64 device and FastSSH endpoint.
+They do not establish physical MT7621 performance or compatibility. JantitVPN
+Account B also showed substantially lower throughput to the same mirror during
+a separate test; that result is treated as an endpoint/path performance
+difference, not evidence of a C build or protocol failure.
 
 ## Remaining work
 
 - Outbound client-to-server Hysteria fragmentation is live-verified for a
 900-byte UDP Echo payload forced into two fragments. NTP/STUN tests remain pending.
-- C TCP forwarding and native SOCKS5 TCP CONNECT/UDP ASSOCIATE now have live CI
-coverage. IPv6 local UDP relay, high concurrency, throughput, and long-duration
-stability remain unverified.
-- OpenWrt runtime packaging and x86 runtime checks; the Stage 8 cross-build does not prove runtime behavior.
-- Physical-router tests after CI checks pass.
+- C TCP forwarding and native SOCKS5 TCP CONNECT/UDP ASSOCIATE have live CI
+coverage. IPv6 local UDP relay and broader multi-peer concurrency remain to be
+validated.
+- The receive-window and abort-recovery changes passed the described x86_64
+runtime tests; these results do not replace OpenWrt MT7621 cross-build checks
+or physical-router runtime validation.
+- Physical MT7621 tests remain pending.
 
 Do not deploy this stage into Passwall or replace the Go prototype.
 
