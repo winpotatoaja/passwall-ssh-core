@@ -1,25 +1,5 @@
-name: HTTP Custom UDP — OpenWrt 24 + 25 builds
-# Build both target packages whenever native transport diagnostics change.
-
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - '.github/workflows/httpcustom-udp-c-build.yml'
-      - 'UDP- Custom/scripts/openwrt25-x86_64/**'
-      - 'UDP- Custom/cmd/**'
-      - 'UDP- Custom/include/**'
-      - 'UDP- Custom/src/**'
-      - 'UDP- Custom/config/**'
-      - 'UDP- Custom/scripts/build-openwrt-mt7621.sh'
-      - 'UDP- Custom/openwrt-package/Makefile'
   workflow_dispatch:
-
-concurrency:
-  group: udp-custom-openwrt-build-${{ github.ref }}
-  cancel-in-progress: true
-
 permissions:
   contents: read
 
