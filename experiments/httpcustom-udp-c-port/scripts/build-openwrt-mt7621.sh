@@ -58,6 +58,27 @@ if [ ! -d "$SYSROOT" ]; then
 fi
 
 mkdir -p "$OUT_DIR" "$DEPS_DIR"
+
+OPENWRT_SOURCE_ROOT="$DEPS_DIR/openwrt-source-24.10.6"
+if [ ! -f "$OPENWRT_SOURCE_ROOT/package/libs/gmp/Makefile" ] ||
+   [ ! -f "$OPENWRT_SOURCE_ROOT/package/libs/nettle/Makefile" ] ||
+   [ ! -f "$OPENWRT_SOURCE_ROOT/package/libs/openssl/Makefile" ] ||
+   [ ! -f "$OPENWRT_SOURCE_ROOT/include/openssl-module.mk" ]; then
+    rm -rf "$OPENWRT_SOURCE_ROOT"
+    git clone --depth 1 --filter=blob:none --sparse --branch v24.10.6 \
+        https://github.com/openwrt/openwrt.git "$OPENWRT_SOURCE_ROOT"
+    git -C "$OPENWRT_SOURCE_ROOT" sparse-checkout set \
+        package/libs/gmp package/libs/nettle package/libs/openssl include
+fi
+printf 'OpenWrt recipe source: '
+git -C "$OPENWRT_SOURCE_ROOT" log -1 --format='%h %s'
+mkdir -p "$SDK_ROOT/package/libs" "$SDK_ROOT/include"
+rm -rf "$SDK_ROOT/package/libs/gmp" "$SDK_ROOT/package/libs/nettle" "$SDK_ROOT/package/libs/openssl"
+cp -a "$OPENWRT_SOURCE_ROOT/package/libs/gmp" "$SDK_ROOT/package/libs/"
+cp -a "$OPENWRT_SOURCE_ROOT/package/libs/nettle" "$SDK_ROOT/package/libs/"
+cp -a "$OPENWRT_SOURCE_ROOT/package/libs/openssl" "$SDK_ROOT/package/libs/"
+cp "$OPENWRT_SOURCE_ROOT/include/openssl-module.mk" "$SDK_ROOT/include/"
+
 if [ ! -f "$SDK_ROOT/package/feeds/packages/gnutls/Makefile" ]; then
     (cd "$SDK_ROOT" && ./scripts/feeds update packages && ./scripts/feeds install -p packages gnutls gettext-full)
 fi
@@ -87,6 +108,7 @@ printf '%s\n' "== Build OpenWrt target crypto development dependencies =="
 make -C "$SDK_ROOT" -j"$JOBS" package/libs/gmp/compile V=s
 make -C "$SDK_ROOT" -j"$JOBS" package/libs/nettle/compile V=s
 make -C "$SDK_ROOT" -j"$JOBS" package/libs/openssl/compile V=s
+make -C "$SDK_ROOT" -j"$JOBS" package/feeds/packages/gettext-full/host/compile V=s
 make -C "$SDK_ROOT" -j"$JOBS" package/feeds/packages/gnutls/compile V=s
 
 test -f "$SYSROOT/usr/include/gnutls/gnutls.h"
