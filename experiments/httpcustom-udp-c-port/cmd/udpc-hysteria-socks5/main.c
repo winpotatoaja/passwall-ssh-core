@@ -9,7 +9,7 @@
 #include <string.h>
 #include <stdint.h>
 
-#define DEFAULT_CONFIG_FILE "/etc/udpc-hysteria-socks5.conf"
+#define DEFAULT_CONFIG_FILE "/etc/udp-custom.conf"
 
 struct app_config {
     char server[256];
@@ -229,7 +229,41 @@ static int publish_env(const char *key, const char *value,
     return -1;
 }
 
-int main(void)
+static const char *config_path_from_args(int argc, char **argv)
+{
+    const char *path = DEFAULT_CONFIG_FILE;
+    int i;
+
+    for (i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+            printf("Usage: udp-custom [-c CONFIG_FILE]\n");
+            printf("Default config: %s\n", DEFAULT_CONFIG_FILE);
+            exit(0);
+        }
+        if (strcmp(argv[i], "-c") == 0 || strcmp(argv[i], "--config") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "ERROR: %s requires a config file path\n", argv[i]);
+                return NULL;
+            }
+            path = argv[++i];
+            continue;
+        }
+        if (strncmp(argv[i], "--config=", 9) == 0) {
+            path = argv[i] + 9;
+            if (!*path) {
+                fprintf(stderr, "ERROR: --config requires a config file path\n");
+                return NULL;
+            }
+            continue;
+        }
+        fprintf(stderr, "ERROR: unknown argument: %s\n", argv[i]);
+        fprintf(stderr, "Usage: udp-custom [-c CONFIG_FILE]\n");
+        return NULL;
+    }
+    return path;
+}
+
+int main(int argc, char **argv)
 {
     struct app_config config;
     struct udpc_hysteria_config client_config;
@@ -239,8 +273,12 @@ int main(void)
     char error[512];
     char send_bps[32];
     char recv_bps[32];
+    const char *config_path = config_path_from_args(argc, argv);
 
-    if (load_config(DEFAULT_CONFIG_FILE, &config, error, sizeof(error)) != 0) {
+    if (!config_path)
+        return 2;
+
+    if (load_config(config_path, &config, error, sizeof(error)) != 0) {
         fprintf(stderr, "ERROR: %s\n", error);
         return 2;
     }
