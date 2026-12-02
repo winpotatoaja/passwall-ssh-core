@@ -150,7 +150,7 @@ jobs:
           HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
         run: |
           timeout 35s .build/udpc-hysteria-dns
-      - name: Test native Hysteria bidirectional TCP stream and half-close
+      - name: Test native Hysteria bidirectional TCP stream (Go-compatible HTTP probe)
         working-directory: experiments/httpcustom-udp-c-port
         timeout-minutes: 1
         env:

@@ -29,7 +29,7 @@ API expected by ngtcp2's OpenSSL backend.
 - Live DNS probes through the UDP association to 1.1.1.1:53, including a fragmented 1,187-byte TXT response and `google.com A` comparisons without EDNS and with EDNS but no options.
 - A public UDP echo diagnostic comparing the Go reference with C using deterministic printable-ASCII payloads.
 - A configurable Hysteria UDP wire-size cap for controlled fragmentation tests; zero retains the conservative default cap.
-- Native Hysteria TCP forwarding on independent QUIC bidirectional streams, including the 7-byte TCP response header, bounded receive buffering, ACK-owned send buffers, and write-side FIN (half-close).
+- Native Hysteria TCP forwarding on independent QUIC bidirectional streams, including the 7-byte TCP response header, bounded receive buffering, ACK-owned send buffers, and a write-side FIN API.
 
 ## Build and test
 
@@ -62,7 +62,7 @@ DNS resolver and timed out under both Go and C; those outcomes are invalid
 evidence about Hysteria fragmentation. See
 https://www.rfc-editor.org/rfc/rfc7830.html.
 
-## What Stage 5 proves — and does not prove
+## What the current UDP stage proves — and does not prove
 
 A successful live DNS run proves one real Hysteria UDP DATAGRAM round-trip
 through the selected FastSSH endpoint, including authentication, association,
@@ -73,9 +73,10 @@ long-duration stability.
 ## Remaining work
 
 - Outbound client-to-server Hysteria fragmentation is live-verified for a
-900-byte UDP Echo payload forced into two fragments. NTP/STUN round-trips,
-TCP streams, and SOCKS5 remain pending.
-- C TCP forwarding stream is now implemented and live-tested with an HTTP request to example.com:80, including client half-close and remote response/FIN.
+900-byte UDP Echo payload forced into two fragments. NTP/STUN round-trips and
+the local C SOCKS5 frontend remain pending.
+- C TCP forwarding stream is implemented. Its live test mirrors the Go reference
+HTTP HEAD flow and does not send client FIN before reading the response.
 - Local SOCKS5 frontend in C; it will reuse the new TCP stream API in the next stage.
 - OpenWrt MT7621 cross-build, runtime packaging, and x86 runtime checks.
 - Physical-router tests after CI checks pass.
