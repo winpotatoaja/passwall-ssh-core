@@ -120,7 +120,7 @@ static void s5_log_quic_stats(struct udpc_hysteria_client*client,uint64_t start_
         "pending_now=%llu pending_peak=%llu send_calls=%llu send_eagain=%llu "
         "send_partial=%llu send_errors=%llu pending_hold_avg/max_ms=%.3f/%.3f "
         "pending_hold_batches=%llu local_to_quic_bytes=%llu "
-        "loop_iterations=%llu poll_wakeups=%llu poll_timeouts=%llu poll_wait_ms=%.3f\\n",
+        "loop_iterations=%llu poll_wakeups=%llu poll_timeouts=%llu poll_wait_ms=%.3f\n",
         sample,(unsigned long long)elapsed_ms,
         (unsigned long long)st.tcp_stream_rx_bytes,
         (unsigned long long)st.tcp_stream_rx_callbacks,
