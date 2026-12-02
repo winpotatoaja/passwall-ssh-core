@@ -14,7 +14,7 @@ NGTCP2_SHA256=e07c79090f96f6738fabab2129657c53f0cc05164de3662592581ca5425617b1
 NGTCP2_ARCHIVE="$DEPS_DIR/ngtcp2-$NGTCP2_VERSION.tar.xz"
 NGTCP2_SOURCE="$DEPS_DIR/ngtcp2-$NGTCP2_VERSION"
 NGTCP2_BUILD="$DEPS_DIR/ngtcp2-build"
-PACKAGE_NAME=udpc-hysteria-socks5
+PACKAGE_NAME=udp-custom
 
 printf '%s\n' "== OpenWrt SDK: 25.12.5 / x86/64 =="
 printf 'SDK root: %s\n' "$SDK_ROOT"
@@ -107,7 +107,7 @@ CONFIG_OPENSSL_PREFER_CHACHA_OVER_GCM=y
 # CONFIG_GNUTLS_CRYPTODEV is not set
 # CONFIG_PACKAGE_libgnutls-dane is not set
 # CONFIG_OPENSSL_ENGINE is not set
-CONFIG_PACKAGE_udpc-hysteria-socks5=y
+CONFIG_PACKAGE_udp-custom=y
 CONFIG
 (cd "$SDK_ROOT" && make defconfig)
 
@@ -185,30 +185,30 @@ printf '%s\n' "== Cross-compile the native C SOCKS5 frontend =="
     "$PROJECT_DIR/src/quic_gnutls_tls.c" \
     "$PROJECT_DIR/src/quic_transport.c" \
     "$PROJECT_DIR/src/socks5.c" \
-    "$PROJECT_DIR/cmd/udpc-hysteria-socks5/main.c" \
+    "$PROJECT_DIR/cmd/udp-custom/main.c" \
     -L"$SYSROOT/usr/lib" \
     -Wl,-rpath-link,"$SYSROOT/usr/lib" \
     -Wl,-z,relro -Wl,-z,now \
     -lngtcp2_crypto_gnutls -lngtcp2 -lgnutls -lcrypto \
-    -o "$OUT_DIR/udpc-hysteria-socks5"
+    -o "$OUT_DIR/udp-custom"
 
 if [ -x "$TARGET_STRIP" ]; then
-    "$TARGET_STRIP" --strip-unneeded "$OUT_DIR/udpc-hysteria-socks5"
+    "$TARGET_STRIP" --strip-unneeded "$OUT_DIR/udp-custom"
 fi
-"$TARGET_READELF" -h "$OUT_DIR/udpc-hysteria-socks5" | grep -q 'Class:.*ELF64'
-"$TARGET_READELF" -h "$OUT_DIR/udpc-hysteria-socks5" | grep -q 'Machine:.*X86-64'
-"$TARGET_READELF" -l "$OUT_DIR/udpc-hysteria-socks5" | grep -q 'Requesting program interpreter'
-"$TARGET_READELF" -d "$OUT_DIR/udpc-hysteria-socks5" > "$OUT_DIR/dynamic-dependencies.txt"
+"$TARGET_READELF" -h "$OUT_DIR/udp-custom" | grep -q 'Class:.*ELF64'
+"$TARGET_READELF" -h "$OUT_DIR/udp-custom" | grep -q 'Machine:.*X86-64'
+"$TARGET_READELF" -l "$OUT_DIR/udp-custom" | grep -q 'Requesting program interpreter'
+"$TARGET_READELF" -d "$OUT_DIR/udp-custom" > "$OUT_DIR/dynamic-dependencies.txt"
 
 printf '%s\n' "== Build installable OpenWrt 25.12.5 x86_64 APK =="
 PACKAGE_DIR="$SDK_ROOT/package/$PACKAGE_NAME"
 mkdir -p "$PACKAGE_DIR/files"
-cp "$OUT_DIR/udpc-hysteria-socks5" "$PACKAGE_DIR/files/"
-cp "$PROJECT_DIR/config/udpc-hysteria-socks5.conf.example" "$PACKAGE_DIR/files/udpc-hysteria-socks5.conf"
+cp "$OUT_DIR/udp-custom" "$PACKAGE_DIR/files/"
+cp "$PROJECT_DIR/config/udp-custom.conf.example" "$PACKAGE_DIR/files/udp-custom.conf"
 cp -a "$SYSROOT/usr/lib/libngtcp2.so"* "$PACKAGE_DIR/files/"
 cp -a "$SYSROOT/usr/lib/libngtcp2_crypto_gnutls.so"* "$PACKAGE_DIR/files/"
-test -s "$PACKAGE_DIR/files/udpc-hysteria-socks5"
-test -s "$PACKAGE_DIR/files/udpc-hysteria-socks5.conf"
+test -s "$PACKAGE_DIR/files/udp-custom"
+test -s "$PACKAGE_DIR/files/udp-custom.conf"
 test -e "$PACKAGE_DIR/files/libngtcp2.so.16"
 test -e "$PACKAGE_DIR/files/libngtcp2_crypto_gnutls.so.8"
 
@@ -230,14 +230,14 @@ test -s "$APK_PATH"
     printf '%s\n' "Architecture: x86_64"
     printf '%s\n' "Compiler: $TARGET_CC"
     printf '%s\n' "ngtcp2: $NGTCP2_VERSION (GnuTLS backend)"
-    printf '%s\n' "Binary: udpc-hysteria-socks5"
+    printf '%s\n' "Binary: udp-custom"
     printf '%s\n' "Package: $(basename "$APK_PATH")"
     printf '%s\n' "Runtime: not executed by this build-only workflow"
 } > "$OUT_DIR/BUILD_INFO.txt"
 
 printf '%s\n' "PASS: OpenWrt 25.12.5 x86_64 APK produced."
 printf 'Binary size: '
-wc -c < "$OUT_DIR/udpc-hysteria-socks5"
+wc -c < "$OUT_DIR/udp-custom"
 printf 'Package size: '
 wc -c < "$APK_PATH"
 printf 'ELF interpreter and dependencies:\n'
