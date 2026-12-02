@@ -63,7 +63,7 @@ jobs:
           name: udpc-hysteria-socks5-openwrt-25.12.5-x86_64
           path: |
             experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/udpc-hysteria-socks5
-            experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/udpc-hysteria-socks5_*.apk
+            experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/udpc-hysteria-socks5-*.apk
             experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/BUILD_INFO.txt
             experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/dynamic-dependencies.txt
             experiments/httpcustom-udp-c-port/.build/openwrt25-x86_64/package-file-info.txt
