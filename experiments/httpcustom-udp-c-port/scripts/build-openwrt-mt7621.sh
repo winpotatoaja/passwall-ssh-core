@@ -14,28 +14,50 @@ NGTCP2_ARCHIVE="$DEPS_DIR/ngtcp2-$NGTCP2_VERSION.tar.xz"
 NGTCP2_SOURCE="$DEPS_DIR/ngtcp2-$NGTCP2_VERSION"
 NGTCP2_BUILD="$DEPS_DIR/ngtcp2-build"
 
+printf '%s\n' "== OpenWrt SDK: 24.10.6 / ramips-mt7621 / mipsel_24kc =="
+printf 'SDK root: %s\n' "$SDK_ROOT"
+printf '%s\n' "Available staging directories:"
+find "$SDK_ROOT/staging_dir" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort
+
 TOOLCHAIN_DIR=
 for candidate in "$SDK_ROOT"/staging_dir/toolchain-mipsel_24kc_*_musl; do
     if [ -d "$candidate" ]; then TOOLCHAIN_DIR=$candidate; break; fi
 done
-test -n "$TOOLCHAIN_DIR"
+if [ -z "$TOOLCHAIN_DIR" ]; then
+    printf '%s\n' "ERROR: MIPS little-endian toolchain staging directory was not found."
+    find "$SDK_ROOT/staging_dir" -mindepth 1 -maxdepth 2 -type d -print | head -80
+    false
+fi
 SYSROOT="$SDK_ROOT/staging_dir/target-mipsel_24kc_musl"
+if [ ! -d "$SYSROOT" ]; then
+    SYSROOT=$(find "$SDK_ROOT/staging_dir" -mindepth 1 -maxdepth 1 -type d -name 'target-*mipsel*' -print -quit)
+fi
 TARGET_PREFIX="$TOOLCHAIN_DIR/bin/mipsel-openwrt-linux-musl-"
 TARGET_CC="${TARGET_PREFIX}gcc"
 TARGET_AR="${TARGET_PREFIX}ar"
 TARGET_RANLIB="${TARGET_PREFIX}ranlib"
 TARGET_STRIP="${TARGET_PREFIX}strip"
-TARGET_READELF="${TARGET_PREFIX}readelf"
+TARGET_READELF=$(command -v readelf)
 HOST_PKG_CONFIG=$(command -v pkg-config)
 
-test -x "$TARGET_CC"
-test -x "$TARGET_READELF"
-test -d "$SYSROOT"
-test -f "$SDK_ROOT/.config"
+printf 'Toolchain dir: %s\n' "$TOOLCHAIN_DIR"
+printf 'Compiler: %s\n' "$TARGET_CC"
+printf 'Sysroot: %s\n' "$SYSROOT"
+printf 'Host readelf: %s\n' "$TARGET_READELF"
+printf '%s\n' "Toolchain binaries:"
+find "$TOOLCHAIN_DIR/bin" -mindepth 1 -maxdepth 1 -type f -printf '%f\n' | sort | head -80
+
+if [ ! -x "$TARGET_CC" ]; then
+    printf '%s\n' "ERROR: expected mipsel GCC compiler not found."
+    find "$TOOLCHAIN_DIR/bin" -mindepth 1 -maxdepth 1 -type f -name '*gcc*' -print
+    false
+fi
+if [ ! -d "$SYSROOT" ]; then
+    printf '%s\n' "ERROR: target sysroot was not found."
+    false
+fi
 
 mkdir -p "$OUT_DIR" "$DEPS_DIR"
-
-printf '%s\n' "== OpenWrt SDK: 24.10.6 / ramips-mt7621 / mipsel_24kc =="
 if [ ! -f "$SDK_ROOT/package/feeds/packages/gnutls/Makefile" ]; then
     (cd "$SDK_ROOT" && ./scripts/feeds update packages && ./scripts/feeds install -p packages gnutls gettext-full)
 fi
@@ -141,7 +163,11 @@ printf '%s\n' "== Cross-compile the native C SOCKS5 frontend =="
     -lngtcp2_crypto_gnutls -lngtcp2 -lgnutls -lcrypto \
     -o "$OUT_DIR/udpc-hysteria-socks5"
 
-"$TARGET_STRIP" --strip-unneeded "$OUT_DIR/udpc-hysteria-socks5"
+if [ -x "$TARGET_STRIP" ]; then
+    "$TARGET_STRIP" --strip-unneeded "$OUT_DIR/udpc-hysteria-socks5"
+else
+    printf '%s\\n' "WARNING: cross-strip tool not found; keeping unstripped binary."
+fi
 "$TARGET_READELF" -h "$OUT_DIR/udpc-hysteria-socks5" | grep -q 'Class:.*ELF32'
 "$TARGET_READELF" -h "$OUT_DIR/udpc-hysteria-socks5" | grep -q 'Machine:.*MIPS'
 "$TARGET_READELF" -l "$OUT_DIR/udpc-hysteria-socks5" | grep -q 'Requesting program interpreter'
