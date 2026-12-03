@@ -68,10 +68,13 @@ static int valid_echo_response(const struct udpc_udp_datagram *response,
 int main(void)
 {
     /*
-     * Stay below the public echo service's 1,024-byte receive limit while
-     * sweeping both single-fragment and multi-fragment C UDP payloads.
+     * Stay at or below the public echo service's 1,024-byte receive limit
+     * while sweeping single-, two-, and three-fragment C UDP payloads.
      */
-    static const size_t lengths[] = {64u, 128u, 256u, 384u, 512u, 700u, 900u};
+    static const size_t lengths[] = {
+        64u, 128u, 256u, 384u, 512u, 700u, 900u,
+        950u, 1000u, 1024u
+    };
     const char *echo_host = env_or_default(
         "HC_UDP_ECHO_HOST", "udp-echo.nordicsemi.academy");
     const uint16_t echo_port = 2444u;
@@ -80,7 +83,7 @@ int main(void)
     struct udpc_hysteria_result connect_result;
     struct udpc_udp_datagram response;
     char error[512];
-    uint8_t payload[900];
+    uint8_t payload[1024];
     size_t i;
     int success = 0;
 
@@ -94,7 +97,7 @@ int main(void)
     config.transport.timeout_ms = 10000u;
     config.username = env_or_default("HC_UDP_USERNAME", "");
     config.password = env_or_default("HC_UDP_PASSWORD", "");
-    config.max_udp_datagram_wire_size = 500u; /* Force a 900-byte request into 2 fragments. */
+    config.max_udp_datagram_wire_size = 500u; /* Force the 1,024-byte request into 3 fragments. */
 
     if (read_u64_env("HC_UDP_SEND_BPS", 10000000u, &config.send_bps) != 0 ||
         read_u64_env("HC_UDP_RECV_BPS", 10000000u, &config.recv_bps) != 0) {
