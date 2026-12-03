@@ -1064,6 +1064,7 @@ static int wait_for_quic_event(struct quic_runtime *rt, uint64_t deadline_ns)
 static void cleanup_runtime(struct quic_runtime *rt)
 {
     struct udpc_pending_datagram *entry;
+    struct udpc_hysteria_udp_session *udp_session;
     if (rt->conn != NULL) {
         ngtcp2_conn_del(rt->conn);
         rt->conn = NULL;
@@ -1079,6 +1080,12 @@ static void cleanup_runtime(struct quic_runtime *rt)
         free(entry);
     }
     rt->datagram_tail = NULL;
+    while ((udp_session = rt->udp_sessions) != NULL) {
+        rt->udp_sessions = udp_session->next;
+        udp_session->next = NULL;
+        free_udp_session(udp_session);
+    }
+    rt->udp_session_count = 0;
     while (rt->tcp_streams != NULL) {
         struct udpc_hysteria_tcp_stream *stream = rt->tcp_streams;
         rt->tcp_streams = stream->next;
@@ -1089,8 +1096,6 @@ static void cleanup_runtime(struct quic_runtime *rt)
     rt->tcp_stream_buffered_bytes = 0;
     rt->datagram_queue_count = 0;
     rt->datagram_queue_bytes = 0;
-    udpc_defragger_free(rt->defragger);
-    rt->defragger = NULL;
     udpc_quic_tls_destroy(&rt->tls);
     if (rt->fd >= 0) close(rt->fd);
     rt->fd = -1;
