@@ -123,7 +123,7 @@ m.on_before_save = function(self)
             if value == nil then
                 value = udpcustom_uci:get("passwall-ssh-udpcustom", "UDP-Custom", option)
             end
-            if value == nil or value == "" then
+            if value == nil then
                 value = default or ""
             end
             return tostring(value)
