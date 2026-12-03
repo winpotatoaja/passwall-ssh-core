@@ -205,6 +205,64 @@ def test_stun(udp: socket.socket, relay: tuple[str, int]) -> None:
     raise RuntimeError(f"no STUN server returned a valid Binding Success: {last_error}")
 
 
+def validate_dns_response(response: bytes, ident: int) -> None:
+    if len(response) < 12:
+        raise RuntimeError("DNS response shorter than header")
+    rx_id, flags = struct.unpack("!HH", response[:4])
+    if rx_id != ident or not (flags & 0x8000) or (flags & 0x000F) != 0:
+        raise RuntimeError(
+            f"DNS response validation failed: id={rx_id:04x}, flags={flags:04x}"
+        )
+
+
+def validate_stun_response(response: bytes, transaction: bytes) -> None:
+    if (len(response) < 20 or response[0:2] != b"\\x01\\x01" or
+            response[4:8] != b"\\x21\\x12\\xa4\\x42" or
+            response[8:20] != transaction):
+        raise RuntimeError("invalid STUN Binding Success or transaction ID")
+    message_len = struct.unpack("!H", response[2:4])[0]
+    if len(response) != 20 + message_len:
+        raise RuntimeError("STUN response length does not match header")
+
+
+def test_parallel_associations(
+    udp1: socket.socket, relay1: tuple[str, int],
+    udp2: socket.socket, relay2: tuple[str, int],
+) -> None:
+    # Queue requests on two different SOCKS5 associations before reading either
+    # response. Receive them in reverse order to verify SessionID demultiplexing.
+    dns_id1 = random.randrange(1, 65536)
+    dns_id2 = (dns_id1 + random.randrange(1, 65536)) & 0xFFFF
+    if dns_id2 == 0:
+        dns_id2 = 1
+    dns1 = build_dns_query("example.com", dns_id1)
+    dns2 = build_dns_query("cloudflare.com", dns_id2)
+    udp1.sendto(socks_udp_request("1.1.1.1", 53, dns1), relay1)
+    udp2.sendto(socks_udp_request("1.1.1.1", 53, dns2), relay2)
+
+    response2, _ = udp2.recvfrom(65535)
+    validate_dns_response(parse_socks_udp_reply(response2), dns_id2)
+    response1, _ = udp1.recvfrom(65535)
+    validate_dns_response(parse_socks_udp_reply(response1), dns_id1)
+    print("PASS: parallel DNS replies demultiplexed to the correct UDP associations",
+          flush=True)
+
+    # Repeat with STUN, then read the second socket first.
+    transaction1 = os.urandom(12)
+    transaction2 = os.urandom(12)
+    stun_request1 = b"\\x00\\x01\\x00\\x00\\x21\\x12\\xa4\\x42" + transaction1
+    stun_request2 = b"\\x00\\x01\\x00\\x00\\x21\\x12\\xa4\\x42" + transaction2
+    udp1.sendto(socks_udp_request("stun.l.google.com", 19302, stun_request1), relay1)
+    udp2.sendto(socks_udp_request("stun.l.google.com", 19302, stun_request2), relay2)
+
+    stun_response2, _ = udp2.recvfrom(65535)
+    validate_stun_response(parse_socks_udp_reply(stun_response2), transaction2)
+    stun_response1, _ = udp1.recvfrom(65535)
+    validate_stun_response(parse_socks_udp_reply(stun_response1), transaction1)
+    print("PASS: parallel STUN replies demultiplexed to the correct UDP associations",
+          flush=True)
+
+
 def tail_log(path: Path, limit: int = 100) -> None:
     if not path.exists():
         return
