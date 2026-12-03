@@ -215,9 +215,9 @@ m.on_before_save = function(self)
             send_bps = udp_bps_from_mb_form("udpcustom_send_mb", "send_bps", "6250000"),
             recv_bps = udp_bps_from_mb_form("udpcustom_recv_mb", "recv_bps", "1250000"),
             receive_window_mib = sanitize_int(
-                udp_form_value("udpcustom_receive_window_mib", "receive_window_mib", "2"), "2", 1, 256),
+                udp_form_value("udpcustom_receive_window_mib", "receive_window_mib", "2"), "2", 1, 4),
             udp_idle_timeout_sec = sanitize_int(
-                udp_form_value("udpcustom_udp_idle_timeout_sec", "udp_idle_timeout_sec", "30"), "30", 1, 86400),
+                udp_form_value("udpcustom_udp_idle_timeout_sec", "udp_idle_timeout_sec", "30"), "30", 30, 300),
             disable_pmtud = pmtud_val
         }
 
@@ -1085,7 +1085,7 @@ header_ui.cfgvalue = function()
                             <input type="text" inputmode="numeric" pattern="[0-9]*" class="cbi-input-text"
                                 id="udpcustom_receive_window_mib" name="udpcustom_receive_window_mib"
                                 value="]=] .. uc("receive_window_mib", "2") .. [=[" placeholder="2" />
-                            <div class="cbi-value-description">QUIC stream and connection receive window size in MiB (default: 2).</div>
+                            <div class="cbi-value-description">Allowed: 1-4 MiB per stream; connection window is automatically 4x (default: 2 MiB).</div>
                         </div>
                     </div>
 
@@ -1095,7 +1095,7 @@ header_ui.cfgvalue = function()
                             <input type="text" inputmode="numeric" pattern="[0-9]*" class="cbi-input-text"
                                 id="udpcustom_udp_idle_timeout_sec" name="udpcustom_udp_idle_timeout_sec"
                                 value="]=] .. uc("udp_idle_timeout_sec", "30") .. [=[" placeholder="30" />
-                            <div class="cbi-value-description">Idle timeout in seconds before closing inactive UDP associations (default: 30).</div>
+                            <div class="cbi-value-description">Allowed: 30-300 seconds before closing inactive UDP associations (default: 30).</div>
                         </div>
                     </div>
 
