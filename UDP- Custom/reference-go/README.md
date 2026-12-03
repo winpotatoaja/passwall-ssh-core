@@ -18,7 +18,7 @@ This isolated Go prototype reimplements the transport recovered from HTTP Custom
 
 ## Live UDP interoperability evidence
 
-The FastSSH probe has passed these distinct checks against the configured endpoint and test account:
+The UDP Custom probe has passed these distinct checks against the configured endpoint and test account:
 
 | Actions run | Evidence |
 |---|---|
@@ -103,8 +103,8 @@ Example:
 cd "UDP- Custom/reference-go"
 export HC_UDP_SERVER=23.158.72.132
 export HC_UDP_PORTS=1-65535
-export HC_UDP_USERNAME='YOUR_FASTSSH_USERNAME'
-printf 'FastSSH password: '
+export HC_UDP_USERNAME='YOUR_UDP_CUSTOM_USERNAME'
+printf 'UDP Custom password: '
 stty -echo
 read -r HC_UDP_PASSWORD
 stty echo
@@ -123,8 +123,8 @@ The probe performs QUIC authentication, direct UDP DNS round-trip, large DNS res
 cd "UDP- Custom/reference-go"
 export HC_UDP_SERVER=23.158.72.132
 export HC_UDP_PORTS=1-65535
-export HC_UDP_USERNAME='YOUR_FASTSSH_USERNAME'
-export HC_UDP_PASSWORD='YOUR_FASTSSH_PASSWORD'
+export HC_UDP_USERNAME='YOUR_UDP_CUSTOM_USERNAME'
+export HC_UDP_PASSWORD='YOUR_UDP_CUSTOM_PASSWORD'
 export HC_UDP_ALLOW_INSECURE=true
 go run ./cmd/udpc-socks5
 ```
@@ -135,7 +135,7 @@ Other optional settings: HC_UDP_SNI, HC_UDP_AUTH_FORMAT, HC_UDP_SEND_BPS, and HC
 
 ## GitHub Actions
 
-The workflow .github/workflows/httpcustom-udp-fastssh-test.yml is available through manual GitHub Actions dispatch. It uses repository secrets HC_UDP_USERNAME and HC_UDP_PASSWORD, verifies them without printing their values, runs race-enabled unit tests, go vet, go build, and the live probe. It is manual-only to avoid consuming Actions quota on every push.
+The matching manual GitHub Actions workflow is available through manual GitHub Actions dispatch. It uses repository secrets HC_UDP_USERNAME and HC_UDP_PASSWORD, verifies them without printing their values, runs race-enabled unit tests, go vet, go build, and the live probe. It is manual-only to avoid consuming Actions quota on every push.
 
 ## Build and unit tests
 
