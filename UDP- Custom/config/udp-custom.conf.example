@@ -14,9 +14,9 @@ password=
 # Local SOCKS5 endpoint. Keep loopback unless LAN access is intentionally needed.
 socks5_listen=127.0.0.1:1080
 
-# Bandwidth limits in bits per second: 50000000 = 50 Mbps.
-send_bps=50000000
-recv_bps=10000000
+# Bandwidth limits in bytes per second: 6250000 = 50 Mbps.
+send_bps=6250000
+recv_bps=1250000
 
 # TCP receive flow control: 1-4 MiB per stream; connection window is 4x.
 receive_window_mib=2
