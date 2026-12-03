@@ -156,7 +156,7 @@ jobs:
         run: python3 scripts/test-native-socks5-stability.py
 
       - name: Test native C SOCKS5 multi-UDP-ASSOCIATE with parallel DNS and WebRTC STUN
-        if: ${{ steps.live_credentials.outputs.available == 'true' }}
+        if: ${{ always() && steps.live_credentials.outputs.available == 'true' }}
         env:
           HC_UDP_SERVER: "23.158.72.132"
           HC_UDP_PORTS: ${{ secrets.HC_UDP_PORTS }}
