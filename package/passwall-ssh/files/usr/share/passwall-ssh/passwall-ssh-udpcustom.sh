@@ -125,8 +125,8 @@ write_runtime_config() {
 
     [ -n "$PORTS" ] || PORTS="1-65535"
     [ -n "$ALLOW_INSECURE" ] || ALLOW_INSECURE="0"
-    [ -n "$SEND_BPS" ] || SEND_BPS="50000000"
-    [ -n "$RECV_BPS" ] || RECV_BPS="10000000"
+    [ -n "$SEND_BPS" ] || SEND_BPS="6250000"
+    [ -n "$RECV_BPS" ] || RECV_BPS="1250000"
     [ -n "$RECEIVE_WINDOW_MIB" ] || RECEIVE_WINDOW_MIB="2"
     [ -n "$UDP_IDLE_TIMEOUT_SEC" ] || UDP_IDLE_TIMEOUT_SEC="30"
     [ -n "$DISABLE_PMTUD" ] || DISABLE_PMTUD="0"
