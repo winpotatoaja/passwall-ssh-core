@@ -334,11 +334,11 @@ static void s5_process_udp(struct udpc_hysteria_client*client,struct s5_udp_asso
             else if(from.ss_family==AF_INET6){const struct sockaddr_in6*x=(const struct sockaddr_in6*)&from,*y=(const struct sockaddr_in6*)&ua->client_addr;if(x->sin6_port!=y->sin6_port)continue;}}
         else{memcpy(&ua->client_addr,&from,fl);ua->client_addr_len=fl;ua->client_locked=1;}
         if(udpc_hysteria_send_udp(client,p.host,p.port,p.payload,p.payload_len,NULL,err,sizeof(err))){
-            fprintf(stderr,"[SOCKS5-UDP] Hysteria send failed for %s:%u: %s\\n",p.host,(unsigned int)p.port,err);
+            fprintf(stderr,"[SOCKS5-UDP] Hysteria send failed for %s:%u: %s\n",p.host,(unsigned int)p.port,err);
         }else{
             ua->outbound_packets++;
             if(ua->outbound_packets==1)
-                fprintf(stderr,"[SOCKS5-UDP] first client datagram accepted: destination=%s:%u payload_bytes=%zu\\n",
+                fprintf(stderr,"[SOCKS5-UDP] first client datagram accepted: destination=%s:%u payload_bytes=%zu\n",
                         p.host,(unsigned int)p.port,p.payload_len);
         }
     }
@@ -353,18 +353,18 @@ static void s5_flush_udp(struct udpc_hysteria_client*client,struct s5_udp_assoc*
         size_t n=0;
         int rv=udpc_hysteria_receive_udp_available(client,&d,err,sizeof(err));
         if(rv<0){
-            fprintf(stderr,"[SOCKS5-UDP] Hysteria receive failed: %s\\n",err);
+            fprintf(stderr,"[SOCKS5-UDP] Hysteria receive failed: %s\n",err);
             break;
         }
         if(rv==0)break;
         if(d.host_len>=sizeof(host)){
-            fprintf(stderr,"[SOCKS5-UDP] dropped reply: destination host length %zu is invalid\\n",d.host_len);
+            fprintf(stderr,"[SOCKS5-UDP] dropped reply: destination host length %zu is invalid\n",d.host_len);
             udpc_udp_datagram_free(&d);
             continue;
         }
         memcpy(host,d.host,d.host_len);host[d.host_len]=0;
         if(udpc_socks5_encode_udp(host,d.port,d.data,d.data_len,packet,sizeof(packet),&n)!=0){
-            fprintf(stderr,"[SOCKS5-UDP] failed to encode SOCKS5 UDP reply: %s\\n",strerror(errno));
+            fprintf(stderr,"[SOCKS5-UDP] failed to encode SOCKS5 UDP reply: %s\n",strerror(errno));
             udpc_udp_datagram_free(&d);
             continue;
         }
@@ -372,12 +372,12 @@ static void s5_flush_udp(struct udpc_hysteria_client*client,struct s5_udp_assoc*
             ssize_t sent=sendto(ua->relay_fd,packet,n,0,
                                 (struct sockaddr*)&ua->client_addr,ua->client_addr_len);
             if(sent<0||(size_t)sent!=n){
-                fprintf(stderr,"[SOCKS5-UDP] failed to return UDP reply to local client: %s\\n",
+                fprintf(stderr,"[SOCKS5-UDP] failed to return UDP reply to local client: %s\n",
                         sent<0?strerror(errno):"short datagram send");
             }else{
                 ua->inbound_packets++;
                 if(ua->inbound_packets==1)
-                    fprintf(stderr,"[SOCKS5-UDP] first Hysteria reply returned to SOCKS5 client: source=%s:%u payload_bytes=%zu\\n",
+                    fprintf(stderr,"[SOCKS5-UDP] first Hysteria reply returned to SOCKS5 client: source=%s:%u payload_bytes=%zu\n",
                             host,(unsigned int)d.port,d.data_len);
             }
         }
