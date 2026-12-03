@@ -155,7 +155,7 @@ jobs:
           HC_UDP_ALLOW_INSECURE: "true"
         run: python3 scripts/test-native-socks5-stability.py
 
-      - name: Test native C SOCKS5 UDP ASSOCIATE with live DNS and WebRTC STUN
+      - name: Test native C SOCKS5 multi-UDP-ASSOCIATE with parallel DNS and WebRTC STUN
         if: ${{ steps.live_credentials.outputs.available == 'true' }}
         env:
           HC_UDP_SERVER: "23.158.72.132"
