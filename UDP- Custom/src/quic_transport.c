@@ -1540,7 +1540,7 @@ int udpc_hysteria_udp_session_open(
     }
     rt->phase = "Hysteria UDP association";
     *session_out = session;
-    if (error && error_cap) error[0] = '\\0';
+    if (error && error_cap) error[0] = '\0';
     return 0;
 }
 
@@ -2122,7 +2122,7 @@ int udpc_hysteria_udp_session_receive_available(
         int ready = 0;
 
         if (entry == NULL) {
-            if (error != NULL && error_cap > 0) error[0] = '\\0';
+            if (error != NULL && error_cap > 0) error[0] = '\0';
             return 0;
         }
 
@@ -2144,7 +2144,7 @@ int udpc_hysteria_udp_session_receive_available(
         free(entry);
         if (ready) {
             rt->datagram_messages_reassembled++;
-            if (error != NULL && error_cap > 0) error[0] = '\\0';
+            if (error != NULL && error_cap > 0) error[0] = '\0';
             return 1;
         }
     }
