@@ -8,7 +8,6 @@ on:
       - ".github/workflows/udp-custom-openwrt25-x86_64-integration.yml"
       - "UDP- Custom/**"
       - "package/passwall-ssh/**"
-      - "CORE/openwrt/25.12.5/x86_64/**"
   workflow_dispatch:
 
 permissions:
@@ -247,8 +246,10 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add CORE/openwrt/25.12.5/x86_64/usr/bin/udp-custom \
-            CORE/openwrt/25.12.5/x86_64/usr/lib/libngtcp2*.so* CORE/SHA256SUMS
+          git add CORE/openwrt/25.12.5/x86_64/usr/bin/udp-custom CORE/SHA256SUMS
+          # Plain .so linker symlinks are globally ignored by .gitignore.
+          # Force-add those ABI linker names together with the versioned libraries.
+          git add -f CORE/openwrt/25.12.5/x86_64/usr/lib/libngtcp2*.so*
           if git diff --cached --quiet; then
             echo "UDP Custom runtime already committed."
           else
