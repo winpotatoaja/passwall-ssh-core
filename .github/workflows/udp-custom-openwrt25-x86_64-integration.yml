@@ -86,13 +86,13 @@ jobs:
           "$APK_TOOL" extract --allow-untrusted --destination "$EXTRACT_DIR" "$ARTIFACT_APK"
 
           echo "Extracted UDP Custom APK tree:"
-          find "$EXTRACT_DIR" -maxdepth 5 \\( -type f -o -type l \\) -print | sort
+          find "$EXTRACT_DIR" -maxdepth 5 \( -type f -o -type l \) -print | sort
 
           cp "$ARTIFACT_BIN" "$RUNTIME_DIR/bin/udp-custom"
           chmod 0755 "$RUNTIME_DIR/bin/udp-custom"
 
           mapfile -t NGTCP2_FILES < <(
-            find "$EXTRACT_DIR" \\( -type f -o -type l \\) \\
+            find "$EXTRACT_DIR" \( -type f -o -type l \) \
               -name 'libngtcp2*.so*' -print
           )
           if [[ "${#NGTCP2_FILES[@]}" -eq 0 ]]; then
@@ -125,7 +125,7 @@ jobs:
 
           (
             cd CORE
-            sha256sum openwrt/25.12.5/x86_64/usr/bin/udp-custom \\
+            sha256sum openwrt/25.12.5/x86_64/usr/bin/udp-custom \
               openwrt/25.12.5/x86_64/usr/lib/libngtcp2*.so* >> SHA256SUMS
             sha256sum -c SHA256SUMS
           )
