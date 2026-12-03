@@ -1848,11 +1848,11 @@ static int send_one_quic_datagram(struct quic_runtime *rt,
     return rv;
 }
 
-int udpc_hysteria_send_udp(struct udpc_hysteria_client *client,
-                           const char *host, uint16_t port,
-                           const uint8_t *payload, size_t payload_len,
-                           size_t *frames_queued,
-                           char *error, size_t error_cap)
+int udpc_hysteria_udp_session_send(
+    struct udpc_hysteria_udp_session *session,
+    const char *host, uint16_t port,
+    const uint8_t *payload, size_t payload_len,
+    size_t *frames_queued, char *error, size_t error_cap)
 {
     struct quic_runtime *rt;
     const ngtcp2_transport_params *remote_params;
@@ -1864,13 +1864,15 @@ int udpc_hysteria_send_udp(struct udpc_hysteria_client *client,
     int rv = -1;
 
     if (frames_queued != NULL) *frames_queued = 0;
-    if (client == NULL || host == NULL || host[0] == '\0' || port == 0 ||
+    if (session == NULL || session->rt == NULL || session->user_closed ||
+        session->stream_closed || session->stream_reset ||
+        host == NULL || host[0] == '\0' || port == 0 ||
         (payload == NULL && payload_len != 0) ||
         payload_len > UDPC_MAX_UDP_PAYLOAD) {
-        set_error(error, error_cap, "invalid Hysteria UDP send arguments");
+        set_error(error, error_cap, "invalid or closed Hysteria UDP session send arguments");
         return -1;
     }
-    rt = &client->rt;
+    rt = session->rt;
     if (rt->conn == NULL || !rt->handshake_complete) {
         set_error(error, error_cap, "Hysteria QUIC connection is not ready");
         return -1;
@@ -1909,7 +1911,7 @@ int udpc_hysteria_send_udp(struct udpc_hysteria_client *client,
     }
 
     memset(&input, 0, sizeof(input));
-    input.session_id = client->session_id;
+    input.session_id = session->session_id;
     input.host = (const uint8_t *)host;
     input.host_len = host_len;
     input.port = port;
@@ -1968,6 +1970,21 @@ int udpc_hysteria_send_udp(struct udpc_hysteria_client *client,
 done:
     free(fragments);
     return rv;
+}
+
+int udpc_hysteria_send_udp(struct udpc_hysteria_client *client,
+                           const char *host, uint16_t port,
+                           const uint8_t *payload, size_t payload_len,
+                           size_t *frames_queued,
+                           char *error, size_t error_cap)
+{
+    if (client == NULL || client->default_udp_session == NULL) {
+        if (frames_queued != NULL) *frames_queued = 0;
+        set_error(error, error_cap, "default Hysteria UDP association is unavailable");
+        return -1;
+    }
+    return udpc_hysteria_udp_session_send(client->default_udp_session,
+        host, port, payload, payload_len, frames_queued, error, error_cap);
 }
 
 int udpc_hysteria_receive_udp(struct udpc_hysteria_client *client,
