@@ -344,7 +344,7 @@ static int s5_accept_socks(struct udpc_hysteria_client*client,int fd,struct s5_t
     (void)s5_reply(fd,S5_CMD_UNSUPPORTED);
 fail:close(fd);return 0;
 }
-static void s5_process_udp(struct udpc_hysteria_client*client,struct s5_udp_assoc*ua){
+static void s5_process_udp(struct s5_udp_assoc*ua){
     uint8_t wire[S5_UDP_BUF];for(;;){struct sockaddr_storage from;socklen_t fl=sizeof(from);struct udpc_socks5_udp_packet p;char err[256];ssize_t n=recvfrom(ua->relay_fd,wire,sizeof(wire),0,(struct sockaddr*)&from,&fl);
         if (n < 0 && errno == EINTR) continue;
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
@@ -353,7 +353,7 @@ static void s5_process_udp(struct udpc_hysteria_client*client,struct s5_udp_asso
         if(ua->client_locked){if(from.ss_family==AF_INET){const struct sockaddr_in*x=(const struct sockaddr_in*)&from,*y=(const struct sockaddr_in*)&ua->client_addr;if(x->sin_port!=y->sin_port)continue;}
             else if(from.ss_family==AF_INET6){const struct sockaddr_in6*x=(const struct sockaddr_in6*)&from,*y=(const struct sockaddr_in6*)&ua->client_addr;if(x->sin6_port!=y->sin6_port)continue;}}
         else{memcpy(&ua->client_addr,&from,fl);ua->client_addr_len=fl;ua->client_locked=1;}
-        if(udpc_hysteria_send_udp(client,p.host,p.port,p.payload,p.payload_len,NULL,err,sizeof(err))){
+        if(udpc_hysteria_udp_session_send(ua->session,p.host,p.port,p.payload,p.payload_len,NULL,err,sizeof(err))){
             fprintf(stderr,"[SOCKS5-UDP] Hysteria send failed for %s:%u: %s\n",p.host,(unsigned int)p.port,err);
         }else{
             ua->outbound_packets++;
@@ -363,7 +363,7 @@ static void s5_process_udp(struct udpc_hysteria_client*client,struct s5_udp_asso
         }
     }
 }
-static void s5_flush_udp(struct udpc_hysteria_client*client,struct s5_udp_assoc*ua){
+static void s5_flush_udp(struct s5_udp_assoc*ua){
     unsigned int i;
     if(!ua->active||!ua->client_locked)return;
     for(i=0;i<128;i++){
@@ -371,7 +371,7 @@ static void s5_flush_udp(struct udpc_hysteria_client*client,struct s5_udp_assoc*
         uint8_t packet[S5_UDP_BUF+512];
         char host[256],err[256];
         size_t n=0;
-        int rv=udpc_hysteria_receive_udp_available(client,&d,err,sizeof(err));
+        int rv=udpc_hysteria_udp_session_receive_available(ua->session,&d,err,sizeof(err));
         if(rv<0){
             fprintf(stderr,"[SOCKS5-UDP] Hysteria receive failed: %s\n",err);
             break;
