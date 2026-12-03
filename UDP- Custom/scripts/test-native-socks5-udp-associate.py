@@ -19,7 +19,7 @@ PROXY_PORT = 1080
 
 
 def env_required(name: str, fallback: str = "") -> str:
-    value = os.environ.get(name, fallback)
+    value = os.environ.get(name) or fallback
     if not value or "\n" in value or "\r" in value:
         raise RuntimeError(f"required environment value missing or invalid: {name}")
     return value
