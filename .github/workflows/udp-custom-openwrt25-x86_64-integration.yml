@@ -1,6 +1,9 @@
 name: Integrate UDP Custom core — OpenWrt 25 x86_64
 
 on:
+  push:
+    branches:
+      - feature/udp-custom-luci-integration
   workflow_dispatch:
 
 permissions:
