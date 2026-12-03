@@ -331,7 +331,7 @@ static int s5_accept_socks(struct udpc_hysteria_client*client,int fd,struct s5_t
             char ip[INET_ADDRSTRLEN];
             if(inet_ntop(AF_INET,&a->sin_addr,ip,sizeof(ip)))
                 fprintf(stderr,"[SOCKS5-UDP] association established: relay=%s:%u session_id=%u\n",
-                        ip,(unsigned int)ntohs(a->sin_port),udpc_hysteria_session_id(client));
+                        ip,(unsigned int)ntohs(a->sin_port),udpc_hysteria_udp_session_id(session));
         }else if(bound.ss_family==AF_INET6){
             const struct sockaddr_in6*a=(const struct sockaddr_in6*)&bound;
             char ip[INET6_ADDRSTRLEN];
