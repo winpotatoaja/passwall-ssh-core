@@ -1322,8 +1322,8 @@ int udpc_hysteria_connect(const struct udpc_hysteria_config *config,
         goto fail;
     }
 
-    send_bps = config->send_bps ? config->send_bps : 50000000u;
-    recv_bps = config->recv_bps ? config->recv_bps : 10000000u;
+    send_bps = config->send_bps ? config->send_bps : 6250000u;
+    recv_bps = config->recv_bps ? config->recv_bps : 1250000u;
     hello.send_bps = send_bps;
     hello.recv_bps = recv_bps;
     hello.user = (const uint8_t *)config->username;
