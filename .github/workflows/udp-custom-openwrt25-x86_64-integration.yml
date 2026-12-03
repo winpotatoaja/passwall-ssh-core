@@ -82,15 +82,39 @@ jobs:
           EXTRACT_DIR="/tmp/udp-custom-apk"
           RUNTIME_DIR="$GITHUB_WORKSPACE/CORE/openwrt/25.12.5/x86_64/usr"
           mkdir -p "$EXTRACT_DIR" "$RUNTIME_DIR/bin" "$RUNTIME_DIR/lib"
-          sdk/staging_dir/host/bin/apk extract --allow-untrusted \
-            --destination "$EXTRACT_DIR" "$ARTIFACT_APK"
+          APK_TOOL="$GITHUB_WORKSPACE/sdk/staging_dir/host/bin/apk"
+          "$APK_TOOL" extract --allow-untrusted --destination "$EXTRACT_DIR" "$ARTIFACT_APK"
+
+          echo "Extracted UDP Custom APK tree:"
+          find "$EXTRACT_DIR" -maxdepth 5 \\( -type f -o -type l \\) -print | sort
 
           cp "$ARTIFACT_BIN" "$RUNTIME_DIR/bin/udp-custom"
           chmod 0755 "$RUNTIME_DIR/bin/udp-custom"
 
-          find "$EXTRACT_DIR/usr/lib" -maxdepth 1 \
-            \( -type f -o -type l \) -name 'libngtcp2*.so*' \
-            -exec cp -a {} "$RUNTIME_DIR/lib/" \;
+          mapfile -t NGTCP2_FILES < <(
+            find "$EXTRACT_DIR" \\( -type f -o -type l \\) \\
+              -name 'libngtcp2*.so*' -print
+          )
+          if [[ "${#NGTCP2_FILES[@]}" -eq 0 ]]; then
+            echo "::error::The UDP Custom APK did not expose any libngtcp2 shared libraries."
+            find "$EXTRACT_DIR" -maxdepth 6 -print | sort
+            false
+          fi
+
+          for library in "${NGTCP2_FILES[@]}"; do
+            cp -a "$library" "$RUNTIME_DIR/lib/"
+          done
+
+          if [[ ! -e "$RUNTIME_DIR/lib/libngtcp2.so.16" ]]; then
+            candidate="$(find "$RUNTIME_DIR/lib" -maxdepth 1 -type f -name 'libngtcp2.so.16.*' -print -quit)"
+            test -n "$candidate"
+            ln -s "$(basename "$candidate")" "$RUNTIME_DIR/lib/libngtcp2.so.16"
+          fi
+          if [[ ! -e "$RUNTIME_DIR/lib/libngtcp2_crypto_gnutls.so.8" ]]; then
+            candidate="$(find "$RUNTIME_DIR/lib" -maxdepth 1 -type f -name 'libngtcp2_crypto_gnutls.so.8.*' -print -quit)"
+            test -n "$candidate"
+            ln -s "$(basename "$candidate")" "$RUNTIME_DIR/lib/libngtcp2_crypto_gnutls.so.8"
+          fi
 
           test -s "$RUNTIME_DIR/bin/udp-custom"
           test -e "$RUNTIME_DIR/lib/libngtcp2.so.16"
@@ -101,7 +125,7 @@ jobs:
 
           (
             cd CORE
-            sha256sum openwrt/25.12.5/x86_64/usr/bin/udp-custom \
+            sha256sum openwrt/25.12.5/x86_64/usr/bin/udp-custom \\
               openwrt/25.12.5/x86_64/usr/lib/libngtcp2*.so* >> SHA256SUMS
             sha256sum -c SHA256SUMS
           )
