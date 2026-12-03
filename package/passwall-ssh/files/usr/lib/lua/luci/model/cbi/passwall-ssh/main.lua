@@ -134,6 +134,22 @@ m.on_before_save = function(self)
             password = udpcustom_uci:get("passwall-ssh-udpcustom", "UDP-Custom", "password") or ""
         end
 
+        local function udp_speed_bps(form_name, option, default_mbps)
+            local raw = luci.http.formvalue(form_name)
+            local mbps
+            if raw == nil then
+                local current_bps = tonumber(udpcustom_uci:get(
+                    "passwall-ssh-udpcustom", "UDP-Custom", option))
+                mbps = current_bps and (current_bps / 1000000) or default_mbps
+            else
+                mbps = tonumber(raw)
+            end
+            if not mbps or mbps ~= math.floor(mbps) or mbps < 1 or mbps > 10000 then
+                mbps = default_mbps
+            end
+            return string.format("%.0f", mbps * 1000000)
+        end
+
         local udp_values = {
             enabled = luci.http.formvalue("udpcustom_enabled") == "1" and "1" or "0",
             server = udp_form_value("udpcustom_server", "server", ""),
@@ -142,8 +158,11 @@ m.on_before_save = function(self)
             allow_insecure = luci.http.formvalue("udpcustom_allow_insecure") == "1" and "1" or "0",
             username = udp_form_value("udpcustom_username", "username", ""),
             password = tostring(password),
-            send_bps = udp_form_value("udpcustom_send_bps", "send_bps", "10000000"),
-            recv_bps = udp_form_value("udpcustom_recv_bps", "recv_bps", "10000000")
+            send_bps = udp_speed_bps("udpcustom_upload_mbps", "send_bps", 50),
+            recv_bps = udp_speed_bps("udpcustom_download_mbps", "recv_bps", 10),
+            receive_window_mib = udp_form_value("udpcustom_receive_window_mib", "receive_window_mib", "2"),
+            udp_idle_timeout_sec = udp_form_value("udpcustom_udp_idle_timeout_sec", "udp_idle_timeout_sec", "30"),
+            disable_pmtud = luci.http.formvalue("udpcustom_disable_pmtud") == "1" and "1" or "0"
         }
 
         if not self.uci:get("passwall-ssh-udpcustom", "UDP-Custom") then
@@ -291,6 +310,17 @@ header_ui.cfgvalue = function()
         if value == nil or value == "" then value = default or "" end
         return slowdns_html_escape(value)
     end
+    local function uc_speed_mbps(option, default_mbps)
+        local bps = tonumber(udpcustom_uci:get("passwall-ssh-udpcustom", "UDP-Custom", option))
+        if not bps then bps = default_mbps * 1000000 end
+        return tostring(math.floor((bps + 500000) / 1000000))
+    end
+    local udp_upload_mbps = uc_speed_mbps("send_bps", 50)
+    local udp_download_mbps = uc_speed_mbps("recv_bps", 10)
+    local udp_receive_window_mib = uc("receive_window_mib", "2")
+    local udp_idle_timeout_sec = uc("udp_idle_timeout_sec", "30")
+    local udp_disable_pmtud = udpcustom_uci:get(
+        "passwall-ssh-udpcustom", "UDP-Custom", "disable_pmtud") or "0"
     local udp_enabled = udpcustom_uci:get("passwall-ssh-udpcustom", "UDP-Custom", "enabled") or "0"
     local udp_insecure = udpcustom_uci:get("passwall-ssh-udpcustom", "UDP-Custom", "allow_insecure") or "0"
     return [=[
@@ -858,20 +888,50 @@ header_ui.cfgvalue = function()
                     </div>
 
                     <div class="cbi-value">
-                        <label class="cbi-value-title" for="udpcustom_send_bps">Send Limit (B/s) :</label>
+                        <label class="cbi-value-title" for="udpcustom_upload_mbps">Upload speed (Mbps) :</label>
                         <div class="cbi-value-field">
-                            <input type="number" class="cbi-input-text" id="udpcustom_send_bps"
-                                name="udpcustom_send_bps" min="0" step="1"
-                                value="]=] .. uc("send_bps", "10000000") .. [=[" />
+                            <input type="number" class="cbi-input-text" id="udpcustom_upload_mbps"
+                                name="udpcustom_upload_mbps" min="1" max="10000" step="1"
+                                value="]=] .. udp_upload_mbps .. [=[" />
                         </div>
                     </div>
 
                     <div class="cbi-value">
-                        <label class="cbi-value-title" for="udpcustom_recv_bps">Receive Limit (B/s) :</label>
+                        <label class="cbi-value-title" for="udpcustom_download_mbps">Download speed (Mbps) :</label>
                         <div class="cbi-value-field">
-                            <input type="number" class="cbi-input-text" id="udpcustom_recv_bps"
-                                name="udpcustom_recv_bps" min="0" step="1"
-                                value="]=] .. uc("recv_bps", "10000000") .. [=[" />
+                            <input type="number" class="cbi-input-text" id="udpcustom_download_mbps"
+                                name="udpcustom_download_mbps" min="1" max="10000" step="1"
+                                value="]=] .. udp_download_mbps .. [=[" />
+                        </div>
+                    </div>
+
+                    <div class="cbi-value">
+                        <label class="cbi-value-title" for="udpcustom_receive_window_mib">Receive Window (MiB) :</label>
+                        <div class="cbi-value-field">
+                            <input type="number" class="cbi-input-text" id="udpcustom_receive_window_mib"
+                                name="udpcustom_receive_window_mib" min="1" max="4" step="1"
+                                value="]=] .. udp_receive_window_mib .. [=[" />
+                            <div class="cbi-value-description">Per-stream TCP receive window. The connection window is calculated automatically at 4x this value.</div>
+                        </div>
+                    </div>
+
+                    <div class="cbi-value">
+                        <label class="cbi-value-title" for="udpcustom_udp_idle_timeout_sec">UDP Idle Timeout (seconds) :</label>
+                        <div class="cbi-value-field">
+                            <input type="number" class="cbi-input-text" id="udpcustom_udp_idle_timeout_sec"
+                                name="udpcustom_udp_idle_timeout_sec" min="30" max="300" step="1"
+                                value="]=] .. udp_idle_timeout_sec .. [=[" />
+                            <div class="cbi-value-description">The effective QUIC idle timeout may be shorter if the server advertises a lower value.</div>
+                        </div>
+                    </div>
+
+                    <div class="cbi-value">
+                        <label class="cbi-value-title" for="udpcustom_disable_pmtud">Disable Path MTU discovery</label>
+                        <div class="cbi-value-field">
+                            <input type="checkbox" class="cbi-input-checkbox"
+                                id="udpcustom_disable_pmtud" name="udpcustom_disable_pmtud" value="1"]=] ..
+                                (udp_disable_pmtud == "1" and ' checked="checked"' or "") .. [=[ />
+                            <div class="cbi-value-description">Turn this on only if UDP Custom stalls or disconnects on some networks. It disables Path MTU Discovery and uses safer 1200-byte UDP packet sizes, which can improve stability but may reduce speed.</div>
                         </div>
                     </div>
 
