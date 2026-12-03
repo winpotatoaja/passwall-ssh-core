@@ -3,9 +3,12 @@ name: Integrate UDP Custom core — OpenWrt 25 x86_64
 on:
   push:
     branches:
-      - main
+      - feat/udp-custom-multi-associate
     paths:
       - ".github/workflows/udp-custom-openwrt25-x86_64-integration.yml"
+      - "UDP- Custom/**"
+      - "package/passwall-ssh/**"
+      - "CORE/openwrt/25.12.5/x86_64/**"
   workflow_dispatch:
 
 permissions:
@@ -18,7 +21,7 @@ concurrency:
 jobs:
   extract-and-build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Checkout selected integration branch
         uses: actions/checkout@v4
@@ -32,7 +35,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential clang flex bison gawk gettext git \
+            build-essential clang cmake flex bison gawk gettext git pkg-config \
             libncurses-dev libssl-dev python3 rsync unzip wget zstd \
             curl ca-certificates binutils file jq lua5.1
 
@@ -45,14 +48,18 @@ jobs:
           luac5.1 -p package/passwall-ssh/files/usr/lib/lua/luci/model/cbi/passwall-ssh/main.lua
           echo "PASS: UDP Custom runner, init script, and LuCI Lua syntax."
 
-      - name: Download the already-built UDP Custom artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: udp-custom-flow-window-openwrt-25.12.5-x86_64
-          path: /tmp/udp-custom-artifact
-          github-token: ${{ github.token }}
-          repository: ${{ github.repository }}
-          run-id: 46966750178
+      - name: Cross-build native UDP Custom and create OpenWrt 25 x86_64 APK
+        shell: bash
+        env:
+          OPENWRT_SDK_ROOT: ${{ github.workspace }}/sdk
+          JOBS: "4"
+        run: |
+          set -euo pipefail
+          sh "UDP- Custom/scripts/openwrt25-x86_64/build.sh"
+          APK_PATH="$(find "UDP- Custom/.build/openwrt25-x86_64" -maxdepth 1 -type f -name 'udp-custom-*.apk' -print -quit)"
+          test -s "$APK_PATH"
+          file "$APK_PATH"
+          sha256sum "$APK_PATH"
 
       - name: Download matching OpenWrt 25.12.5 x86_64 SDK
         shell: bash
@@ -76,7 +83,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ARTIFACT_APK="/tmp/udp-custom-artifact/udp-custom-0.1.0-r1.apk"
+          ARTIFACT_APK="$(find "$GITHUB_WORKSPACE/UDP- Custom/.build/openwrt25-x86_64" -maxdepth 1 -type f -name 'udp-custom-*.apk' -print -quit)"
           test -s "$ARTIFACT_APK"
 
           EXTRACT_DIR="/tmp/udp-custom-apk"
