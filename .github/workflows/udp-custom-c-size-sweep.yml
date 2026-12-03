@@ -141,6 +141,36 @@ jobs:
           export HC_UDP_PORTS="${HC_UDP_PORTS:-1-65535}"
           timeout 180s .build/udpc-hysteria-udp-echo
 
+      - name: Test arbitrary manual SNI values through the UDP Custom account
+        if: ${{ steps.live_credentials.outputs.available == 'true' }}
+        env:
+          HC_UDP_SERVER: "23.158.72.132"
+          HC_UDP_PORTS: ${{ secrets.HC_UDP_PORTS }}
+          HC_UDP_USERNAME: ${{ secrets.HC_UDP_USERNAME }}
+          HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
+          HC_UDP_ALLOW_INSECURE: "true"
+          HC_UDP_SEND_BPS: "10000000"
+          HC_UDP_RECV_BPS: "10000000"
+        run: |
+          set -u
+          export HC_UDP_PORTS="${HC_UDP_PORTS:-1-65535}"
+          failed=0
+          for sni in "example.com" "www.google.com" "www.cloudflare.com"; do
+            echo "::group::Manual SNI test: $sni"
+            if HC_UDP_SNI="$sni" timeout 180s .build/udpc-hysteria-udp-echo; then
+              echo "PASS: arbitrary SNI accepted: $sni"
+            else
+              result=$?
+              echo "FAIL: SNI=$sni (status=$result)"
+              failed=1
+            fi
+            echo "::endgroup::"
+          done
+          if [ "$failed" -ne 0 ]; then
+            echo "::error::One or more manual SNI candidates failed."
+            false
+          fi
+
       - name: Check whether a controlled raw UDP echo receiver is configured
         id: raw_echo_receiver
         env:

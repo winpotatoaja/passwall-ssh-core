@@ -204,6 +204,19 @@ This third-party service provides no server-side packet capture or logs. A
 timeout is inconclusive if the service or route is unavailable; it is not, by
 itself, proof of a C fragmentation defect.
 
+
+Important variable distinction:
+
+- `HC_UDP_SNI` is the TLS Server Name Indication sent to the Hysteria server.
+  This is the value configured in the LuCI **SNI** field.
+- `HC_UDP_ECHO_HOST` is only the destination host for the diagnostic UDP
+  echo packet. It defaults to `udp-echo.nordicsemi.academy`; it is not a TLS
+  SNI value and is not a LuCI setting. No VPS or custom echo host is needed
+  for the standard public-endpoint sweep up to 1,024 bytes.
+- The workflow separately tests manual SNI values `example.com`,
+  `www.google.com`, and `www.cloudflare.com` with Allow Insecure enabled.
+  These are diagnostic values, not recommended production SNI settings.
+
 ## Controlled raw UDP echo receiver for payloads above 1,024 bytes
 
 The public Nordic echo service cannot validate payloads larger than its
