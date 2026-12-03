@@ -206,7 +206,7 @@ start_tun2socks() {
             ""|*[!0-9]*) UDP_IDLE_SEC="30" ;;
         esac
         # Normalize leading zeroes and bound the value before shell arithmetic.
-        UDP_IDLE_SEC="$(printf '%s\\n' "$UDP_IDLE_SEC" | sed 's/^0*//')"
+        UDP_IDLE_SEC="$(printf '%s\n' "$UDP_IDLE_SEC" | sed 's/^0*//')"
         [ -n "$UDP_IDLE_SEC" ] || UDP_IDLE_SEC="0"
         case "${#UDP_IDLE_SEC}" in
             1|2)
