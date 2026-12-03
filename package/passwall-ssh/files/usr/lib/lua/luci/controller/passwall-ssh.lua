@@ -257,8 +257,10 @@ fi
 echo "Membackup konfigurasi..." >> "$LOG_FILE"
 cp -f /etc/config/passwall-ssh /tmp/passwall-ssh.bak 2>/dev/null
 cp -f /etc/config/passwall-ssh-slowdns /tmp/passwall-ssh-slowdns.bak 2>/dev/null
+cp -f /etc/config/passwall-ssh-udpcustom /tmp/passwall-ssh-udpcustom.bak 2>/dev/null
 ENABLED=$(uci -q get passwall-ssh.main.enabled || echo "0")
 SD_ENABLED=$(uci -q get passwall-ssh-slowdns.SlowDNS.enabled || echo "0")
+UC_ENABLED=$(uci -q get passwall-ssh-udpcustom.udp_custom.enabled || echo "0")
 
 # 3. Stop Service Lama
 echo "Menghentikan service lama..." >> "$LOG_FILE"
@@ -288,6 +290,7 @@ if [ $INSTALL_STATUS -ne 0 ]; then
         echo "ERROR: Install gagal dengan kode $INSTALL_STATUS" >> "$LOG_FILE"
         [ -f /tmp/passwall-ssh.bak ] && cp -f /tmp/passwall-ssh.bak /etc/config/passwall-ssh
         [ -f /tmp/passwall-ssh-slowdns.bak ] && cp -f /tmp/passwall-ssh-slowdns.bak /etc/config/passwall-ssh-slowdns
+        [ -f /tmp/passwall-ssh-udpcustom.bak ] && cp -f /tmp/passwall-ssh-udpcustom.bak /etc/config/passwall-ssh-udpcustom
         exit 1
     fi
 fi
@@ -302,16 +305,20 @@ if [ -f /tmp/passwall-ssh-slowdns.bak ]; then
     cp -f /tmp/passwall-ssh-slowdns.bak /etc/config/passwall-ssh-slowdns
     rm -f /tmp/passwall-ssh-slowdns.bak
 fi
+if [ -f /tmp/passwall-ssh-udpcustom.bak ]; then
+    cp -f /tmp/passwall-ssh-udpcustom.bak /etc/config/passwall-ssh-udpcustom
+    rm -f /tmp/passwall-ssh-udpcustom.bak
+fi
 
 # Menghapus file cache status notifikasi supaya tombol menghilang
 rm -f /etc/passwall-ssh_update.json
 
 # 6. Bersihkan cache
-rm -f "$PKG_FILE" /tmp/do_pw_update.sh /etc/config/passwall-ssh-opkg /etc/config/passwall-ssh.apk-new etc/config/passwall-ssh-slowdns.apk-new
+rm -f "$PKG_FILE" /tmp/do_pw_update.sh /etc/config/passwall-ssh-opkg /etc/config/passwall-ssh.apk-new /etc/config/passwall-ssh-slowdns.apk-new /etc/config/passwall-ssh-udpcustom-opkg /etc/config/passwall-ssh-udpcustom.apk-new
 rm -rf /tmp/luci-indexcache /tmp/luci-modulecache /tmp/luci-indexcache.*
 
 # 7. Start kembali jika sebelumnya aktif
-if { [ "$ENABLED" = "1" ] || [ "$SD_ENABLED" = "1" ]; } && [ -x "/etc/init.d/passwall-ssh" ]; then
+if { [ "$ENABLED" = "1" ] || [ "$SD_ENABLED" = "1" ] || [ "$UC_ENABLED" = "1" ]; } && [ -x "/etc/init.d/passwall-ssh" ]; then
     echo "Menjalankan ulang service..." >> "$LOG_FILE"
     /etc/init.d/passwall-ssh enable >/dev/null 2>&1
     /etc/init.d/passwall-ssh restart >/dev/null 2>&1 &
@@ -343,12 +350,15 @@ end
 
 function action_check_services()
     local sys = require "luci.sys"
+    local fs = require "nixio.fs"
     local uci = require "luci.model.uci".cursor()
 
     local active_mode = uci:get("passwall-ssh", "main", "transport_mode") or "ssh"
     local active_profile = "No Profile"
     if active_mode == "slowdns" then
         active_profile = "SlowDNS"
+    elseif active_mode == "udpcustom" then
+        active_profile = "UDP Custom"
     else
         local active_profile_id = uci:get("passwall-ssh", "main", "selected_profile")
         if active_profile_id and active_profile_id ~= "" then
@@ -358,7 +368,21 @@ function action_check_services()
 
     sys.exec("mkdir -p /tmp/state/passwall-ssh")
     local core_pid = sys.exec("pidof passwall-ssh-core 2>/dev/null | awk '{print $1}'"):gsub("%s+", "")
+    if core_pid == "" and active_mode == "udpcustom" then
+        local uc_pid = read_file("/var/run/passwall-ssh-udpcustom/udp-custom.pid")
+        if uc_pid:match("^%d+$") and fs.stat("/proc/" .. uc_pid, "type") == "dir" then
+            core_pid = uc_pid
+        else
+            core_pid = sys.exec("pidof udp-custom 2>/dev/null | awk '{print $1}'"):gsub("%s+", "")
+        end
+    end
     local tun_pid = sys.exec("pidof badvpn-tun2socks 2>/dev/null | awk '{print $1}'"):gsub("%s+", "")
+    if tun_pid == "" then
+        local t_pid = read_file("/var/run/passwall-ssh-tun2socks.pid")
+        if t_pid:match("^%d+$") and fs.stat("/proc/" .. t_pid, "type") == "dir" then
+            tun_pid = t_pid
+        end
+    end
     local iface = "tun0"
     local iface_up = sys.call("ip link show tun0 >/dev/null 2>&1") == 0
     local core = (core_pid ~= "" and tun_pid ~= "" and iface_up) and "1" or "0"
@@ -407,8 +431,8 @@ function action_check_services()
     if last_tx == "" then last_tx = "0" end
     if last_conn == "" then last_conn = "0" end
 
-    local function get_local_ip_info(sys)
-        local route_out = sys.exec([[ip route 2>/dev/null | awk '/^default/ {
+    local function get_local_ip_info(sys_mod)
+        local route_out = sys_mod.exec([[ip route 2>/dev/null | awk '/^default/ {
             src=""; dev="";
             for(i=1;i<=NF;i++) {
                 if($i=="src") src=$(i+1);
@@ -424,7 +448,7 @@ function action_check_services()
         dev = (dev or ""):gsub("%s+", "")
 
         if src_ip == "" and dev ~= "" and dev:match("^[%w%.%-_]+$") then
-            src_ip = (sys.exec("ip -4 addr show dev '" .. dev .. "' 2>/dev/null | awk '/inet / {split($2,a,\"/\"); print a[1]; exit}'") or ""):gsub("%s+", "")
+            src_ip = (sys_mod.exec("ip -4 addr show dev '" .. dev .. "' 2>/dev/null | awk '/inet / {split($2,a,\"/\"); print a[1]; exit}'") or ""):gsub("%s+", "")
         end
 
         if src_ip ~= "" and dev ~= "" then
