@@ -103,6 +103,12 @@ struct udpc_hysteria_udp_session {
     int user_closed;
 };
 
+static struct udpc_hysteria_udp_session *find_udp_session_id(
+    struct quic_runtime *rt, uint32_t session_id,
+    const struct udpc_hysteria_udp_session *exclude);
+static void discard_pending_datagrams_for_session(
+    struct quic_runtime *rt, uint32_t session_id);
+
 struct quic_runtime {
     int fd;
     struct sockaddr_in server_addr;
@@ -278,6 +284,8 @@ static int quic_recv_datagram_cb(ngtcp2_conn *conn, uint32_t flags,
     struct quic_runtime *rt = (struct quic_runtime *)user_data;
     struct udpc_pending_datagram *entry;
 
+    struct udpc_udp_datagram decoded;
+
     (void)conn;
     (void)flags;
     if (rt == NULL) return 0;
@@ -289,6 +297,14 @@ static int quic_recv_datagram_cb(ngtcp2_conn *conn, uint32_t flags,
         return 0;
     if (datalen > UDPC_QUIC_RX_DATAGRAM_LIMIT) {
         rt->datagrams_oversize_dropped++;
+        return 0;
+    }
+    if (udpc_decode_udp_datagram(data, datalen, &decoded) != 0) {
+        rt->datagrams_decode_failed++;
+        return 0;
+    }
+    if (find_udp_session_id(rt, decoded.session_id, NULL) == NULL) {
+        rt->datagrams_session_mismatch++;
         return 0;
     }
 
@@ -1701,8 +1717,10 @@ void udpc_hysteria_udp_session_close(
             rt->conn, 0, stream_id, UDPC_UDP_SESSION_CLOSE_ERROR);
         (void)flush_quic_packets(rt, NULL, 0);
     }
-    if (rt != NULL)
+    if (rt != NULL) {
+        discard_pending_datagrams_for_session(rt, session->session_id);
         unlink_udp_session(rt, session);
+    }
     else
         free_udp_session(session);
 }
@@ -1837,6 +1855,39 @@ static struct udpc_pending_datagram *pop_pending_datagram_for_session(
         return entry;
     }
     return NULL;
+}
+
+static void discard_pending_datagrams_for_session(
+    struct quic_runtime *rt, uint32_t session_id)
+{
+    struct udpc_pending_datagram **cursor;
+    struct udpc_pending_datagram *previous = NULL;
+
+    if (rt == NULL) return;
+    cursor = &rt->datagram_head;
+    while (*cursor != NULL) {
+        struct udpc_pending_datagram *entry = *cursor;
+        struct udpc_udp_datagram decoded;
+        int drop = udpc_decode_udp_datagram(
+            entry->data, entry->len, &decoded) != 0 ||
+            decoded.session_id == session_id;
+
+        if (!drop) {
+            previous = entry;
+            cursor = &entry->next;
+            continue;
+        }
+
+        *cursor = entry->next;
+        if (rt->datagram_tail == entry) rt->datagram_tail = previous;
+        if (rt->datagram_queue_count > 0) rt->datagram_queue_count--;
+        if (rt->datagram_queue_bytes >= entry->len)
+            rt->datagram_queue_bytes -= entry->len;
+        else
+            rt->datagram_queue_bytes = 0;
+        free(entry->data);
+        free(entry);
+    }
 }
 
 static int send_one_quic_datagram(struct quic_runtime *rt,
