@@ -1,4 +1,4 @@
-config udpcustom 'UDP-Custom'
+config udpcustom 'udp_custom'
 	option enabled '0'
 	option server ''
 	option ports '1-65535'
