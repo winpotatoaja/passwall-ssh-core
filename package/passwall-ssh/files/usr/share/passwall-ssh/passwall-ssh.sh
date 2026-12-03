@@ -205,7 +205,20 @@ start_tun2socks() {
         case "$UDP_IDLE_SEC" in
             ""|*[!0-9]*) UDP_IDLE_SEC="30" ;;
         esac
-        [ "$UDP_IDLE_SEC" -ge 5 ] 2>/dev/null || UDP_IDLE_SEC="5"
+        # Normalize leading zeroes and bound the value before shell arithmetic.
+        UDP_IDLE_SEC="$(printf '%s\\n' "$UDP_IDLE_SEC" | sed 's/^0*//')"
+        [ -n "$UDP_IDLE_SEC" ] || UDP_IDLE_SEC="0"
+        case "${#UDP_IDLE_SEC}" in
+            1|2)
+                [ "$UDP_IDLE_SEC" -ge 30 ] 2>/dev/null || UDP_IDLE_SEC="30"
+                ;;
+            3)
+                [ "$UDP_IDLE_SEC" -le 300 ] 2>/dev/null || UDP_IDLE_SEC="300"
+                ;;
+            *)
+                UDP_IDLE_SEC="300"
+                ;;
+        esac
         HEV_UDP_TIMEOUT_MS=$((UDP_IDLE_SEC * 1000))
 		
         mkdir -p /var/run/passwall-ssh-udpcustom
