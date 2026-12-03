@@ -3,7 +3,9 @@ name: Integrate UDP Custom core — OpenWrt 25 x86_64
 on:
   push:
     branches:
-      - feature/udp-custom-luci-integration
+      - main
+    paths:
+      - ".github/workflows/udp-custom-openwrt25-x86_64-integration.yml"
     paths-ignore:
       - "CORE/SHA256SUMS"
       - "CORE/openwrt/25.12.5/x86_64/usr/bin/udp-custom"
@@ -129,6 +131,10 @@ jobs:
 
           (
             cd CORE
+            TMP_SUMS="$(mktemp)"
+            awk '!($2 ~ /^openwrt\/25[.]12[.]5\/x86_64\/usr\/(bin\/udp-custom|lib\/libngtcp2.*[.]so.*)$/)' \
+              SHA256SUMS > "$TMP_SUMS"
+            mv "$TMP_SUMS" SHA256SUMS
             sha256sum openwrt/25.12.5/x86_64/usr/bin/udp-custom \
               openwrt/25.12.5/x86_64/usr/lib/libngtcp2*.so* >> SHA256SUMS
             sha256sum -c SHA256SUMS
@@ -157,7 +163,7 @@ jobs:
           test -n "$APP_VERSION"
           sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=$APP_VERSION/" package/passwall-ssh/Makefile
           test -f package/passwall-ssh/Makefile
-          test -d package/passwall-ssh/files/usr/share/passwall-ssh
+          mkdir -p package/passwall-ssh/files/usr/share/passwall-ssh
           printf '%s\n' "$APP_VERSION" > package/passwall-ssh/files/usr/share/passwall-ssh/version
           echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
 
