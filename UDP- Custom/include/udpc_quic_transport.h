@@ -74,6 +74,7 @@ struct udpc_hysteria_transport_stats {
 };
 
 struct udpc_hysteria_client;
+struct udpc_hysteria_udp_session;
 struct udpc_hysteria_tcp_stream;
 struct udpc_hysteria_config {
     struct udpc_quic_handshake_config transport;
@@ -106,6 +107,13 @@ int udpc_hysteria_connect(const struct udpc_hysteria_config *config,
                           char *error, size_t error_cap);
 void udpc_hysteria_close(struct udpc_hysteria_client *client);
 uint32_t udpc_hysteria_session_id(const struct udpc_hysteria_client *client);
+/* Open an additional UDP association stream on the existing QUIC connection. */
+int udpc_hysteria_udp_session_open(
+    struct udpc_hysteria_client *client,
+    struct udpc_hysteria_udp_session **session_out,
+    char *error, size_t error_cap);
+/* Close one UDP session without affecting other sessions on the QUIC connection. */
+void udpc_hysteria_udp_session_close(struct udpc_hysteria_udp_session *session);
 void udpc_hysteria_get_transport_stats(
     const struct udpc_hysteria_client *client,
     struct udpc_hysteria_transport_stats *stats);
@@ -116,12 +124,18 @@ int udpc_hysteria_get_poll_fd(const struct udpc_hysteria_client *client);
 int udpc_hysteria_poll(struct udpc_hysteria_client *client,
                        unsigned int timeout_ms,
                        char *error, size_t error_cap);
-/* Send a UDP payload through the authenticated association. */
+/* Send a UDP payload through the default authenticated association. */
 int udpc_hysteria_send_udp(struct udpc_hysteria_client *client,
                            const char *host, uint16_t port,
                            const uint8_t *payload, size_t payload_len,
                            size_t *frames_queued,
                            char *error, size_t error_cap);
+/* Send a UDP payload through a selected local SOCKS5 association. */
+int udpc_hysteria_udp_session_send(
+    struct udpc_hysteria_udp_session *session,
+    const char *host, uint16_t port,
+    const uint8_t *payload, size_t payload_len,
+    size_t *frames_queued, char *error, size_t error_cap);
 /* Caller owns returned host/data and releases them with udpc_udp_datagram_free. */
 int udpc_hysteria_receive_udp(struct udpc_hysteria_client *client,
                               unsigned int timeout_ms,
@@ -130,6 +144,11 @@ int udpc_hysteria_receive_udp(struct udpc_hysteria_client *client,
 /* Nonblocking: 1=complete datagram, 0=none queued, -1=error. */
 int udpc_hysteria_receive_udp_available(
     struct udpc_hysteria_client *client,
+    struct udpc_udp_datagram *result,
+    char *error, size_t error_cap);
+/* Nonblocking receive for one association; leaves other session packets queued. */
+int udpc_hysteria_udp_session_receive_available(
+    struct udpc_hysteria_udp_session *session,
     struct udpc_udp_datagram *result,
     char *error, size_t error_cap);
 
