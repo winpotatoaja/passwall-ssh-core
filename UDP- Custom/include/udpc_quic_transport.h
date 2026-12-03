@@ -114,6 +114,8 @@ int udpc_hysteria_udp_session_open(
     char *error, size_t error_cap);
 /* Close one UDP session without affecting other sessions on the QUIC connection. */
 void udpc_hysteria_udp_session_close(struct udpc_hysteria_udp_session *session);
+uint32_t udpc_hysteria_udp_session_id(
+    const struct udpc_hysteria_udp_session *session);
 void udpc_hysteria_get_transport_stats(
     const struct udpc_hysteria_client *client,
     struct udpc_hysteria_transport_stats *stats);
