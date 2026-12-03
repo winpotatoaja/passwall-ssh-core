@@ -36,15 +36,15 @@ struct udpc_pending_datagram {
 };
 
 #define UDPC_MAX_TCP_STREAMS 16u
-/*
- * Stage 9 receive-window experiment: advertise 1 MiB for each locally
- * initiated bidirectional TCP stream and 4 MiB at connection level.
- * Keep the application buffering limits aligned with those fixed windows.
- */
-#define UDPC_INITIAL_TCP_STREAM_RX_WINDOW (1024u * 1024u)
-#define UDPC_INITIAL_TCP_CONNECTION_RX_WINDOW (4u * 1024u * 1024u)
-#define UDPC_MAX_TCP_STREAM_RX_BYTES UDPC_INITIAL_TCP_STREAM_RX_WINDOW
-#define UDPC_MAX_TCP_TOTAL_RX_BYTES UDPC_INITIAL_TCP_CONNECTION_RX_WINDOW
+#define UDPC_DEFAULT_TCP_STREAM_RX_WINDOW_MIB 2u
+#define UDPC_MIN_TCP_STREAM_RX_WINDOW_MIB 1u
+#define UDPC_MAX_TCP_STREAM_RX_WINDOW_MIB 4u
+#define UDPC_TCP_CONNECTION_WINDOW_MULTIPLIER 4u
+#define UDPC_DEFAULT_IDLE_TIMEOUT_SEC 30u
+#define UDPC_MIN_IDLE_TIMEOUT_SEC 30u
+#define UDPC_MAX_IDLE_TIMEOUT_SEC 300u
+#define UDPC_KEEP_ALIVE_MAX (12u * NGTCP2_SECONDS)
+#define UDPC_KEEP_ALIVE_MIN (100u * NGTCP2_MILLISECONDS)
 #define UDPC_TCP_OPERATION_TIMEOUT_MS 10000u
 #define UDPC_TCP_STREAM_APP_ERROR 0u
 
@@ -142,6 +142,10 @@ struct quic_runtime {
     size_t last_xplus_packet_len;
     uint64_t next_datagram_id;
     size_t max_udp_datagram_wire_size;
+    size_t max_tcp_stream_rx_bytes;
+    size_t max_tcp_total_rx_bytes;
+    uint64_t idle_timeout;
+    int disable_pmtud;
     struct udpc_defragger *defragger;
     struct udpc_hysteria_tcp_stream *tcp_streams;
     size_t tcp_stream_count;
@@ -459,10 +463,10 @@ static int quic_recv_stream_data_cb(ngtcp2_conn *conn, uint32_t flags,
 #endif
         if ((uint64_t)datalen > UINT64_MAX - offset ||
             offset != tcp_stream->rx_next_offset ||
-            tcp_stream->rx_len > UDPC_MAX_TCP_STREAM_RX_BYTES ||
-            rt->tcp_stream_buffered_bytes > UDPC_MAX_TCP_TOTAL_RX_BYTES ||
-            datalen > UDPC_MAX_TCP_STREAM_RX_BYTES - tcp_stream->rx_len ||
-            datalen > UDPC_MAX_TCP_TOTAL_RX_BYTES - rt->tcp_stream_buffered_bytes ||
+            tcp_stream->rx_len > rt->max_tcp_stream_rx_bytes ||
+            rt->tcp_stream_buffered_bytes > rt->max_tcp_total_rx_bytes ||
+            datalen > rt->max_tcp_stream_rx_bytes - tcp_stream->rx_len ||
+            datalen > rt->max_tcp_total_rx_bytes - rt->tcp_stream_buffered_bytes ||
             tcp_stream->rx_off > tcp_stream->rx_cap ||
             tcp_stream->rx_len > tcp_stream->rx_cap - tcp_stream->rx_off) {
             set_error(rt->callback_error, sizeof(rt->callback_error),
@@ -495,8 +499,8 @@ static int quic_recv_stream_data_cb(ngtcp2_conn *conn, uint32_t flags,
         if (needed > tcp_stream->rx_cap) {
             next_cap = tcp_stream->rx_cap ? tcp_stream->rx_cap : 4096u;
             while (next_cap < needed) {
-                if (next_cap > UDPC_MAX_TCP_STREAM_RX_BYTES / 2u) {
-                    next_cap = UDPC_MAX_TCP_STREAM_RX_BYTES;
+                if (next_cap > rt->max_tcp_stream_rx_bytes / 2u) {
+                    next_cap = rt->max_tcp_stream_rx_bytes;
                     break;
                 }
                 next_cap *= 2u;
@@ -562,12 +566,39 @@ static int quic_recv_stream_data_cb(ngtcp2_conn *conn, uint32_t flags,
 static int quic_handshake_completed_cb(ngtcp2_conn *conn, void *user_data)
 {
     struct quic_runtime *rt = (struct quic_runtime *)user_data;
+    const ngtcp2_transport_params *remote_params;
+    uint64_t effective_idle_timeout;
+    uint64_t keep_alive_timeout;
     char error[256];
-    (void)conn;
+
     if (udpc_quic_tls_check_negotiated(&rt->tls, error, sizeof(error)) != 0) {
         set_error(rt->callback_error, sizeof(rt->callback_error), error);
         return NGTCP2_ERR_CALLBACK_FAILURE;
     }
+
+    /*
+     * QUIC idle timeout is negotiated by both endpoints. Keep the local
+     * connection alive at one third of the smaller non-zero timeout, capped
+     * at 12 seconds, so the keep-alive cadence tracks the configured value
+     * without exceeding a shorter timeout advertised by the server.
+     */
+    effective_idle_timeout = rt->idle_timeout;
+    remote_params = ngtcp2_conn_get_remote_transport_params(conn);
+    if (remote_params != NULL && remote_params->max_idle_timeout != 0 &&
+        remote_params->max_idle_timeout < effective_idle_timeout)
+        effective_idle_timeout = remote_params->max_idle_timeout;
+
+    if (effective_idle_timeout != 0) {
+        keep_alive_timeout = effective_idle_timeout / 3u;
+        if (keep_alive_timeout > UDPC_KEEP_ALIVE_MAX)
+            keep_alive_timeout = UDPC_KEEP_ALIVE_MAX;
+        if (keep_alive_timeout < UDPC_KEEP_ALIVE_MIN)
+            keep_alive_timeout = UDPC_KEEP_ALIVE_MIN;
+        ngtcp2_conn_set_keep_alive_timeout(conn, keep_alive_timeout);
+    } else {
+        ngtcp2_conn_set_keep_alive_timeout(conn, UINT64_MAX);
+    }
+
     rt->handshake_complete = 1;
     return 0;
 }
@@ -622,26 +653,26 @@ static int initialize_ngtcp2(struct quic_runtime *rt, const char *server_name,
     ngtcp2_settings_default(&settings);
     settings.initial_ts = monotonic_ns();
     /*
-     * Match the Go reference: Initial QUIC packet is 1200 bytes, but PMTUD
-     * remains enabled and may raise the transmit ceiling to 1452 bytes.
-     * Disabling PMTUD and capping all TX packets at 1200 can prevent the
-     * peer from selecting the same DATAGRAM packetization as the Go client.
+     * PMTUD normally permits the path to grow beyond the 1200-byte QUIC
+     * baseline. When explicitly disabled, keep every transmitted UDP packet
+     * at the conservative 1200-byte ceiling rather than retaining 1452 bytes.
      */
-    settings.max_tx_udp_payload_size = NGTCP2_MAX_PMTUD_UDP_PAYLOAD_SIZE;
+    settings.max_tx_udp_payload_size = rt->disable_pmtud
+        ? NGTCP2_MAX_UDP_PAYLOAD_SIZE : NGTCP2_MAX_PMTUD_UDP_PAYLOAD_SIZE;
     settings.handshake_timeout = 10 * NGTCP2_SECONDS;
-    settings.no_pmtud = 0;
+    settings.no_pmtud = rt->disable_pmtud ? 1 : 0;
     /* Fixed windows make this experiment comparable; ngtcp2 auto-tuning stays off. */
     settings.max_stream_window = 0;
     settings.max_window = 0;
 
     ngtcp2_transport_params_default(&params);
-    params.initial_max_stream_data_bidi_local = UDPC_INITIAL_TCP_STREAM_RX_WINDOW;
+    params.initial_max_stream_data_bidi_local = rt->max_tcp_stream_rx_bytes;
     params.initial_max_stream_data_bidi_remote = 256u * 1024u;
     params.initial_max_stream_data_uni = 64u * 1024u;
-    params.initial_max_data = UDPC_INITIAL_TCP_CONNECTION_RX_WINDOW;
+    params.initial_max_data = rt->max_tcp_total_rx_bytes;
     params.initial_max_streams_bidi = 16;
     params.initial_max_streams_uni = 16;
-    params.max_idle_timeout = UDPC_QUIC_IDLE_TIMEOUT_MS * NGTCP2_MILLISECONDS;
+    params.max_idle_timeout = rt->idle_timeout;
     params.active_connection_id_limit = 7;
     /*
      * quic-go's 1200-byte MaxDatagramFrameSize is treated as the DATAGRAM
@@ -666,7 +697,6 @@ static int initialize_ngtcp2(struct quic_runtime *rt, const char *server_name,
     if (udpc_quic_tls_init(&rt->tls, server_name, allow_insecure,
                            error, error_cap) != 0) return -1;
     if (udpc_quic_tls_bind(&rt->tls, rt->conn, error, error_cap) != 0) return -1;
-    ngtcp2_conn_set_keep_alive_timeout(rt->conn, 12 * NGTCP2_SECONDS);
     return 0;
 }
 
@@ -958,6 +988,9 @@ static const uint8_t udpc_udp_association_request_bytes[5] = {1, 0, 0, 0, 0};
 
 static int prepare_runtime(struct quic_runtime *rt,
                            const struct udpc_quic_handshake_config *config,
+                           unsigned int receive_window_mib,
+                           unsigned int idle_timeout_sec,
+                           int disable_pmtud,
                            char *error, size_t error_cap)
 {
     uint16_t *ports = NULL;
@@ -972,9 +1005,29 @@ static int prepare_runtime(struct quic_runtime *rt,
         set_error(error, error_cap, "server host and UDP port specification are required");
         return -1;
     }
+    if (receive_window_mib < UDPC_MIN_TCP_STREAM_RX_WINDOW_MIB ||
+        receive_window_mib > UDPC_MAX_TCP_STREAM_RX_WINDOW_MIB) {
+        set_error(error, error_cap, "Receive Window must be between 1 and 4 MiB");
+        return -1;
+    }
+    if (idle_timeout_sec < UDPC_MIN_IDLE_TIMEOUT_SEC ||
+        idle_timeout_sec > UDPC_MAX_IDLE_TIMEOUT_SEC) {
+        set_error(error, error_cap, "UDP idle timeout must be between 30 and 300 seconds");
+        return -1;
+    }
+    if (disable_pmtud != 0 && disable_pmtud != 1) {
+        set_error(error, error_cap, "Disable Path MTU Discovery must be 0 or 1");
+        return -1;
+    }
 
     memset(rt, 0, sizeof(*rt));
     rt->fd = -1;
+    rt->max_tcp_stream_rx_bytes =
+        (size_t)receive_window_mib * 1024u * 1024u;
+    rt->max_tcp_total_rx_bytes =
+        rt->max_tcp_stream_rx_bytes * UDPC_TCP_CONNECTION_WINDOW_MULTIPLIER;
+    rt->idle_timeout = (uint64_t)idle_timeout_sec * NGTCP2_SECONDS;
+    rt->disable_pmtud = disable_pmtud;
     rt->phase = "QUIC handshake";
     rt->control_stream_id = -1;
     rt->udp_stream_id = -1;
@@ -1203,6 +1256,8 @@ int udpc_hysteria_connect(const struct udpc_hysteria_config *config,
     uint64_t start_ns, deadline_ns;
     unsigned int timeout_ms;
     uint64_t send_bps, recv_bps;
+    unsigned int receive_window_mib, idle_timeout_sec;
+    int disable_pmtud;
 
     if (client_out != NULL) *client_out = NULL;
     if (result != NULL) memset(result, 0, sizeof(*result));
@@ -1215,6 +1270,26 @@ int udpc_hysteria_connect(const struct udpc_hysteria_config *config,
         return -1;
     }
 
+    receive_window_mib = config->receive_window_mib
+        ? config->receive_window_mib : UDPC_DEFAULT_TCP_STREAM_RX_WINDOW_MIB;
+    idle_timeout_sec = config->udp_idle_timeout_sec
+        ? config->udp_idle_timeout_sec : UDPC_DEFAULT_IDLE_TIMEOUT_SEC;
+    disable_pmtud = config->disable_pmtud;
+    if (receive_window_mib < UDPC_MIN_TCP_STREAM_RX_WINDOW_MIB ||
+        receive_window_mib > UDPC_MAX_TCP_STREAM_RX_WINDOW_MIB) {
+        set_error(error, error_cap, "Receive Window must be between 1 and 4 MiB");
+        return -1;
+    }
+    if (idle_timeout_sec < UDPC_MIN_IDLE_TIMEOUT_SEC ||
+        idle_timeout_sec > UDPC_MAX_IDLE_TIMEOUT_SEC) {
+        set_error(error, error_cap, "UDP idle timeout must be between 30 and 300 seconds");
+        return -1;
+    }
+    if (disable_pmtud != 0 && disable_pmtud != 1) {
+        set_error(error, error_cap, "Disable Path MTU Discovery must be 0 or 1");
+        return -1;
+    }
+
     client = (struct udpc_hysteria_client *)calloc(1, sizeof(*client));
     if (client == NULL) {
         set_error(error, error_cap, "allocate Hysteria client");
@@ -1224,7 +1299,9 @@ int udpc_hysteria_connect(const struct udpc_hysteria_config *config,
     rt->fd = -1;
     timeout_ms = config->transport.timeout_ms ? config->transport.timeout_ms : 10000u;
 
-    if (prepare_runtime(rt, &config->transport, error, error_cap) != 0)
+    if (prepare_runtime(rt, &config->transport, receive_window_mib,
+                        idle_timeout_sec, disable_pmtud,
+                        error, error_cap) != 0)
         goto fail;
     rt->max_udp_datagram_wire_size = config->max_udp_datagram_wire_size;
     start_ns = monotonic_ns();
@@ -1858,7 +1935,7 @@ static int tcp_write_stream_data(struct udpc_hysteria_tcp_stream *stream,
 
     if (datalen == 0) return 0;
     if (data == NULL || stream->tx_fin || stream->user_closed ||
-        datalen > UDPC_MAX_TCP_STREAM_RX_BYTES) {
+        datalen > rt->max_tcp_stream_rx_bytes) {
         set_error(error, error_cap, "invalid Hysteria TCP stream write arguments");
         return -1;
     }
