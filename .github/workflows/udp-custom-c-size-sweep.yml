@@ -1,0 +1,78 @@
+name: UDP Custom native C size sweep validation
+
+on:
+  push:
+    branches:
+      - fix/udp-custom-c-only-size-sweep
+    paths:
+      - "UDP- Custom/**"
+      - ".github/workflows/udp-custom-c-size-sweep.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: udp-custom-c-size-sweep-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-c-build-and-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: UDP- Custom
+    steps:
+      - name: Checkout experiment branch
+        uses: actions/checkout@v4
+
+      - name: Install native build dependencies
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake curl ca-certificates xz-utils pkg-config \
+            libgnutls28-dev libssl-dev
+
+      - name: Build pinned ngtcp2 with GnuTLS
+        run: sh scripts/build-ngtcp2-gnutls.sh
+
+      - name: Run protocol unit tests
+        run: make test
+
+      - name: Run QUIC TLS unit tests
+        run: make -f quic.mk test-quic
+
+      - name: Compile and run native C transport tests and build UDP echo probe
+        run: |
+          make -f quic-runtime.mk \
+            test-quic-transport \
+            test-hysteria-client \
+            test-hysteria-datagram \
+            test-socks5 \
+            build-hysteria-udp-echo
+          test -x .build/udpc-hysteria-udp-echo
+
+      - name: Run live Hysteria UDP echo size sweep
+        if: ${{ secrets.HC_UDP_SERVER != '' && secrets.HC_UDP_USERNAME != '' && secrets.HC_UDP_PASSWORD != '' }}
+        env:
+          HC_UDP_SERVER: ${{ secrets.HC_UDP_SERVER }}
+          HC_UDP_PORTS: ${{ secrets.HC_UDP_PORTS }}
+          HC_UDP_SNI: ${{ secrets.HC_UDP_SNI }}
+          HC_UDP_USERNAME: ${{ secrets.HC_UDP_USERNAME }}
+          HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
+          HC_UDP_ALLOW_INSECURE: "true"
+          HC_UDP_SEND_BPS: "10000000"
+          HC_UDP_RECV_BPS: "10000000"
+        run: |
+          set -eu
+          export HC_UDP_PORTS="${HC_UDP_PORTS:-1-65535}"
+          timeout 180s .build/udpc-hysteria-udp-echo
+
+      - name: Report why live echo test was skipped
+        if: ${{ secrets.HC_UDP_SERVER == '' || secrets.HC_UDP_USERNAME == '' || secrets.HC_UDP_PASSWORD == '' }}
+        run: |
+          echo "SKIP: live echo sweep requires repository Actions secrets"
+          echo "HC_UDP_SERVER, HC_UDP_USERNAME, and HC_UDP_PASSWORD."
+          echo "The native C binary was still compiled and local tests were run."
