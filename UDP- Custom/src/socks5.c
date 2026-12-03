@@ -260,7 +260,7 @@ static int s5_accept_socks(struct udpc_hysteria_client*client,int fd,struct s5_t
         }
         if (!slot) {
             if (s5_debug_enabled())
-                fprintf(stderr, "[UDPC-DEBUG] TCP CONNECT rejected: SOCKS5 TCP stream capacity reached (%u/%u)\\n",
+                fprintf(stderr, "[UDPC-DEBUG] TCP CONNECT rejected: SOCKS5 TCP stream capacity reached (%u/%u)\n",
                         (unsigned int)S5_MAX_TCP, (unsigned int)S5_MAX_TCP);
             (void)s5_reply(fd, S5_FAIL);
             goto fail;
@@ -268,7 +268,7 @@ static int s5_accept_socks(struct udpc_hysteria_client*client,int fd,struct s5_t
         {struct udpc_hysteria_tcp_stream*s=NULL;
             if(udpc_hysteria_tcp_open(client,host,port,&s,error,cap)){
                 if (s5_debug_enabled())
-                    fprintf(stderr, "[UDPC-DEBUG] Hysteria TCP stream open failed for %s:%u: %s\\n",
+                    fprintf(stderr, "[UDPC-DEBUG] Hysteria TCP stream open failed for %s:%u: %s\n",
                             host, (unsigned int)port,
                             error && cap && error[0] ? error : "unknown error");
                 (void)s5_reply(fd,S5_FAIL);
