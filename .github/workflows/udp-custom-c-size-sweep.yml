@@ -64,11 +64,10 @@ jobs:
       - name: Check whether live echo credentials are configured
         id: live_credentials
         env:
-          HC_UDP_SERVER: ${{ secrets.HC_UDP_SERVER }}
           HC_UDP_USERNAME: ${{ secrets.HC_UDP_USERNAME }}
           HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
         run: |
-          if [ -n "$HC_UDP_SERVER" ] && [ -n "$HC_UDP_USERNAME" ] && [ -n "$HC_UDP_PASSWORD" ]; then
+          if [ -n "$HC_UDP_USERNAME" ] && [ -n "$HC_UDP_PASSWORD" ]; then
             echo "available=true" >> "$GITHUB_OUTPUT"
           else
             echo "available=false" >> "$GITHUB_OUTPUT"
@@ -77,7 +76,7 @@ jobs:
       - name: Run live Hysteria UDP echo size sweep
         if: ${{ steps.live_credentials.outputs.available == 'true' }}
         env:
-          HC_UDP_SERVER: ${{ secrets.HC_UDP_SERVER }}
+          HC_UDP_SERVER: "23.158.72.132"
           HC_UDP_PORTS: ${{ secrets.HC_UDP_PORTS }}
           HC_UDP_SNI: ${{ secrets.HC_UDP_SNI }}
           HC_UDP_USERNAME: ${{ secrets.HC_UDP_USERNAME }}
@@ -94,5 +93,5 @@ jobs:
         if: ${{ steps.live_credentials.outputs.available != 'true' }}
         run: |
           echo "SKIP: live echo sweep requires repository Actions secrets"
-          echo "HC_UDP_SERVER, HC_UDP_USERNAME, and HC_UDP_PASSWORD."
+          echo "HC_UDP_USERNAME and HC_UDP_PASSWORD. HC_UDP_SERVER is set in the workflow."
           echo "The native C binary was still compiled and local tests were run."
