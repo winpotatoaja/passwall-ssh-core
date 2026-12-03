@@ -40,7 +40,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake curl ca-certificates xz-utils pkg-config \
-            libgnutls28-dev libssl-dev
+            libgnutls28-dev libssl-dev python3
 
       - name: Build pinned ngtcp2 with GnuTLS
         run: sh scripts/build-ngtcp2-gnutls.sh

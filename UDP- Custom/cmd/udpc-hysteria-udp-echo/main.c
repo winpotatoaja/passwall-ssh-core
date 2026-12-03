@@ -184,9 +184,10 @@ int main(void)
                 lengths[i], response.data_len, response.port);
             goto done;
         }
-        printf("PASS: C UDP echo; payload_bytes=%zu fragments=%zu "
+        printf("PASS: C UDP echo; mode=%s payload_bytes=%zu fragments=%zu "
                "response_bytes=%zu endpoint=%.*s:%u session_id=%u\n",
-               lengths[i], frames, response.data_len,
+               raw_echo ? "raw" : "formatted", lengths[i], frames,
+               response.data_len,
                (int)response.host_len, response.host, response.port,
                connect_result.session_id);
         udpc_udp_datagram_free(&response);
