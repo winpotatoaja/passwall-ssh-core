@@ -78,7 +78,7 @@ struct udpc_hysteria_tcp_stream {
 
 #define UDPC_MAX_QUEUED_DATAGRAMS 512u
 #define UDPC_MAX_QUEUED_DATAGRAM_BYTES (2u * 1024u * 1024u)
-#define UDPC_MAX_UDP_SESSIONS 128u
+#define UDPC_MAX_UDP_SESSIONS 64u
 #define UDPC_UDP_SESSION_RESPONSE_MAX (7u + UINT16_MAX)
 #define UDPC_UDP_SESSION_CLOSE_ERROR 0x55445043u
 /* Match the Go client: QUIC packet overhead reserve plus DATAGRAM type/length. */
@@ -996,14 +996,14 @@ static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t erro
                 int reason_len = (int)ccerr->reasonlen;
                 if (reason_len > 180) reason_len = 180;
                 (void)snprintf(error, error_cap,
-                    "remote QUIC close during %s: type=%d code=%llu frame=0x%llx reason=%.*s control_rx=%zu udp_rx=%zu control_tx_accepted=%zu udp_tx_accepted=%zu tx_packets=%llu rx_packets=%llu",
+                    "remote QUIC close during %s: type=%d code=%llu frame=0x%llx reason=%.*s control_rx=%zu udp_sessions=%zu control_tx_accepted=%zu udp_tx_accepted=%zu tx_packets=%llu rx_packets=%llu",
                     rt->phase != NULL ? rt->phase : "unknown phase",
                     (int)ccerr->type,
                     (unsigned long long)ccerr->error_code,
                     (unsigned long long)ccerr->frame_type,
                     reason_len,
                     ccerr->reason != NULL ? (const char *)ccerr->reason : "",
-                    rt->control_rx_len, 0u,
+                    rt->control_rx_len, rt->udp_session_count,
                     rt->control_tx_accepted, rt->udp_tx_accepted,
                     (unsigned long long)rt->tx_packets,
                     (unsigned long long)rt->rx_packets);
@@ -1660,7 +1660,7 @@ int udpc_hysteria_connect(const struct udpc_hysteria_config *config,
     client->session_id = client->default_udp_session->session_id;
     rt->session_id = client->session_id;
     if (result != NULL) {
-        result->session_id = association.session_id;
+        result->session_id = client->session_id;
         result->client_send_bps = send_bps;
         result->client_recv_bps = recv_bps;
         result->server_send_bps = server_hello.send_bps;
