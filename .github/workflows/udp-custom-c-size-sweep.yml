@@ -22,10 +22,17 @@ jobs:
     timeout-minutes: 35
     defaults:
       run:
-        working-directory: UDP- Custom
+        working-directory: /tmp/udpc-source
     steps:
       - name: Checkout experiment branch
         uses: actions/checkout@v4
+
+      - name: Copy native C project to a path without spaces
+        working-directory: .
+        run: |
+          rm -rf /tmp/udpc-source
+          mkdir -p /tmp/udpc-source
+          cp -a "UDP- Custom/." /tmp/udpc-source/
 
       - name: Install native build dependencies
         run: |
