@@ -27,7 +27,9 @@ EXPECTED_4M = 4 * 1024 * 1024
 
 
 def required_env(name: str, fallback: Optional[str] = None) -> str:
-    value = os.environ.get(name, fallback or "")
+    value = os.environ.get(name)
+    if value is None or value == "":
+        value = fallback or ""
     if not value or "\n" in value or "\r" in value:
         raise RuntimeError(f"required environment value missing or invalid: {name}")
     return value
