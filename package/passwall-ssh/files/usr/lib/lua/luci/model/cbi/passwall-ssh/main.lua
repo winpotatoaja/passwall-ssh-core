@@ -879,7 +879,7 @@ header_ui.cfgvalue = function()
                         SOCKS5 lokal: <strong>127.0.0.1:1080</strong>. Tahap ini menjalankan core dan SOCKS5 lokal; routing TUN router belum diaktifkan.
                     </div>
 
-                    <div class="save-apply-wrapper">
+                    <div class="udpcustom-save-apply-wrapper">
                         <button type="button" class="cbi-button cbi-button-apply slowdns-save-apply"
                             onclick="cbi_submit(this, 'custom_save_apply')">Save &amp; Apply</button>
                     </div>
