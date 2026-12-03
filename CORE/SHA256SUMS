@@ -88,3 +88,10 @@ c688cb98ab6e044c0161552c5a2c5ed3574be4f78f4da65a565fabd7f23c8d1e  openwrt/25.12.
 fbed239e40ca0410594be57e7f63a4f2f06259f9ba599b2e9b29b3250c730ccb  openwrt/25.12.5/x86_64/usr/bin/passwall-ssh-core
 b6ad1fe3f3b4e377eb8a21747815aa5bb98059e2c30b252359080b37d97017ac  openwrt/25.12.5/x86_64/usr/lib/passwall-ssh/libssh2.so.1
 b6ad1fe3f3b4e377eb8a21747815aa5bb98059e2c30b252359080b37d97017ac  openwrt/25.12.5/x86_64/usr/lib/passwall-ssh/libssh2.so.1.0.1
+516b5bcd1de4e68b0034326bd753ab95acf054539297b146fb17658bc556c4eb  openwrt/25.12.5/x86_64/usr/bin/udp-custom
+698aea3aa5457ceefe92b75662864785b267d11056a4dcbbf31ae3438e015b32  openwrt/25.12.5/x86_64/usr/lib/libngtcp2.so
+698aea3aa5457ceefe92b75662864785b267d11056a4dcbbf31ae3438e015b32  openwrt/25.12.5/x86_64/usr/lib/libngtcp2.so.16
+698aea3aa5457ceefe92b75662864785b267d11056a4dcbbf31ae3438e015b32  openwrt/25.12.5/x86_64/usr/lib/libngtcp2.so.16.2.3
+6ab1deb57f4bac6f5a0f690ab1dccd2d1d2e41180ddccc9c21b9d605ea770052  openwrt/25.12.5/x86_64/usr/lib/libngtcp2_crypto_gnutls.so
+6ab1deb57f4bac6f5a0f690ab1dccd2d1d2e41180ddccc9c21b9d605ea770052  openwrt/25.12.5/x86_64/usr/lib/libngtcp2_crypto_gnutls.so.8
+6ab1deb57f4bac6f5a0f690ab1dccd2d1d2e41180ddccc9c21b9d605ea770052  openwrt/25.12.5/x86_64/usr/lib/libngtcp2_crypto_gnutls.so.8.1.1
