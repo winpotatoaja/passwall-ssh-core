@@ -789,7 +789,7 @@ header_ui.cfgvalue = function()
         <!-- UDP Custom Settings -->
         <div id="udpcustom-container" style="display: none;">
             <div class="update-card">
-                <div style="font-size:14px;font-weight:600;margin-bottom:8px;">HTTP Custom UDP / FastSSH</div>
+                <div style="font-size:14px;font-weight:600;margin-bottom:8px;">UDP Custom</div>
                 <div id="udpcustom-settings-panel">
                     <input type="hidden" name="udpcustom_form_submit" value="1" />
 
