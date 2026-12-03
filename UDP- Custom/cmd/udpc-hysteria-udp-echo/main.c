@@ -67,7 +67,11 @@ static int valid_echo_response(const struct udpc_udp_datagram *response,
 
 int main(void)
 {
-    static const size_t lengths[] = {64u, 900u};
+    /*
+     * Stay below the public echo service's 1,024-byte receive limit while
+     * sweeping both single-fragment and multi-fragment C UDP payloads.
+     */
+    static const size_t lengths[] = {64u, 128u, 256u, 384u, 512u, 700u, 900u};
     const char *echo_host = env_or_default(
         "HC_UDP_ECHO_HOST", "udp-echo.nordicsemi.academy");
     const uint16_t echo_port = 2444u;
@@ -101,6 +105,10 @@ int main(void)
         fprintf(stderr, "FAIL: HC_UDP_ECHO_HOST is empty\n");
         return 2;
     }
+    if (strlen(echo_host) + 14u >= 500u) {
+        fprintf(stderr, "FAIL: HC_UDP_ECHO_HOST is too long for the 500-byte diagnostic fragment cap\n");
+        return 2;
+    }
     if (udpc_hysteria_connect(&config, &client, &connect_result,
                               error, sizeof(error)) != 0) {
         fprintf(stderr, "FAIL: Hysteria UDP echo client connect: %s\n", error);
@@ -109,7 +117,10 @@ int main(void)
 
     for (i = 0; i < sizeof(lengths) / sizeof(lengths[0]); i++) {
         size_t frames = 0;
-        size_t expected_frames = lengths[i] == 900u ? 2u : 1u;
+        const size_t wire_header_len = 14u + strlen(echo_host);
+        const size_t fragment_payload_cap = 500u - wire_header_len;
+        size_t expected_frames =
+            (lengths[i] + fragment_payload_cap - 1u) / fragment_payload_cap;
 
         make_echo_payload(payload, lengths[i]);
         if (udpc_hysteria_send_udp(client, echo_host, echo_port,
