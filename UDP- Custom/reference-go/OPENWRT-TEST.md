@@ -54,10 +54,10 @@ The profile's SNI can remain empty for Auto SNI.
 ~~~sh
 export HC_UDP_SERVER='23.158.72.132'
 export HC_UDP_PORTS='1-65535'
-export HC_UDP_USERNAME='YOUR_FASTSSH_USERNAME'
+export HC_UDP_USERNAME='YOUR_UDP_CUSTOM_USERNAME'
 export HC_UDP_ALLOW_INSECURE='true'
 export HC_UDP_SOCKS5_LISTEN='127.0.0.1:1080'
-printf 'FastSSH password: '
+printf 'UDP Custom password: '
 stty -echo
 read -r HC_UDP_PASSWORD
 stty echo
@@ -93,7 +93,7 @@ legacy /tmp/resolv.conf.auto path. It deliberately ignores 127.0.0.1 and ::1
 from /etc/resolv.conf because those are local dnsmasq addresses, not upstream
 ISP resolvers. No DNS address needs to be entered manually. Do not set the
 HC_UDP_SOCKS5_CHECK_DNS_TARGET variable on the router; that override is only
-for GitHub's CI runner, whose private resolver cannot be reached from FastSSH. It verifies TCP
+for GitHub's CI runner, whose private resolver cannot be reached from the configured UDP Custom server. It verifies TCP
 CONNECT and then sends DNS, NTP, and STUN requests sequentially through one
 SOCKS5 UDP ASSOCIATE. Each response is checked before a PASS line is printed.
 
