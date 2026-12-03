@@ -70,7 +70,18 @@ valid_rate() {
     case "$1" in
         ""|*[!0-9]*) return 1 ;;
     esac
-    printf '%s\n' "$1" | awk 'length($0) <= 12 { ok=1 } END { exit !ok }'
+    [ "${#1}" -le 12 ]
+}
+
+valid_uint_range() {
+    _number="$1"
+    _min="$2"
+    _max="$3"
+    case "$_number" in
+        ""|*[!0-9]*) return 1 ;;
+    esac
+    [ "${#_number}" -le 3 ] || return 1
+    [ "$_number" -ge "$_min" ] && [ "$_number" -le "$_max" ]
 }
 
 ipv4_ok() {
@@ -229,15 +240,15 @@ write_runtime_config() {
     PASSWORD=$(uci_value password)
     SEND_BPS=$(uci_value send_bps)
     RECV_BPS=$(uci_value recv_bps)
-	RECEIVE_WINDOW_MIB=$(uci_value receive_window_mib)
+    RECEIVE_WINDOW_MIB=$(uci_value receive_window_mib)
     UDP_IDLE_TIMEOUT_SEC=$(uci_value udp_idle_timeout_sec)
     DISABLE_PMTUD=$(uci_value disable_pmtud)
 
     [ -n "$PORTS" ] || PORTS="1-65535"
     [ -n "$ALLOW_INSECURE" ] || ALLOW_INSECURE="0"
-    [ -n "$SEND_BPS" ] || SEND_BPS="60000000"
-    [ -n "$RECV_BPS" ] || RECV_BPS="20000000"
-	[ -n "$RECEIVE_WINDOW_MIB" ] || RECEIVE_WINDOW_MIB="2"
+    [ -n "$SEND_BPS" ] || SEND_BPS="6250000"
+    [ -n "$RECV_BPS" ] || RECV_BPS="1250000"
+    [ -n "$RECEIVE_WINDOW_MIB" ] || RECEIVE_WINDOW_MIB="2"
     [ -n "$UDP_IDLE_TIMEOUT_SEC" ] || UDP_IDLE_TIMEOUT_SEC="30"
     [ -n "$DISABLE_PMTUD" ] || DISABLE_PMTUD="0"
 
@@ -294,6 +305,23 @@ write_runtime_config() {
         log_error "Receive limit must be a non-negative integer."
         return 1
     }
+    valid_uint_range "$RECEIVE_WINDOW_MIB" 1 4 || {
+        log_error "Receive window must be between 1 and 4 MiB per stream."
+        return 1
+    }
+    valid_uint_range "$UDP_IDLE_TIMEOUT_SEC" 30 300 || {
+        log_error "UDP idle timeout must be between 30 and 300 seconds."
+        return 1
+    }
+
+    case "$DISABLE_PMTUD" in
+        1|true|TRUE|yes|YES) DISABLE_PMTUD="true" ;;
+        0|false|FALSE|no|NO|"") DISABLE_PMTUD="false" ;;
+        *)
+            log_error "Disable PMTU Discovery must be enabled or disabled."
+            return 1
+            ;;
+    esac
 
     {
         printf 'server=%s\n' "$SERVER"
@@ -305,23 +333,9 @@ write_runtime_config() {
         printf 'socks5_listen=127.0.0.1:1080\n'
         printf 'send_bps=%s\n' "$SEND_BPS"
         printf 'recv_bps=%s\n' "$RECV_BPS"
-	
-	case "$DISABLE_PMTUD" in
-        1|true|TRUE|yes|YES) DISABLE_PMTUD="true" ;;
-        *) DISABLE_PMTUD="false" ;;
-    esac
-
-    # Write advanced keys only if supported by the installed /usr/bin/udp-custom binary.
-    if grep -qF "receive_window_mib" "$UDP_BIN" 2>/dev/null; then
-        valid_rate "$RECEIVE_WINDOW_MIB" && printf 'receive_window_mib=%s\n' "$RECEIVE_WINDOW_MIB"
-    fi
-    if grep -qF "udp_idle_timeout_sec" "$UDP_BIN" 2>/dev/null; then
-        valid_rate "$UDP_IDLE_TIMEOUT_SEC" && printf 'udp_idle_timeout_sec=%s\n' "$UDP_IDLE_TIMEOUT_SEC"
-    fi
-    if grep -qF "disable_pmtud" "$UDP_BIN" 2>/dev/null; then
+        printf 'receive_window_mib=%s\n' "$RECEIVE_WINDOW_MIB"
+        printf 'udp_idle_timeout_sec=%s\n' "$UDP_IDLE_TIMEOUT_SEC"
         printf 'disable_pmtud=%s\n' "$DISABLE_PMTUD"
-    fi
-	
     } > "$CONFIG_FILE.tmp"
 
     chmod 600 "$CONFIG_FILE.tmp"
