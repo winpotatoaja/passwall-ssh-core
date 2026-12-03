@@ -147,6 +147,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # CORE binaries are committed as 100644 blobs; restore runtime execute bits
+          # before checking and copying them into the final APK.
+          find CORE/openwrt -type f \\( \\
+            -name passwall-ssh-core -o \\
+            -name dnstt-client -o \\
+            -name badvpn-tun2socks \\
+          \\) -exec chmod 0755 {} +
           echo "CHECK 1: locate prebuilt x86_64 runtime"
           RUNTIME_DIR="$GITHUB_WORKSPACE/CORE/openwrt/25.12.5/x86_64"
           test -x "$RUNTIME_DIR/usr/bin/passwall-ssh-core"
