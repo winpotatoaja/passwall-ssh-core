@@ -154,6 +154,16 @@ jobs:
           HC_UDP_ALLOW_INSECURE: "true"
         run: python3 scripts/test-native-socks5-stability.py
 
+      - name: Test native C SOCKS5 UDP ASSOCIATE with live DNS and WebRTC STUN
+        if: ${{ steps.live_credentials.outputs.available == 'true' }}
+        env:
+          HC_UDP_SERVER: "23.158.72.132"
+          HC_UDP_PORTS: ${{ secrets.HC_UDP_PORTS }}
+          HC_UDP_SNI: ${{ secrets.HC_UDP_SNI }}
+          HC_UDP_USERNAME: ${{ secrets.HC_UDP_USERNAME }}
+          HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
+        run: python3 scripts/test-native-socks5-udp-associate.py
+
       - name: Test arbitrary manual SNI values through the UDP Custom account
         if: ${{ steps.live_credentials.outputs.available == 'true' }}
         env:
