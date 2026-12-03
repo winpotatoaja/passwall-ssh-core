@@ -44,7 +44,7 @@ From this directory:
     make test
     make -f quic.mk test-quic
     make -f quic-runtime.mk build-quic-handshake test-quic-transport
-    make -f quic-runtime.mk build-hysteria-connect build-hello-dump build-hysteria-dns build-hysteria-tcp-echo build-hysteria-socks5 build-hysteria-socks5-check
+    make -f quic-runtime.mk build-hysteria-connect build-hello-dump build-hysteria-dns build-hysteria-udp-echo build-hysteria-tcp-echo build-hysteria-socks5 build-hysteria-socks5-check
     make -f quic-runtime.mk test-hysteria-client test-hysteria-datagram test-socks5
 
 For the live DNS probe, set HC_UDP_SERVER, HC_UDP_PORTS, HC_UDP_USERNAME,
@@ -59,6 +59,16 @@ google.com A queries without EDNS and with EDNS but no options. Both queries
 must return a matching DNS transaction ID and RCODE. The probe does not print
 credentials. The receive API returns owned host/data buffers; callers must
 release them with udpc_udp_datagram_free().
+
+For the native C UDP echo size sweep, set the same connection variables and
+build/run:
+
+    make -f quic-runtime.mk build-hysteria-udp-echo
+    .build/udpc-hysteria-udp-echo
+
+The C probe checks 64, 128, 256, 384, 512, 700, and 900-byte payloads against
+the public echo endpoint. It uses a 500-byte diagnostic fragment cap and
+validates both the fragment count and the returned payload.
 
 Do not use EDNS Padding on the plain UDP/53 DNS test path. RFC 7830 section 6
 says DNS EDNS Padding MUST NOT be used when the DNS transport is not encrypted.
@@ -161,27 +171,33 @@ or physical-router runtime validation.
 Do not treat this standalone project as integrated into Passwall.
 
 
-## Public UDP Echo fragmentation diagnostic
+## Native C UDP Echo fragmentation diagnostic
 
-The manual C protocol workflow also uses the Nordic Developer Academy public UDP echo service:
+The native C diagnostic targets the public Nordic Developer Academy UDP echo
+service:
 
     udp-echo.nordicsemi.academy:2444
 
-The service is third-party infrastructure, not a project-owned server. Its published
+This is third-party infrastructure, not a project-owned server. Its published
 server implementation reads at most 1,024 bytes per received UDP datagram and
-decodes the message as UTF-8 before echoing it with a timestamp and a
-`Message: ` prefix. Therefore these probes use printable ASCII only and a
-900-byte maximum request payload. They validate the echoed suffix rather than
-expecting the entire response to equal the original request.
+decodes the message as UTF-8 before returning a timestamp and a
+`Message: ` prefix. The diagnostic therefore uses deterministic printable
+ASCII payloads and validates the echoed suffix, not the entire response.
 
-The Go reference sends 64-byte and 900-byte payloads using its normal packet
-budget. The C diagnostic sends the same deterministic payloads, but caps each
-Hysteria UDP wire fragment at 500 bytes. This intentionally forces the 900-byte
-C request into two Hysteria fragments while the 64-byte C request stays
-unfragmented. A response containing the exact 900-byte payload is evidence
-that the server accepted and reassembled the two-fragment C message before
-forwarding it to the echo service.
+The C-only size sweep sends payloads of 64, 128, 256, 384, 512, 700, and
+900 bytes. The diagnostic sets a 500-byte Hysteria UDP wire-fragment cap:
+smaller payloads remain single-fragment, while larger payloads are split.
+For each size, the client checks the expected fragment count and verifies that
+the echo response contains the complete original payload. In particular, a
+successful 900-byte response after two fragments demonstrates that the server
+reassembled the outbound Hysteria message before forwarding it to the echo
+service.
 
-This third-party test has no server-side packet capture or logs available to
-us. A timeout is inconclusive if the public service or the route to it is
-unavailable; it is not, by itself, proof of a C fragmentation defect.
+Payloads larger than 1,024 bytes are intentionally excluded from this public
+endpoint test because of the server's receive limit. A 1,343-byte test requires
+a separately controlled UDP echo receiver; it must not be inferred from a
+DNS/EDNS Padding result.
+
+This third-party service provides no server-side packet capture or logs. A
+timeout is inconclusive if the service or route is unavailable; it is not, by
+itself, proof of a C fragmentation defect.
