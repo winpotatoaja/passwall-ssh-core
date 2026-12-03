@@ -98,8 +98,8 @@ static int load_config(const char *path, struct app_config *config,
     (void)snprintf(config->ports, sizeof(config->ports), "%s", "1-65535");
     (void)snprintf(config->socks5_listen, sizeof(config->socks5_listen),
                    "%s", "127.0.0.1:1080");
-    config->send_bps = 50000000;
-    config->recv_bps = 10000000;
+    config->send_bps = 6250000;
+    config->recv_bps = 1250000;
     config->receive_window_mib = 2;
     config->udp_idle_timeout_sec = 30;
     config->disable_pmtud = 0;
