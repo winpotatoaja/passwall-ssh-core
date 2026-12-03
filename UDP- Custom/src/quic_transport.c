@@ -1283,7 +1283,7 @@ int udpc_hysteria_connect(const struct udpc_hysteria_config *config,
     rt->server_recv_bps = server_hello.recv_bps;
     if (!server_hello.accepted) {
         if (error && error_cap)
-            (void)snprintf(error, error_cap, "FastSSH rejected ClientHello: %.*s",
+            (void)snprintf(error, error_cap, "UDP Custom rejected ClientHello: %.*s",
                            (int)server_hello.message_len,
                            server_hello.message_len ? (const char *)server_hello.message : "");
         goto fail;
@@ -1313,7 +1313,7 @@ int udpc_hysteria_connect(const struct udpc_hysteria_config *config,
     }
     if (!association.accepted) {
         if (error && error_cap)
-            (void)snprintf(error, error_cap, "FastSSH rejected UDP association: %.*s",
+            (void)snprintf(error, error_cap, "UDP Custom rejected UDP association: %.*s",
                            (int)association.message_len,
                            association.message_len ? (const char *)association.message : "");
         goto fail;
@@ -1545,7 +1545,7 @@ int udpc_hysteria_send_udp(struct udpc_hysteria_client *client,
     }
     remote_params = ngtcp2_conn_get_remote_transport_params(rt->conn);
     if (remote_params == NULL || remote_params->max_datagram_frame_size == 0) {
-        set_error(error, error_cap, "FastSSH peer did not negotiate QUIC DATAGRAM support");
+        set_error(error, error_cap, "UDP Custom peer did not negotiate QUIC DATAGRAM support");
         return -1;
     }
     max_wire_size = (size_t)(remote_params->max_datagram_frame_size > UDPC_QUIC_DATAGRAM_LIMIT
@@ -1801,8 +1801,8 @@ static int tcp_wait_for_rx(struct udpc_hysteria_tcp_stream *stream,
     while (stream->rx_len < needed) {
         if (stream->rx_fin) {
             set_error(error, error_cap, stream->rx_reset
-                ? "FastSSH reset the Hysteria TCP stream before the response completed"
-                : "FastSSH closed the Hysteria TCP stream before the response completed");
+                ? "UDP Custom reset the Hysteria TCP stream before the response completed"
+                : "UDP Custom closed the Hysteria TCP stream before the response completed");
             return -1;
         }
         if (monotonic_ns() >= deadline_ns) {
@@ -2069,7 +2069,7 @@ int udpc_hysteria_tcp_open(struct udpc_hysteria_client *client,
     }
     if (!response.accepted) {
         if (error && error_cap)
-            (void)snprintf(error, error_cap, "FastSSH rejected TCP destination: %.*s",
+            (void)snprintf(error, error_cap, "UDP Custom rejected TCP destination: %.*s",
                 (int)(response.message_len > 180u ? 180u : response.message_len),
                 response.message_len ? (const char *)response.message : "");
         udpc_hysteria_tcp_close(stream);
@@ -2209,7 +2209,7 @@ int udpc_hysteria_tcp_read(struct udpc_hysteria_tcp_stream *stream,
         if (stream->rx_reset) {
             if (error && error_cap)
                 (void)snprintf(error, error_cap,
-                    "FastSSH reset Hysteria TCP stream (error=%llu)",
+                    "UDP Custom reset Hysteria TCP stream (error=%llu)",
                     (unsigned long long)stream->reset_error);
             return -1;
         }
@@ -2245,7 +2245,7 @@ int udpc_hysteria_tcp_read_available(
         if (stream->rx_reset) {
             if (error && error_cap)
                 (void)snprintf(error, error_cap,
-                    "FastSSH reset Hysteria TCP stream (error=%llu)",
+                    "UDP Custom reset Hysteria TCP stream (error=%llu)",
                     (unsigned long long)stream->reset_error);
             return -1;
         }
