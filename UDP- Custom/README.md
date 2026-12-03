@@ -184,14 +184,13 @@ decodes the message as UTF-8 before returning a timestamp and a
 `Message: ` prefix. The diagnostic therefore uses deterministic printable
 ASCII payloads and validates the echoed suffix, not the entire response.
 
-The C-only size sweep sends payloads of 64, 128, 256, 384, 512, 700, and
-900 bytes. The diagnostic sets a 500-byte Hysteria UDP wire-fragment cap:
-smaller payloads remain single-fragment, while larger payloads are split.
-For each size, the client checks the expected fragment count and verifies that
-the echo response contains the complete original payload. In particular, a
-successful 900-byte response after two fragments demonstrates that the server
-reassembled the outbound Hysteria message before forwarding it to the echo
-service.
+The C-only size sweep sends payloads of 64, 128, 256, 384, 512, 700, 900,
+950, 1,000, and 1,024 bytes. The diagnostic sets a 500-byte Hysteria UDP
+wire-fragment cap, covering one-, two-, and three-fragment datagrams. For
+each size, the client checks the expected fragment count and verifies that
+the echo response contains the complete original payload. The 1,024-byte
+case exercises the public receiver's documented maximum receive size and
+requires three outbound Hysteria fragments.
 
 Payloads larger than 1,024 bytes are intentionally excluded from this public
 endpoint test because of the server's receive limit. A 1,343-byte test requires
