@@ -2450,7 +2450,6 @@ int udpc_hysteria_tcp_open_start(
     stream->opening = 1;
     stream->tx_head = request_chunk;
     stream->tx_tail = request_chunk;
-    stream->tx_next_offset = request_len;
     stream->open_request = request;
     stream->open_request_len = request_len;
     stream->open_deadline_ns = monotonic_ns() +
