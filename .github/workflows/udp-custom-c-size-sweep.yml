@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - fix/udp-custom-c-only-size-sweep
+      - feat/udp-custom-multi-associate
     paths:
       - "UDP- Custom/**"
       - ".github/workflows/udp-custom-c-size-sweep.yml"
