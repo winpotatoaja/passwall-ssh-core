@@ -83,6 +83,12 @@ struct udpc_hysteria_config {
     uint64_t recv_bps;
     /* Optional Hysteria UDP wire-size cap; 0 uses the conservative default. */
     size_t max_udp_datagram_wire_size;
+    /* TCP receive flow-control window per stream, MiB; 0 selects 2 MiB. */
+    unsigned int receive_window_mib;
+    /* Local QUIC idle timeout in seconds; 0 selects 30 seconds. */
+    unsigned int udp_idle_timeout_sec;
+    /* Disable QUIC path MTU discovery and use a conservative 1200-byte TX cap. */
+    int disable_pmtud;
 };
 struct udpc_hysteria_result {
     uint32_t session_id;
