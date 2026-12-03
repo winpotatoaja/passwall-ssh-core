@@ -58,8 +58,60 @@ jobs:
             test-hysteria-client \
             test-hysteria-datagram \
             test-socks5 \
-            build-hysteria-udp-echo
+            build-hysteria-udp-echo \
+            build-raw-udp-echo-server
           test -x .build/udpc-hysteria-udp-echo
+          test -x .build/udpc-raw-udp-echo-server
+
+      - name: Smoke-test the controlled raw UDP echo receiver locally
+        run: |
+          python3 - <<'PY'
+          import os
+          import socket
+          import subprocess
+          import time
+
+          env = os.environ.copy()
+          env["UDPC_ECHO_BIND_ADDR"] = "127.0.0.1"
+          env["UDPC_ECHO_ALLOWED_SOURCE"] = "127.0.0.1"
+          env["UDPC_ECHO_PORT"] = "2445"
+          server = subprocess.Popen(
+              [".build/udpc-raw-udp-echo-server"],
+              env=env,
+              stdout=subprocess.DEVNULL,
+              stderr=subprocess.PIPE,
+              text=True,
+          )
+          try:
+              client = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+              client.settimeout(0.5)
+              target = ("127.0.0.1", 2445)
+              for size in (64, 1343, 2048):
+                  payload = bytes((i * 11) & 0xff for i in range(size))
+                  deadline = time.monotonic() + 5.0
+                  while True:
+                      if server.poll() is not None:
+                          raise RuntimeError("raw echo server exited unexpectedly")
+                      client.sendto(payload, target)
+                      try:
+                          reply, peer = client.recvfrom(8192)
+                      except socket.timeout:
+                          if time.monotonic() >= deadline:
+                              raise RuntimeError(f"raw UDP echo timeout at {size} bytes")
+                          continue
+                      if peer[0] != "127.0.0.1" or reply != payload:
+                          raise RuntimeError(f"raw UDP echo mismatch at {size} bytes")
+                      print(f"PASS: raw UDP echo server; payload_bytes={size}")
+                      break
+              client.close()
+          finally:
+              server.terminate()
+              try:
+                  server.wait(timeout=2)
+              except subprocess.TimeoutExpired:
+                  server.kill()
+                  server.wait(timeout=2)
+          PY
 
       - name: Check whether live echo credentials are configured
         id: live_credentials
@@ -88,6 +140,42 @@ jobs:
           set -eu
           export HC_UDP_PORTS="${HC_UDP_PORTS:-1-65535}"
           timeout 180s .build/udpc-hysteria-udp-echo
+
+      - name: Check whether a controlled raw UDP echo receiver is configured
+        id: raw_echo_receiver
+        env:
+          HC_UDP_ECHO_HOST: ${{ secrets.HC_UDP_ECHO_HOST }}
+        run: |
+          if [ -n "$HC_UDP_ECHO_HOST" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run extended live Hysteria fragmentation sweep against controlled receiver
+        if: ${{ steps.live_credentials.outputs.available == 'true' && steps.raw_echo_receiver.outputs.available == 'true' }}
+        env:
+          HC_UDP_SERVER: "23.158.72.132"
+          HC_UDP_PORTS: ${{ secrets.HC_UDP_PORTS }}
+          HC_UDP_SNI: ${{ secrets.HC_UDP_SNI }}
+          HC_UDP_USERNAME: ${{ secrets.HC_UDP_USERNAME }}
+          HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
+          HC_UDP_ECHO_HOST: ${{ secrets.HC_UDP_ECHO_HOST }}
+          HC_UDP_ECHO_PORT: ${{ secrets.HC_UDP_ECHO_PORT }}
+          HC_UDP_ECHO_RAW: "true"
+          HC_UDP_ALLOW_INSECURE: "true"
+          HC_UDP_SEND_BPS: "10000000"
+          HC_UDP_RECV_BPS: "10000000"
+        run: |
+          set -eu
+          export HC_UDP_PORTS="${HC_UDP_PORTS:-1-65535}"
+          timeout 180s .build/udpc-hysteria-udp-echo
+
+      - name: Report why extended raw echo test was skipped
+        if: ${{ steps.raw_echo_receiver.outputs.available != 'true' }}
+        run: |
+          echo "SKIP: raw UDP tests above 1,024 bytes require HC_UDP_ECHO_HOST."
+          echo "Deploy the repository's allowlisted raw echo receiver on a public VPS."
 
       - name: Report why live echo test was skipped
         if: ${{ steps.live_credentials.outputs.available != 'true' }}

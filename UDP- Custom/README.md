@@ -44,7 +44,7 @@ From this directory:
     make test
     make -f quic.mk test-quic
     make -f quic-runtime.mk build-quic-handshake test-quic-transport
-    make -f quic-runtime.mk build-hysteria-connect build-hello-dump build-hysteria-dns build-hysteria-udp-echo build-hysteria-tcp-echo build-hysteria-socks5 build-hysteria-socks5-check
+    make -f quic-runtime.mk build-hysteria-connect build-hello-dump build-hysteria-dns build-hysteria-udp-echo build-raw-udp-echo-server build-hysteria-tcp-echo build-hysteria-socks5 build-hysteria-socks5-check
     make -f quic-runtime.mk test-hysteria-client test-hysteria-datagram test-socks5
 
 For the live DNS probe, set HC_UDP_SERVER, HC_UDP_PORTS, HC_UDP_USERNAME,
@@ -157,9 +157,11 @@ difference, not evidence of a C build or protocol failure.
 
 ## Remaining work
 
-- Outbound client-to-server Hysteria fragmentation is live-verified for a
-900-byte UDP Echo payload forced into two fragments. NTP/STUN interoperability
-is covered by the Go reference, not yet fully validated through native C.
+- Outbound client-to-server Hysteria fragmentation is live-verified through
+1,024-byte UDP Echo payloads forced into three fragments. The 950-, 1,000-,
+and 1,024-byte cases all returned the exact payload in live testing. Native C
+tests above 1,024 bytes are prepared for a separately controlled raw UDP echo
+receiver; NTP/STUN interoperability remains outside this C-only validation.
 - C TCP forwarding and native SOCKS5 TCP CONNECT/UDP ASSOCIATE have live CI
 coverage. IPv6 local UDP relay and broader multi-peer concurrency remain to be
 validated.
@@ -184,13 +186,14 @@ decodes the message as UTF-8 before returning a timestamp and a
 `Message: ` prefix. The diagnostic therefore uses deterministic printable
 ASCII payloads and validates the echoed suffix, not the entire response.
 
-The C-only size sweep sends payloads of 64, 128, 256, 384, 512, 700, 900,
-950, 1,000, and 1,024 bytes. The diagnostic sets a 500-byte Hysteria UDP
-wire-fragment cap, covering one-, two-, and three-fragment datagrams. For
-each size, the client checks the expected fragment count and verifies that
-the echo response contains the complete original payload. The 1,024-byte
-case exercises the public receiver's documented maximum receive size and
-requires three outbound Hysteria fragments.
+The C-only public-endpoint size sweep sends payloads of 64, 128, 256, 384,
+512, 700, 900, 950, 1,000, and 1,024 bytes. The diagnostic sets a 500-byte
+Hysteria UDP wire-fragment cap, covering one-, two-, and three-fragment
+datagrams. For each size, the client checks the expected fragment count and
+verifies that the echo response contains the complete original payload.
+The 1,024-byte case exercises the public receiver's documented maximum
+receive size and requires three outbound Hysteria fragments. All ten sizes
+passed the live native C sweep in GitHub Actions run 6 on 2026-12-03.
 
 Payloads larger than 1,024 bytes are intentionally excluded from this public
 endpoint test because of the server's receive limit. A 1,343-byte test requires
@@ -200,3 +203,41 @@ DNS/EDNS Padding result.
 This third-party service provides no server-side packet capture or logs. A
 timeout is inconclusive if the service or route is unavailable; it is not, by
 itself, proof of a C fragmentation defect.
+
+## Controlled raw UDP echo receiver for payloads above 1,024 bytes
+
+The public Nordic echo service cannot validate payloads larger than its
+1,024-byte receive buffer. For larger tests, the repository now includes a
+small native C raw UDP echo receiver. It returns the received bytes unchanged
+and **requires an IPv4 source allowlist**; it refuses to start without
+`UDPC_ECHO_ALLOWED_SOURCE`, so it is not an unrestricted public reflector.
+
+Build it on a Linux VPS that can receive UDP from the Hysteria server:
+
+    cc -O2 -std=c11 -Wall -Wextra -Wpedantic -Werror \
+      "cmd/udpc-raw-udp-echo-server/main.c" \
+      -o udpc-raw-udp-echo-server
+
+Run it with the Hysteria server's public egress address allowed:
+
+    UDPC_ECHO_BIND_ADDR=0.0.0.0 \
+    UDPC_ECHO_ALLOWED_SOURCE=23.158.72.132 \
+    UDPC_ECHO_PORT=2444 \
+      ./udpc-raw-udp-echo-server
+
+Allow inbound UDP port 2444 in the VPS firewall only from the Hysteria
+server's actual egress IP. The allowed address may need adjustment if the
+Hysteria server uses a different outbound/NAT address. The receiver logs
+payload lengths and peer addresses, not packet contents.
+
+To enable the extended live test in this repository, add these optional
+Actions repository secrets:
+
+- `HC_UDP_ECHO_HOST`: public IPv4 address or hostname of the controlled receiver
+- `HC_UDP_ECHO_PORT`: receiver UDP port (optional; defaults to 2444)
+
+The workflow always runs the public 64–1,024-byte sweep. When
+`HC_UDP_ECHO_HOST` is configured, it additionally runs raw echo checks for
+64, 512, 900, 1,024, 1,343, 1,500, and 2,048-byte payloads. The final three
+sizes exercise three-, four-, and five-fragment messages without the public
+service's receive-buffer limitation.
