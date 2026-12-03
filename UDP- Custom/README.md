@@ -49,6 +49,24 @@ are from the BenQ OpenWrt test VM. They are not a physical MT7621 pass.
   reassembly, unknown-session filtering, and queued-datagram cleanup when a
   local association closes.
 
+### Non-blocking SOCKS5 TCP CONNECT
+
+TCP CONNECT now starts a Hysteria bidirectional stream asynchronously. The
+SOCKS5 event loop continues polling QUIC, servicing established TCP streams,
+and draining UDP associations while the CONNECT request is pending. A SOCKS5
+success reply is queued only after the Hysteria server accepts the destination;
+timeouts, stream-credit exhaustion, and server rejection return a failure
+reply without waiting synchronously inside the listener callback.
+
+The QUIC connection remains owned by the single event loop. The initial
+Hysteria CONNECT request uses the same ACK-tracked transmit-buffer lifecycle
+as normal TCP data, so its storage remains valid until QUIC acknowledges it.
+The local TCP stream limit is 64; the actual concurrent stream count is also
+subject to the bidirectional stream credit granted by the remote peer.
+
+Optional diagnostics for stream-open failures and local capacity rejection
+are emitted only when the process environment contains `UDPC_DEBUG=1`.
+
 ## Build and test
 
 From this directory:
