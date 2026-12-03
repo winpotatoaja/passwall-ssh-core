@@ -36,7 +36,7 @@ m:chain("passwall-ssh-slowdns")
 -- profiles and are not rewritten by the normal SSH CBI fields.
 local udpcustom_conf_path = m.uci:get_confdir() .. "/passwall-ssh-udpcustom"
 if fs.stat(udpcustom_conf_path, "type") ~= "reg" then
-    fs.writefile(udpcustom_conf_path, "config udpcustom 'UDP-Custom'\\n")
+    fs.writefile(udpcustom_conf_path, "config udpcustom 'UDP-Custom'\n")
 end
 
 local udpcustom_uci = require("luci.model.uci").cursor()
