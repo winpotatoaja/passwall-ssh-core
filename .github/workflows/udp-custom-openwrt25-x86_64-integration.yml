@@ -48,19 +48,6 @@ jobs:
           luac5.1 -p package/passwall-ssh/files/usr/lib/lua/luci/model/cbi/passwall-ssh/main.lua
           echo "PASS: UDP Custom runner, init script, and LuCI Lua syntax."
 
-      - name: Cross-build native UDP Custom and create OpenWrt 25 x86_64 APK
-        shell: bash
-        env:
-          OPENWRT_SDK_ROOT: ${{ github.workspace }}/sdk
-          JOBS: "4"
-        run: |
-          set -euo pipefail
-          sh "UDP- Custom/scripts/openwrt25-x86_64/build.sh"
-          APK_PATH="$(find "UDP- Custom/.build/openwrt25-x86_64" -maxdepth 1 -type f -name 'udp-custom-*.apk' -print -quit)"
-          test -s "$APK_PATH"
-          file "$APK_PATH"
-          sha256sum "$APK_PATH"
-
       - name: Download matching OpenWrt 25.12.5 x86_64 SDK
         shell: bash
         run: |
@@ -78,6 +65,19 @@ jobs:
           test -n "$SDK_DIR"
           mv "$SDK_DIR" sdk
           test -x sdk/staging_dir/host/bin/apk
+
+      - name: Cross-build native UDP Custom and create OpenWrt 25 x86_64 APK
+        shell: bash
+        env:
+          OPENWRT_SDK_ROOT: ${{ github.workspace }}/sdk
+          JOBS: "4"
+        run: |
+          set -euo pipefail
+          sh "UDP- Custom/scripts/openwrt25-x86_64/build.sh"
+          APK_PATH="$(find "UDP- Custom/.build/openwrt25-x86_64" -maxdepth 1 -type f -name 'udp-custom-*.apk' -print -quit)"
+          test -s "$APK_PATH"
+          file "$APK_PATH"
+          sha256sum "$APK_PATH"
 
       - name: Parse the APK v3 artifact and copy its runtime files
         shell: bash
