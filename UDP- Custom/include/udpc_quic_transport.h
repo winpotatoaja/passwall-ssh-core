@@ -154,7 +154,16 @@ int udpc_hysteria_udp_session_receive_available(
     struct udpc_udp_datagram *result,
     char *error, size_t error_cap);
 
-/* Open one native Hysteria bidirectional TCP forwarding stream. */
+/* Start a native TCP forwarding stream without waiting for the peer response. */
+int udpc_hysteria_tcp_open_start(struct udpc_hysteria_client *client,
+                                 const char *host, uint16_t port,
+                                 struct udpc_hysteria_tcp_stream **stream_out,
+                                 char *error, size_t error_cap);
+/* Advance an asynchronous open: 1=ready, 0=pending, -1=failed. */
+int udpc_hysteria_tcp_open_progress(
+    struct udpc_hysteria_tcp_stream *stream,
+    char *error, size_t error_cap);
+/* Open one native Hysteria bidirectional TCP forwarding stream (blocking). */
 int udpc_hysteria_tcp_open(struct udpc_hysteria_client *client,
                            const char *host, uint16_t port,
                            struct udpc_hysteria_tcp_stream **stream_out,
