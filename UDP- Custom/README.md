@@ -135,7 +135,7 @@ The tested x86_64 build includes the following changes:
 
 ### OpenWrt x86_64 runtime evidence
 
-Testing was performed on OpenWrt 25.12.5 x86_64 using FastSSH Account A and
+Testing was performed on OpenWrt 25.12.5 x86_64 using UDP Custom account A and
 the same 10 MiB download endpoint:
 
 - Single-stream throughput reached approximately 1.27 MB/s (about 10.2 Mbps).
@@ -149,7 +149,7 @@ the same 10 MiB download endpoint:
   buffer, zero pending SOCKS bytes, and matching received/read/abandoned byte
   accounting.
 
-These are runtime results for the tested x86_64 device and FastSSH endpoint.
+These are runtime results for the tested x86_64 device and UDP Custom server.
 They do not establish physical MT7621 performance or compatibility. JantitVPN
 Account B also showed substantially lower throughput to the same mirror during
 a separate test; that result is treated as an endpoint/path performance
