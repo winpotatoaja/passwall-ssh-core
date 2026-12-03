@@ -32,6 +32,8 @@
 struct s5_tcp_peer {
     int active, fd, opening, reply_close;
     int local_eof, remote_eof, remote_write_shutdown;
+    char destination_host[256];
+    uint16_t destination_port;
     struct udpc_hysteria_tcp_stream *stream;
     uint8_t reply[10];
     size_t reply_len, reply_off;
@@ -283,7 +285,8 @@ static int s5_accept_socks(struct udpc_hysteria_client*client,int fd,struct s5_t
                 goto fail;
             }
             if(s5_nonblock(fd)){udpc_hysteria_tcp_close(s);goto fail;}
-            memset(slot,0,sizeof(*slot));slot->active=1;slot->opening=1;slot->fd=fd;slot->stream=s;}
+            memset(slot,0,sizeof(*slot));slot->active=1;slot->opening=1;slot->fd=fd;slot->stream=s;
+            (void)snprintf(slot->destination_host,sizeof(slot->destination_host),"%s",host);slot->destination_port=port;}
         return 1;}
     if(h[1]==S5_UDP_ASSOC){
         struct sockaddr_storage bound;
@@ -553,7 +556,8 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
             int open_rv=udpc_hysteria_tcp_open_progress(p->stream,error,cap);
             if(open_rv<0){
                 if(s5_debug_enabled())
-                    fprintf(stderr,"[UDPC-DEBUG] Hysteria TCP stream open failed: %s\n",
+                    fprintf(stderr,"[UDPC-DEBUG] Hysteria TCP stream open failed for %s:%u: %s\n",
+                            p->destination_host,(unsigned int)p->destination_port,
                             error&&cap&&error[0]?error:"unknown error");
                 udpc_hysteria_tcp_close(p->stream);
                 p->stream=NULL;
