@@ -216,8 +216,8 @@ def validate_dns_response(response: bytes, ident: int) -> None:
 
 
 def validate_stun_response(response: bytes, transaction: bytes) -> None:
-    if (len(response) < 20 or response[0:2] != b"\\x01\\x01" or
-            response[4:8] != b"\\x21\\x12\\xa4\\x42" or
+    if (len(response) < 20 or response[0:2] != b"\x01\x01" or
+            response[4:8] != b"\x21\x12\xa4\x42" or
             response[8:20] != transaction):
         raise RuntimeError("invalid STUN Binding Success or transaction ID")
     message_len = struct.unpack("!H", response[2:4])[0]
@@ -250,8 +250,8 @@ def test_parallel_associations(
     # Repeat with STUN, then read the second socket first.
     transaction1 = os.urandom(12)
     transaction2 = os.urandom(12)
-    stun_request1 = b"\\x00\\x01\\x00\\x00\\x21\\x12\\xa4\\x42" + transaction1
-    stun_request2 = b"\\x00\\x01\\x00\\x00\\x21\\x12\\xa4\\x42" + transaction2
+    stun_request1 = b"\x00\x01\x00\x00\x21\x12\xa4\x42" + transaction1
+    stun_request2 = b"\x00\x01\x00\x00\x21\x12\xa4\x42" + transaction2
     udp1.sendto(socks_udp_request("stun.l.google.com", 19302, stun_request1), relay1)
     udp2.sendto(socks_udp_request("stun.l.google.com", 19302, stun_request2), relay2)
 
@@ -292,28 +292,42 @@ def main() -> int:
                 text=True,
                 start_new_session=True,
             )
-            control = None
-            udp = None
+            control1 = control2 = None
+            udp1 = udp2 = None
             try:
                 wait_for_listener(process)
-                control, udp, relay = open_udp_association()
-                test_dns(udp, relay)
-                test_stun(udp, relay)
+                control1, udp1, relay1 = open_udp_association()
+                control2, udp2, relay2 = open_udp_association()
+                test_parallel_associations(udp1, relay1, udp2, relay2)
+
+                # Closing one TCP control channel must not tear down the other
+                # association that shares the same QUIC connection.
+                control1.close()
+                control1 = None
+                udp1.close()
+                udp1 = None
+                test_dns(udp2, relay2)
+                test_stun(udp2, relay2)
+
                 if process.poll() is not None:
                     raise RuntimeError(
                         f"native C SOCKS5 process exited unexpectedly ({process.returncode})"
                     )
-                print("PASS: native C SOCKS5 UDP ASSOCIATE, UDP DATAGRAM relay, DNS and STUN",
-                      flush=True)
+                print("PASS: two parallel SOCKS5 UDP associations share one QUIC connection; "
+                      "DNS/STUN routing and isolated close verified", flush=True)
             except Exception as exc:
-                print(f"FAIL: native C SOCKS5 UDP ASSOCIATE test: {exc}", flush=True)
+                print(f"FAIL: native C SOCKS5 UDP multiplex test: {exc}", flush=True)
                 tail_log(log_path)
                 return 1
             finally:
-                if udp is not None:
-                    udp.close()
-                if control is not None:
-                    control.close()
+                if udp1 is not None:
+                    udp1.close()
+                if udp2 is not None:
+                    udp2.close()
+                if control1 is not None:
+                    control1.close()
+                if control2 is not None:
+                    control2.close()
                 if process.poll() is None:
                     process.terminate()
                     try:
