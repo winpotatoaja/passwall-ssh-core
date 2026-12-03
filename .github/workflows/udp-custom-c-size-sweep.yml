@@ -54,8 +54,21 @@ jobs:
             build-hysteria-udp-echo
           test -x .build/udpc-hysteria-udp-echo
 
+      - name: Check whether live echo credentials are configured
+        id: live_credentials
+        env:
+          HC_UDP_SERVER: ${{ secrets.HC_UDP_SERVER }}
+          HC_UDP_USERNAME: ${{ secrets.HC_UDP_USERNAME }}
+          HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
+        run: |
+          if [ -n "$HC_UDP_SERVER" ] && [ -n "$HC_UDP_USERNAME" ] && [ -n "$HC_UDP_PASSWORD" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Run live Hysteria UDP echo size sweep
-        if: ${{ secrets.HC_UDP_SERVER != '' && secrets.HC_UDP_USERNAME != '' && secrets.HC_UDP_PASSWORD != '' }}
+        if: ${{ steps.live_credentials.outputs.available == 'true' }}
         env:
           HC_UDP_SERVER: ${{ secrets.HC_UDP_SERVER }}
           HC_UDP_PORTS: ${{ secrets.HC_UDP_PORTS }}
@@ -71,7 +84,7 @@ jobs:
           timeout 180s .build/udpc-hysteria-udp-echo
 
       - name: Report why live echo test was skipped
-        if: ${{ secrets.HC_UDP_SERVER == '' || secrets.HC_UDP_USERNAME == '' || secrets.HC_UDP_PASSWORD == '' }}
+        if: ${{ steps.live_credentials.outputs.available != 'true' }}
         run: |
           echo "SKIP: live echo sweep requires repository Actions secrets"
           echo "HC_UDP_SERVER, HC_UDP_USERNAME, and HC_UDP_PASSWORD."
