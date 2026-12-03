@@ -24,7 +24,7 @@
 #define S5_FAIL 1u
 #define S5_CMD_UNSUPPORTED 7u
 #define S5_ATYP_UNSUPPORTED 8u
-#define S5_MAX_TCP 16u
+#define S5_MAX_TCP 64u
 #define S5_MAX_UDP_ASSOC 64u
 #define S5_TCP_BUF 16384u
 #define S5_UDP_BUF 65535u
@@ -62,6 +62,11 @@ struct s5_io_stats {
     uint64_t pending_bytes_peak;
 };
 static void s5_error(char *dst,size_t cap,const char *s){if(dst&&cap)(void)snprintf(dst,cap,"%s",s?s:"SOCKS5 error");}
+static int s5_debug_enabled(void)
+{
+    const char *value = getenv("UDPC_DEBUG");
+    return value != NULL && strcmp(value, "1") == 0;
+}
 static uint64_t s5_monotonic_ms(void){
     struct timespec ts;
     if(clock_gettime(CLOCK_MONOTONIC,&ts)!=0)return 0;
@@ -253,8 +258,22 @@ static int s5_accept_socks(struct udpc_hysteria_client*client,int fd,struct s5_t
         for (i = 0; i < S5_MAX_TCP; i++) {
             if (!peers[i].active) { slot = &peers[i]; break; }
         }
-        if (!slot) { (void)s5_reply(fd, S5_FAIL); goto fail; }
-        {struct udpc_hysteria_tcp_stream*s=NULL;if(udpc_hysteria_tcp_open(client,host,port,&s,error,cap)){(void)s5_reply(fd,S5_FAIL);goto fail;}
+        if (!slot) {
+            if (s5_debug_enabled())
+                fprintf(stderr, "[UDPC-DEBUG] TCP CONNECT rejected: SOCKS5 TCP stream capacity reached (%u/%u)\\n",
+                        (unsigned int)S5_MAX_TCP, (unsigned int)S5_MAX_TCP);
+            (void)s5_reply(fd, S5_FAIL);
+            goto fail;
+        }
+        {struct udpc_hysteria_tcp_stream*s=NULL;
+            if(udpc_hysteria_tcp_open(client,host,port,&s,error,cap)){
+                if (s5_debug_enabled())
+                    fprintf(stderr, "[UDPC-DEBUG] Hysteria TCP stream open failed for %s:%u: %s\\n",
+                            host, (unsigned int)port,
+                            error && cap && error[0] ? error : "unknown error");
+                (void)s5_reply(fd,S5_FAIL);
+                goto fail;
+            }
             if(s5_reply(fd,S5_OK)||s5_nonblock(fd)){udpc_hysteria_tcp_close(s);goto fail;}memset(slot,0,sizeof(*slot));slot->active=1;slot->fd=fd;slot->stream=s;}
         return 1;}
     if(h[1]==S5_UDP_ASSOC){
