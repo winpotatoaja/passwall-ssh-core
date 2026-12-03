@@ -166,10 +166,20 @@ static int s5_wait(int fd,short ev,int ms){struct pollfd p={fd,ev,0};int r;do{r=
 static int s5_readn(int fd,uint8_t*p,size_t n){while(n){int r=s5_wait(fd,POLLIN,10000);ssize_t x;if(r<=0){if(!r)errno=ETIMEDOUT;return-1;}x=recv(fd,p,n,0);if(x<=0)return-1;p+=x;n-=(size_t)x;}return 0;}
 static int s5_writen(int fd,const uint8_t*p,size_t n){while(n){ssize_t x=send(fd,p,n,MSG_NOSIGNAL);if(x<0&&errno==EINTR)continue;if(x<0&&(errno==EAGAIN||errno==EWOULDBLOCK)){int r=s5_wait(fd,POLLOUT,10000);if(r>0)continue;if(!r)errno=ETIMEDOUT;return-1;}if(x<=0)return-1;p+=x;n-=(size_t)x;}return 0;}
 static int s5_reply(int fd,uint8_t code){const uint8_t p[10]={S5_VER,code,0,S5_IPV4,0,0,0,0,0,0};return s5_writen(fd,p,sizeof(p));}
-static void s5_queue_peer_reply(struct s5_tcp_peer*p,uint8_t code,int close_after){
-    static const uint8_t prefix[10]={S5_VER,0,0,S5_IPV4,0,0,0,0,0,0};
-    if(!p)return;memcpy(p->reply,prefix,sizeof(prefix));p->reply[1]=code;
-    p->reply_len=sizeof(prefix);p->reply_off=0;p->reply_close=close_after;
+static void s5_queue_peer_reply(struct s5_tcp_peer *p, uint8_t code,
+                                  int close_after)
+{
+    static const uint8_t prefix[10] = {
+        S5_VER, 0, 0, S5_IPV4, 0, 0, 0, 0, 0, 0
+    };
+
+    if (p == NULL) return;
+
+    memcpy(p->reply, prefix, sizeof(prefix));
+    p->reply[1] = code;
+    p->reply_len = sizeof(prefix);
+    p->reply_off = 0;
+    p->reply_close = close_after;
 }
 static int s5_read_target(int fd,uint8_t atyp,char*host,size_t cap,uint16_t*port,int allow_zero){
     uint8_t raw[16],len,pb[2];if(!host||!cap||!port)return-1;
