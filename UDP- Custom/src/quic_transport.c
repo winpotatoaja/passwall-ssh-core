@@ -34,7 +34,7 @@ struct udpc_pending_datagram {
     size_t len;
 };
 
-#define UDPC_MAX_TCP_STREAMS 16u
+#define UDPC_MAX_TCP_STREAMS 64u
 #define UDPC_DEFAULT_TCP_STREAM_RX_WINDOW_MIB 2u
 #define UDPC_MIN_TCP_STREAM_RX_WINDOW_MIB 1u
 #define UDPC_MAX_TCP_STREAM_RX_WINDOW_MIB 4u
@@ -2432,9 +2432,15 @@ int udpc_hysteria_tcp_open(struct udpc_hysteria_client *client,
         if (rv == 0) break;
         if (rv != NGTCP2_ERR_STREAM_ID_BLOCKED || ++attempts > 512u ||
             monotonic_ns() >= deadline_ns) {
-            if (error && error_cap)
-                (void)snprintf(error, error_cap, "open Hysteria TCP stream: %s",
-                               ngtcp2_strerror(rv));
+            if (error && error_cap) {
+                if (rv == NGTCP2_ERR_STREAM_ID_BLOCKED) {
+                    (void)snprintf(error, error_cap,
+                        "open Hysteria TCP stream: QUIC peer has not granted additional bidirectional stream credit");
+                } else {
+                    (void)snprintf(error, error_cap, "open Hysteria TCP stream: %s",
+                                   ngtcp2_strerror(rv));
+                }
+            }
             free(request);
             return -1;
         }
