@@ -419,7 +419,61 @@ header_ui.cfgvalue = function()
     .slowdns-fields-view #cbi-passwall-ssh-main-enabled,
     .slowdns-fields-view #cbi-passwall-ssh-main-selected_profile { display: none !important; }
 
-.connection-mode-row {
+    /* UDP CUSTOM SLEEPING SOON ANIMATION */
+    .udp-soon-card {
+        max-width: 100%;
+        min-height: 200px;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        gap: 10px;
+    }
+    .sleep-scene {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 72px;
+        height: 64px;
+    }
+    .sleep-emoji {
+        font-size: 40px;
+        line-height: 1;
+        display: inline-block;
+        animation: sleep-bob 2.8s ease-in-out infinite;
+        transform-origin: center bottom;
+    }
+    .sleep-zzz {
+        position: absolute;
+        right: 4px;
+        top: 14px;
+        font-weight: 800;
+        color: #1689d7;
+        opacity: 0;
+        pointer-events: none;
+        animation: float-zzz 2.4s ease-in-out infinite;
+    }
+    .sleep-zzz.z1 { font-size: 12px; animation-delay: 0s; right: 8px; }
+    .sleep-zzz.z2 { font-size: 15px; animation-delay: 0.8s; right: 2px; }
+    .sleep-zzz.z3 { font-size: 18px; animation-delay: 1.6s; right: -4px; }
+    .udp-soon-text {
+        font-size: 22px;
+        font-weight: 700;
+        letter-spacing: 0.6px;
+        opacity: 0.88;
+    }
+    @keyframes sleep-bob {
+        0%, 100% { transform: translateY(0) scale(1); }
+        50% { transform: translateY(-4px) scale(1.06); }
+    }
+    @keyframes float-zzz {
+        0% { transform: translate(0, 8px) scale(0.7); opacity: 0; }
+        25% { opacity: 0.95; }
+        80% { opacity: 0.7; }
+        100% { transform: translate(12px, -22px) scale(1.15); opacity: 0; }
+    }
+
+    .connection-mode-row {
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -649,8 +703,14 @@ header_ui.cfgvalue = function()
 
         <!-- UDP Custom Container -->
         <div id="udpcustom-container" style="display: none;">
-            <div class="update-card" style="max-width: 100%; min-height: 160px; align-items: center; justify-content: center; text-align: center;">
-                <div style="font-size: 20px; font-weight: bold; opacity: 0.8;">Soon</div>
+            <div class="update-card udp-soon-card">
+                <div class="sleep-scene" aria-hidden="true">
+                    <span class="sleep-emoji">&#128564;</span>
+                    <span class="sleep-zzz z1">z</span>
+                    <span class="sleep-zzz z2">Z</span>
+                    <span class="sleep-zzz z3">Z</span>
+                </div>
+                <div class="udp-soon-text">Coming Soon...</div>
             </div>
         </div>
 

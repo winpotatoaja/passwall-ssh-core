@@ -2,7 +2,6 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=passwall-ssh
 PKG_VERSION:=7.0.1
-PKG_RELEASE:=1
 PKG_MAINTAINER:=avidemx
 PKG_LICENSE:=MIT
 
@@ -12,7 +11,7 @@ define Package/passwall-ssh
   SECTION:=net
   CATEGORY:=Network
   TITLE:=Passwall-SSH LuCI application with bundled SSH core and SlowDNS
-  DEPENDS:=+libopenssl +zlib +ca-bundle +curl +resolveip +kmod-tun +dnsproxy +ip-full +luci-compat
+  DEPENDS:=+libopenssl +zlib +ca-bundle +curl +resolveip +kmod-tun +dnsproxy +ip-full +luci-compat +(mips||mipsel):libatomic
 endef
 
 define Package/passwall-ssh/description

@@ -8,7 +8,3 @@
 *.so
 __pycache__/
 *.py[cod]
-
-# HTTP Custom UDP standalone C build output
-/UDP- Custom/.build/
-/UDP- Custom/build/

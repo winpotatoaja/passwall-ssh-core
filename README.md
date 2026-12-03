@@ -2,56 +2,46 @@
 
 # Passwall-SSH
 
-**SSH tunneling untuk OpenWrt — dua pilihan jalur, satu kontrol dari LuCI.**
+**SSH tunneling untuk OpenWrt OpenWrt 24 & 25 🚀**
 
 <p>
-  <img src="https://img.shields.io/badge/OpenWrt-24.10.7%20%7C%2025.12.6-00A6A6?logo=openwrt&logoColor=white" alt="OpenWrt 24.10 dan 25.12">
-  <img src="https://img.shields.io/badge/Target-MT7621%20%7C%20x86__64-blue" alt="MT7621 dan x86 64-bit">
+  <img src="https://img.shields.io/badge/OpenWrt-24.10.x%20%7C%2025.12.x-00A6A6?logo=openwrt&logoColor=white" alt="OpenWrt 24.10 dan 25.12">
   <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License">
 </p>
 
-Kelola koneksi SSH atau SlowDNS langsung dari router. Passwall-SSH membuat tunnel dan mengarahkan trafik router maupun perangkat LAN melewatinya.
+Klien SSH Tunnel ringan untuk OpenWrt dengan antarmuka LuCI yang mendukung **HTTP Payload**, **TLS (Stunnel)**, **WebSocket**, **SlowDNS (DNSTT)**, dan **BadVPN tun2socks**. Dirancang hemat CPU/RAM serta dilengkapi watchdog otomatis agar koneksi tetap stabil.
 
 </div>
 
----
 
-## Satu aplikasi, dua mode koneksi
+![Screenshot](main.JPG)
 
-| **SSH** | **SlowDNS** |
-|:---:|:---:|
-| <img src="https://img.shields.io/badge/SSH-TCP%20%2F%20TLS-2563EB?style=for-the-badge" alt="SSH TCP TLS"> | <img src="https://img.shields.io/badge/SlowDNS-DNSTT-7C3AED?style=for-the-badge" alt="SlowDNS DNSTT"> |
-| Terhubung ke server SSH melalui koneksi langsung atau proxy HTTP. Profil mendukung TLS, SNI, dan HTTP payload. | Menggunakan DNSTT untuk membawa koneksi SSH melalui jaringan DNS. Berguna saat jalur koneksi biasa tidak dapat digunakan. |
+## ✨ Fitur Utama
+- Mendukung **OpenWrt 24 (`.ipk`)** dan **OpenWrt 25 (`.apk`)** di berbagai arsitektur router.
+- **Mode SSH HTTP:** HTTP Payload (GET, POST, CONNECT, WebSocket), HTTP Proxy, dan TLS (Stunnel) dengan dukungan token payload (*case-sensitive*).
+- **Mode SlowDNS (DNSTT):** Mendukung transport **UDP**, **DoH**, dan **DoT** dengan pilihan **QTYPE (`AUTO`, `NS`, `TXT`, `MX`, `CNAME`, `NULL`, `SRV`)**.
+- **Built-in `badvpn-tun2socks`:** Lengkap dengan statistik koneksi, cek IP/latensi, monitor *Local IP upstream*, dan auto-reconnect watchdog.
+- **App Update & Log:** Pembaruan paket langsung dari LuCI serta log diagnostik koneksi real-time.
 
-## Fitur
+## 🛠️ Instalasi
+Unduh file paket sesuai versi OpenWrt dan arsitektur router dari halaman [**Releases**](https://github.com/avidemx/Passwall-SSH/releases), lalu install melalui SSH:
 
-- **Manajemen profil SSH** — simpan beberapa profil server beserta username, password, port, proxy, TLS, SNI, dan payload.
-- **SSH Host Key Pinning** — pin identitas host SSH untuk membantu mendeteksi perubahan kunci server.
-- **Pengaturan DNS** — pilih resolver dan protokol DNS yang tersedia.
-- **Pemantauan koneksi** — lihat status layanan, profil aktif, alamat IP, dan log langsung dari LuCI.
-- **Watchdog layanan** — memantau kondisi koneksi dan menangani pemulihan saat layanan perlu dimulai ulang.
-- **Kontrol dari LuCI** — aktifkan, hentikan, dan ubah konfigurasi tanpa perlu mengelola proses tunnel satu per satu.
+```bash
+# OpenWrt 24
+opkg update
+opkg install --force-depends /tmp/passwall-ssh_24_*.ipk
 
-## Dukungan perangkat
+# OpenWrt 25
+apk update
+apk add --allow-untrusted /tmp/passwall-ssh_25_*.apk
+```
 
-Paket disiapkan untuk OpenWrt **24.10.7** dan **25.12.6**, dengan target arsitektur berikut:
-
-| Perangkat / target | Arsitektur |
-|---|---|
-| Router MT7621 | `mipsel_24kc` |
-| OpenWrt x86 64-bit | `x86_64` |
-
-> Kompatibilitas build untuk suatu target tidak menggantikan pengujian pada perangkat fisik.
+> **Catatan:** Saat ini hanya mendukung **IPv4**. Nonaktifkan IPv6 sebelum digunakan.
 
 ---
 
-## HTTP Custom UDP Custom (native C)
+## ❤️ Thanks To
 
-Proyek native C HTTP Custom UDP, termasuk source, konfigurasi, skrip build OpenWrt, referensi protokol, dan pengujian, dikelompokkan di [`UDP- Custom/`](<UDP- Custom/>). Proyek ini tetap berdiri sendiri dan belum diintegrasikan ke layanan Passwall-SSH.
-
-<div align="center">
-
-**Passwall-SSH**  
-*Tunnel koneksi router melalui SSH atau SlowDNS, dikelola dari satu halaman LuCI.*
-
-</div>
+- ambrop72 (BadVPN)
+- ChatGPT
+- Gemini
