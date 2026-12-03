@@ -6,8 +6,19 @@ config udpcustom 'udp_custom'
 	option allow_insecure '0'
 	option username ''
 	option password ''
+
+# Bandwidth limits in bytes per second.
+# 6250000 = 50 Mbps; 1250000 = 10 Mbps.
 	option send_bps '6250000'
 	option recv_bps '1250000'
+
+# TCP receive flow control: 1-4 MiB per stream.
+# The connection receive window is automatically 4x the stream value.
+# Default: 2 MiB per stream = 8 MiB per connection.
 	option receive_window_mib '2'
+
+# UDP association idle timeout: 30-300 seconds.
 	option udp_idle_timeout_sec '30'
+
+# Disable QUIC Path MTU Discovery (true/false).
 	option disable_pmtud '0'
