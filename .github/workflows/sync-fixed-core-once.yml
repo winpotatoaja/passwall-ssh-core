@@ -1,0 +1,55 @@
+name: One-time sync fixed Passwall-SSH core
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+jobs:
+  sync-fixed-source:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout destination main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Clone and verify fixed source snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --single-branch --branch Passwall-SSH-CORE https://github.com/avidemx/Passwall-SSH.git /tmp/passwall-ssh-fixed
+          source_sha="$(git -C /tmp/passwall-ssh-fixed rev-parse HEAD)"
+          expected_sha="11abbbad00bf581c58f074de470f873c0fb6122b"
+          if [ "$source_sha" != "$expected_sha" ]; then
+            echo "::error::Source branch changed; expected $expected_sha but received $source_sha"
+            false
+          fi
+
+      - name: Replace repository files and preserve UDP-Custom
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -d "UDP- Custom"
+          rsync -a --delete \
+            --exclude='/.git/' \
+            --exclude='/UDP- Custom/' \
+            /tmp/passwall-ssh-fixed/ ./
+
+      - name: Commit synchronized files to main
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Repository already matches the fixed source; no commit needed."
+          else
+            git commit -m "Sync fixed Passwall-SSH-CORE and preserve UDP-Custom"
+            git push origin HEAD:main
+          fi
