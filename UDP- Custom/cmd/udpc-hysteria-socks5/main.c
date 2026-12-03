@@ -329,11 +329,11 @@ int main(int argc, char **argv)
 
     if (udpc_hysteria_connect(&client_config, &client, &result,
                               error, sizeof(error)) != 0) {
-        fprintf(stderr, "ERROR: FastSSH connect: %s\n", error);
+        fprintf(stderr, "ERROR: UDP Custom connect: %s\n", error);
         return 1;
     }
 
-    printf("Connected to FastSSH UDP Custom; session_id=%u\n",
+    printf("Connected to UDP Custom; session_id=%u\n",
            result.session_id);
     printf("Hysteria bandwidth (bytes/s): client TX=%llu, RX=%llu; server TX=%llu, RX=%llu\n",
            (unsigned long long)result.client_send_bps,
