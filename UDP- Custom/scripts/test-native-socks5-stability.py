@@ -21,8 +21,10 @@ LISTEN_PORT = 1080
 
 SPEEDTEST_URL = "https://www.speedtest.net/"
 DOWNLOAD_10M_URL = "https://speed.cloudflare.com/__down?bytes=10485760"
+DOWNLOAD_50M_URL = "https://speed.cloudflare.com/__down?bytes=52428800"
 DOWNLOAD_4M_URL = "https://speed.cloudflare.com/__down?bytes=4194304"
 EXPECTED_10M = 10 * 1024 * 1024
+EXPECTED_50M = 50 * 1024 * 1024
 EXPECTED_4M = 4 * 1024 * 1024
 
 
@@ -236,6 +238,21 @@ def main() -> int:
                 if proxy_site["ok"]:
                     conclusive_proxy_successes += 1
 
+                # Repeat Speedtest.net HTTPS page requests to catch intermittent failures.
+                print("START: five repeated Speedtest.net HTTPS requests through the UDP Custom SOCKS5 tunnel", flush=True)
+                for attempt in range(1, 6):
+                    repeated = curl_probe(
+                        f"Speedtest.net repeat {attempt}/5",
+                        SPEEDTEST_URL,
+                        True,
+                        30,
+                    )
+                    report(repeated, "SOCKS5")
+                    if repeated["ok"]:
+                        conclusive_proxy_successes += 1
+                    else:
+                        failures += 1
+
                 direct_download = curl_probe(
                     "single 10 MiB HTTPS download",
                     DOWNLOAD_10M_URL,
@@ -254,6 +271,28 @@ def main() -> int:
                     failures += 1
                 if proxy_download["ok"]:
                     conclusive_proxy_successes += 1
+
+                # Two separate 50 MiB transfers (100 MiB total); each has a 50s cap.
+                print("START: long-transfer endurance; 2 x 50 MiB (100 MiB total), 50s per transfer", flush=True)
+                for attempt in range(1, 3):
+                    direct_long = curl_probe(
+                        f"direct long transfer {attempt}/2 (50 MiB)",
+                        DOWNLOAD_50M_URL + f"&attempt={attempt}",
+                        False,
+                        50,
+                        EXPECTED_50M,
+                    )
+                    proxy_long = curl_probe(
+                        f"long transfer {attempt}/2 (50 MiB)",
+                        DOWNLOAD_50M_URL + f"&attempt={attempt}",
+                        True,
+                        50,
+                        EXPECTED_50M,
+                    )
+                    if not compare_control(f"50 MiB sustained transfer {attempt}/2", direct_long, proxy_long):
+                        failures += 1
+                    if proxy_long["ok"]:
+                        conclusive_proxy_successes += 1
 
                 # Four independent SOCKS5 TCP CONNECT sessions share one QUIC client.
                 # This approximates the parallel HTTP workload used by speed-test clients.
