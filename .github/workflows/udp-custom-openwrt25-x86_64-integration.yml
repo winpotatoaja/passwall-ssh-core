@@ -106,16 +106,37 @@ jobs:
             sha256sum -c SHA256SUMS
           )
 
-      - name: Build the Passwall-SSH package for OpenWrt 25 x86_64
+      - name: Prepare complete x86_64 runtime and build Passwall-SSH
         shell: bash
         run: |
           set -euo pipefail
+          RUNTIME_DIR="$GITHUB_WORKSPACE/CORE/openwrt/25.12.5/x86_64"
+          test -x "$RUNTIME_DIR/usr/bin/passwall-ssh-core"
+          test -s "$RUNTIME_DIR/usr/lib/passwall-ssh/libssh2.so.1"
+          test -x "$RUNTIME_DIR/usr/bin/udp-custom"
+          test -s "$RUNTIME_DIR/usr/lib/libngtcp2.so.16"
+          test -s "$RUNTIME_DIR/usr/lib/libngtcp2_crypto_gnutls.so.8"
+
+          mkdir -p package/passwall-ssh/files/usr/bin package/passwall-ssh/files/usr/lib
+          cp -a "$RUNTIME_DIR/usr/." package/passwall-ssh/files/usr/
+          APP_VERSION="$(tr -d '[:space:]' < VERSION)"
+          sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=$APP_VERSION/" package/passwall-ssh/Makefile
+          printf '%s\\n' "$APP_VERSION" > package/passwall-ssh/files/usr/share/passwall-ssh/version
+
           cp -a package/passwall-ssh sdk/package/passwall-ssh
           cd sdk
           cat >> .config <<'SDK_PACKAGE_CONFIG'
           CONFIG_PACKAGE_passwall-ssh=y
           SDK_PACKAGE_CONFIG
           make defconfig
+
+          TARGET_STAGING_DIR="$(find staging_dir -mindepth 1 -maxdepth 1 -type d -name 'target-*' -print -quit)"
+          test -n "$TARGET_STAGING_DIR"
+          PKGINFO_DIR="$TARGET_STAGING_DIR/pkginfo"
+          mkdir -p "$PKGINFO_DIR"
+          printf '%s\\n' libcrypto.so.3 libssl.so.3 > "$PKGINFO_DIR/libopenssl.provides"
+          printf '%s\\n' libz.so.1 > "$PKGINFO_DIR/zlib.provides"
+
           make package/passwall-ssh/compile -j"$(nproc)" V=s
 
           APK_TOOL="$GITHUB_WORKSPACE/sdk/staging_dir/host/bin/apk"
@@ -125,11 +146,19 @@ jobs:
           mkdir -p "$VERIFY"
           "$APK_TOOL" extract --allow-untrusted --destination "$VERIFY" "$PACKAGE"
 
+          for member in \\
+            "$VERIFY/usr/bin/udp-custom" \\
+            "$VERIFY/usr/bin/passwall-ssh-core" \\
+            "$VERIFY/usr/bin/dnstt-client" \\
+            "$VERIFY/usr/bin/badvpn-tun2socks" \\
+            "$VERIFY/usr/lib/libngtcp2.so.16" \\
+            "$VERIFY/usr/lib/libngtcp2_crypto_gnutls.so.8" \\
+            "$VERIFY/usr/lib/passwall-ssh/libssh2.so.1" \\
+            "$VERIFY/etc/config/passwall-ssh-udpcustom" \\
+            "$VERIFY/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh"; do
+            test -e "$member" || test -L "$member"
+          done
           test -x "$VERIFY/usr/bin/udp-custom"
-          test -x "$VERIFY/usr/bin/passwall-ssh-core"
-          test -e "$VERIFY/usr/lib/libngtcp2.so.16"
-          test -e "$VERIFY/usr/lib/libngtcp2_crypto_gnutls.so.8"
-          test -s "$VERIFY/etc/config/passwall-ssh-udpcustom"
           test -x "$VERIFY/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh"
 
           mkdir -p "$GITHUB_WORKSPACE/release"
