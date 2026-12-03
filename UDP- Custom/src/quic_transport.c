@@ -23,7 +23,6 @@
 #define UDPC_QUIC_RX_BATCH_LIMIT 32u
 #define UDPC_QUIC_MAX_RECV_PACKET NGTCP2_DEFAULT_MAX_RECV_UDP_PAYLOAD_SIZE
 #define UDPC_QUIC_DEFAULT_TIMEOUT_MS 10000u
-#define UDPC_QUIC_IDLE_TIMEOUT_MS 30000u
 #define UDPC_QUIC_DATAGRAM_LIMIT 1200u
 /* Receive limit is separate: keep inbound queue bounded but do not cap it at TX MTU. */
 #define UDPC_QUIC_RX_DATAGRAM_LIMIT (64u * 1024u)
