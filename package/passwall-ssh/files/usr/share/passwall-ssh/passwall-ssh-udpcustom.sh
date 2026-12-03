@@ -57,6 +57,17 @@ valid_rate() {
     printf '%s\n' "$1" | awk 'length($0) <= 12 { ok=1 } END { exit !ok }'
 }
 
+valid_integer_range() {
+    printf '%s\n' "$1" |
+        awk -v min="$2" -v max="$3" '
+            /^[0-9]+$/ && length($0) <= 3 {
+                value = $0 + 0
+                if (value >= min && value <= max) ok = 1
+            }
+            END { exit !ok }
+        '
+}
+
 pid_running() {
     _pid="$1"
     case "$_pid" in
@@ -108,11 +119,17 @@ write_runtime_config() {
     PASSWORD=$(uci_value password)
     SEND_BPS=$(uci_value send_bps)
     RECV_BPS=$(uci_value recv_bps)
+    RECEIVE_WINDOW_MIB=$(uci_value receive_window_mib)
+    UDP_IDLE_TIMEOUT_SEC=$(uci_value udp_idle_timeout_sec)
+    DISABLE_PMTUD=$(uci_value disable_pmtud)
 
     [ -n "$PORTS" ] || PORTS="1-65535"
     [ -n "$ALLOW_INSECURE" ] || ALLOW_INSECURE="0"
-    [ -n "$SEND_BPS" ] || SEND_BPS="10000000"
+    [ -n "$SEND_BPS" ] || SEND_BPS="50000000"
     [ -n "$RECV_BPS" ] || RECV_BPS="10000000"
+    [ -n "$RECEIVE_WINDOW_MIB" ] || RECEIVE_WINDOW_MIB="2"
+    [ -n "$UDP_IDLE_TIMEOUT_SEC" ] || UDP_IDLE_TIMEOUT_SEC="30"
+    [ -n "$DISABLE_PMTUD" ] || DISABLE_PMTUD="0"
 
     [ -n "$SERVER" ] || {
         log_error "Server is required."
@@ -168,6 +185,24 @@ write_runtime_config() {
         return 1
     }
 
+    valid_integer_range "$RECEIVE_WINDOW_MIB" 1 4 || {
+        log_error "Receive Window must be an integer between 1 and 4 MiB."
+        return 1
+    }
+    valid_integer_range "$UDP_IDLE_TIMEOUT_SEC" 30 300 || {
+        log_error "UDP Idle Timeout must be an integer between 30 and 300 seconds."
+        return 1
+    }
+
+    case "$DISABLE_PMTUD" in
+        1|true|TRUE|yes|YES) DISABLE_PMTUD="true" ;;
+        0|false|FALSE|no|NO) DISABLE_PMTUD="false" ;;
+        *)
+            log_error "Disable Path MTU Discovery must be enabled or disabled."
+            return 1
+            ;;
+    esac
+
     {
         printf 'server=%s\n' "$SERVER"
         printf 'ports=%s\n' "$PORTS"
@@ -178,6 +213,9 @@ write_runtime_config() {
         printf 'socks5_listen=127.0.0.1:1080\n'
         printf 'send_bps=%s\n' "$SEND_BPS"
         printf 'recv_bps=%s\n' "$RECV_BPS"
+        printf 'receive_window_mib=%s\n' "$RECEIVE_WINDOW_MIB"
+        printf 'udp_idle_timeout_sec=%s\n' "$UDP_IDLE_TIMEOUT_SEC"
+        printf 'disable_pmtud=%s\n' "$DISABLE_PMTUD"
     } > "$CONFIG_FILE.tmp"
 
     chmod 600 "$CONFIG_FILE.tmp"
