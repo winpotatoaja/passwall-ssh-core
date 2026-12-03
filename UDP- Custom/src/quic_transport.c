@@ -78,7 +78,8 @@ struct udpc_hysteria_tcp_stream {
 
 #define UDPC_MAX_QUEUED_DATAGRAMS 512u
 #define UDPC_MAX_QUEUED_DATAGRAM_BYTES (2u * 1024u * 1024u)
-#define UDPC_MAX_UDP_SESSIONS 64u
+/* One bootstrap/default association plus 64 local SOCKS5 associations. */
+#define UDPC_MAX_UDP_SESSIONS 65u
 #define UDPC_UDP_SESSION_RESPONSE_MAX (7u + UINT16_MAX)
 #define UDPC_UDP_SESSION_CLOSE_ERROR 0x55445043u
 /* Match the Go client: QUIC packet overhead reserve plus DATAGRAM type/length. */
