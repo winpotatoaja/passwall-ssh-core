@@ -72,6 +72,11 @@ struct udpc_hysteria_tcp_stream {
     int rx_fin;
     int rx_reset;
     int tx_fin;
+    int opening;
+    uint8_t *open_request;
+    size_t open_request_len;
+    size_t open_request_off;
+    uint64_t open_deadline_ns;
     int quic_closed;
     int user_closed;
 };
@@ -408,6 +413,7 @@ static void free_tcp_stream(struct udpc_hysteria_tcp_stream *stream)
     if (stream == NULL) return;
     free_tcp_tx_chunks(stream);
     free(stream->rx_data);
+    free(stream->open_request);
     free(stream);
 }
 
@@ -2376,6 +2382,248 @@ static int tcp_write_stream_data(struct udpc_hysteria_tcp_stream *stream,
     return flush_quic_packets(rt, error, error_cap);
 }
 
+int udpc_hysteria_tcp_open_start(
+    struct udpc_hysteria_client *client,
+    const char *host, uint16_t port,
+    struct udpc_hysteria_tcp_stream **stream_out,
+    char *error, size_t error_cap)
+{
+    struct quic_runtime *rt;
+    struct udpc_hysteria_tcp_stream *stream;
+    uint8_t *request;
+    size_t host_len, request_len, request_cap;
+
+    if (stream_out != NULL) *stream_out = NULL;
+    if (client == NULL || host == NULL || host[0] == '\0' || port == 0 ||
+        stream_out == NULL) {
+        set_error(error, error_cap, "invalid Hysteria TCP open arguments");
+        return -1;
+    }
+
+    rt = &client->rt;
+    if (rt->conn == NULL || !rt->handshake_complete) {
+        set_error(error, error_cap, "Hysteria QUIC connection is not ready");
+        return -1;
+    }
+    if (rt->tcp_stream_count >= UDPC_MAX_TCP_STREAMS) {
+        set_error(error, error_cap, "Hysteria TCP stream limit reached");
+        return -1;
+    }
+
+    host_len = strlen(host);
+    if (host_len == 0 || host_len > UINT16_MAX || host_len > SIZE_MAX - 5u) {
+        set_error(error, error_cap, "Hysteria TCP destination host is too long");
+        return -1;
+    }
+    request_cap = host_len + 5u;
+    request = (uint8_t *)malloc(request_cap);
+    if (request == NULL) {
+        set_error(error, error_cap, "allocate Hysteria TCP request");
+        return -1;
+    }
+    if (udpc_encode_tcp_request((const uint8_t *)host, host_len, port,
+                                request, request_cap, &request_len) != 0) {
+        free(request);
+        set_error(error, error_cap, "encode Hysteria TCP request");
+        return -1;
+    }
+
+    stream = (struct udpc_hysteria_tcp_stream *)calloc(1, sizeof(*stream));
+    if (stream == NULL) {
+        free(request);
+        set_error(error, error_cap, "allocate Hysteria TCP stream state");
+        return -1;
+    }
+
+    stream->rt = rt;
+    stream->stream_id = -1;
+    stream->opening = 1;
+    stream->open_request = request;
+    stream->open_request_len = request_len;
+    stream->open_deadline_ns = monotonic_ns() +
+        (uint64_t)UDPC_TCP_OPERATION_TIMEOUT_MS * NGTCP2_MILLISECONDS;
+    stream->next = rt->tcp_streams;
+    rt->tcp_streams = stream;
+    rt->tcp_stream_count++;
+    *stream_out = stream;
+    if (error != NULL && error_cap > 0) error[0] = '\0';
+    return 0;
+}
+
+int udpc_hysteria_tcp_open_progress(
+    struct udpc_hysteria_tcp_stream *stream,
+    char *error, size_t error_cap)
+{
+    struct quic_runtime *rt;
+    struct udpc_tcp_response response;
+    uint64_t now;
+    int rv;
+
+    if (stream == NULL || stream->rt == NULL || stream->user_closed) {
+        set_error(error, error_cap, "invalid or closed Hysteria TCP open");
+        return -1;
+    }
+    if (!stream->opening) {
+        if (error != NULL && error_cap > 0) error[0] = '\0';
+        return 1;
+    }
+
+    rt = stream->rt;
+    if (rt->conn == NULL || !rt->handshake_complete) {
+        set_error(error, error_cap, "Hysteria QUIC connection is not ready");
+        return -1;
+    }
+
+    now = monotonic_ns();
+    if (now >= stream->open_deadline_ns) {
+        if (stream->stream_id < 0) {
+            set_error(error, error_cap,
+                      "timeout waiting for QUIC bidirectional stream credit");
+        } else if (stream->open_request != NULL) {
+            set_error(error, error_cap,
+                      "timeout queueing Hysteria TCP CONNECT request");
+        } else {
+            set_error(error, error_cap,
+                      "timeout waiting for Hysteria TCP stream data");
+        }
+        return -1;
+    }
+
+    /* Stream credit may arrive later; never wait or pump QUIC from here. */
+    if (stream->stream_id < 0) {
+        int64_t stream_id = -1;
+        rv = ngtcp2_conn_open_bidi_stream(rt->conn, &stream_id, NULL);
+        if (rv == NGTCP2_ERR_STREAM_ID_BLOCKED) {
+            if (error != NULL && error_cap > 0) error[0] = '\0';
+            return 0;
+        }
+        if (rv != 0) {
+            if (error && error_cap)
+                (void)snprintf(error, error_cap,
+                    "open Hysteria TCP stream: %s", ngtcp2_strerror(rv));
+            return -1;
+        }
+        stream->stream_id = stream_id;
+    }
+
+    /* Queue the small CONNECT request incrementally; do not wait for flow control. */
+    if (stream->open_request != NULL) {
+        uint8_t *packet = (uint8_t *)malloc(UDPC_QUIC_MAX_PACKET);
+        ngtcp2_pkt_info pi;
+        ngtcp2_ssize accepted = -1;
+        ngtcp2_ssize nwrite;
+
+        if (packet == NULL) {
+            set_error(error, error_cap, "allocate Hysteria TCP CONNECT packet");
+            return -1;
+        }
+        memset(&pi, 0, sizeof(pi));
+        now = monotonic_ns();
+        nwrite = ngtcp2_conn_write_stream(
+            rt->conn, &rt->path, &pi, packet, UDPC_QUIC_MAX_PACKET, &accepted,
+            NGTCP2_WRITE_STREAM_FLAG_NONE, stream->stream_id,
+            stream->open_request + stream->open_request_off,
+            stream->open_request_len - stream->open_request_off, now);
+
+        if (nwrite == NGTCP2_ERR_STREAM_DATA_BLOCKED ||
+            nwrite == NGTCP2_ERR_STREAM_ID_BLOCKED) {
+            free(packet);
+            if (error != NULL && error_cap > 0) error[0] = '\0';
+            return 0;
+        }
+        if (nwrite < 0) {
+            if (error && error_cap)
+                (void)snprintf(error, error_cap,
+                    "queue Hysteria TCP CONNECT request: %s",
+                    ngtcp2_strerror((int)nwrite));
+            free(packet);
+            return -1;
+        }
+        if (accepted > 0) {
+            size_t remaining = stream->open_request_len - stream->open_request_off;
+            if ((uint64_t)accepted > remaining) {
+                set_error(error, error_cap,
+                          "ngtcp2 accepted too many Hysteria TCP CONNECT bytes");
+                free(packet);
+                return -1;
+            }
+            stream->open_request_off += (size_t)accepted;
+        }
+        if (nwrite > 0) {
+            if (send_quic_packet(rt, packet, (size_t)nwrite, error, error_cap) != 0) {
+                free(packet);
+                return -1;
+            }
+            ngtcp2_conn_update_pkt_tx_time(rt->conn, now);
+        }
+        free(packet);
+
+        if (stream->open_request_off == stream->open_request_len) {
+            free(stream->open_request);
+            stream->open_request = NULL;
+            stream->open_request_len = 0;
+            stream->open_request_off = 0;
+        } else {
+            if (flush_quic_packets(rt, error, error_cap) != 0) return -1;
+            if (error != NULL && error_cap > 0) error[0] = '\0';
+            return 0;
+        }
+        if (flush_quic_packets(rt, error, error_cap) != 0) return -1;
+    }
+
+    if (stream->rx_fin && stream->rx_len < 7u) {
+        set_error(error, error_cap, stream->rx_reset
+            ? "UDP Custom reset the Hysteria TCP stream before the response completed"
+            : "UDP Custom closed the Hysteria TCP stream before the response completed");
+        return -1;
+    }
+    if (stream->rx_len < 7u) {
+        if (error != NULL && error_cap > 0) error[0] = '\0';
+        return 0;
+    }
+
+    {
+        size_t message_len = read_be16(stream->rx_data + stream->rx_off + 5u);
+        size_t response_len;
+        if (message_len > SIZE_MAX - 7u) {
+            set_error(error, error_cap,
+                      "Hysteria TCP response message length overflow");
+            return -1;
+        }
+        response_len = 7u + message_len;
+        if (stream->rx_len < response_len) {
+            if (stream->rx_fin) {
+                set_error(error, error_cap, stream->rx_reset
+                    ? "UDP Custom reset the Hysteria TCP stream before the response completed"
+                    : "UDP Custom closed the Hysteria TCP stream before the response completed");
+                return -1;
+            }
+            if (error != NULL && error_cap > 0) error[0] = '\0';
+            return 0;
+        }
+        if (udpc_decode_tcp_response(
+                stream->rx_data + stream->rx_off, stream->rx_len, &response) != 0) {
+            set_error(error, error_cap, "decode Hysteria TCP connection response");
+            return -1;
+        }
+        if (!response.accepted) {
+            if (error && error_cap)
+                (void)snprintf(error, error_cap,
+                    "UDP Custom rejected TCP destination: %.*s",
+                    (int)(response.message_len > 180u ? 180u : response.message_len),
+                    response.message_len ? (const char *)response.message : "");
+            return -1;
+        }
+        if (tcp_consume_rx(stream, response_len, error, error_cap) != 0)
+            return -1;
+    }
+
+    stream->opening = 0;
+    rt->phase = "Hysteria TCP stream";
+    if (error != NULL && error_cap > 0) error[0] = '\0';
+    return 1;
+}
+
 int udpc_hysteria_tcp_open(struct udpc_hysteria_client *client,
                            const char *host, uint16_t port,
                            struct udpc_hysteria_tcp_stream **stream_out,
@@ -2698,6 +2946,11 @@ void udpc_hysteria_tcp_close(struct udpc_hysteria_tcp_stream *stream)
     already_quic_closed = stream->quic_closed;
     abandoned_rx_bytes = stream->rx_len;
     stream->user_closed = 1;
+
+    if (stream_id < 0) {
+        if (rt != NULL) unlink_tcp_stream(rt, stream);
+        return;
+    }
 
     if (rt != NULL && rt->conn != NULL) {
         /*
