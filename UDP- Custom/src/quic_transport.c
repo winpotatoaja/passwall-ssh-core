@@ -328,6 +328,51 @@ static struct udpc_hysteria_tcp_stream *find_tcp_stream(
     return NULL;
 }
 
+static struct udpc_hysteria_udp_session *find_udp_session(
+    struct quic_runtime *rt, int64_t stream_id)
+{
+    struct udpc_hysteria_udp_session *session;
+    for (session = rt ? rt->udp_sessions : NULL;
+         session != NULL; session = session->next)
+        if (session->stream_id == stream_id) return session;
+    return NULL;
+}
+
+static struct udpc_hysteria_udp_session *find_udp_session_id(
+    struct quic_runtime *rt, uint32_t session_id)
+{
+    struct udpc_hysteria_udp_session *session;
+    for (session = rt ? rt->udp_sessions : NULL;
+         session != NULL; session = session->next)
+        if (!session->user_closed && session->session_id == session_id)
+            return session;
+    return NULL;
+}
+
+static void free_udp_session(struct udpc_hysteria_udp_session *session)
+{
+    if (session == NULL) return;
+    free(session->response_data);
+    udpc_defragger_free(session->defragger);
+    free(session);
+}
+
+static void unlink_udp_session(struct quic_runtime *rt,
+                               struct udpc_hysteria_udp_session *session)
+{
+    struct udpc_hysteria_udp_session **link;
+    if (rt == NULL || session == NULL) return;
+    for (link = &rt->udp_sessions; *link != NULL; link = &(*link)->next) {
+        if (*link == session) {
+            *link = session->next;
+            session->next = NULL;
+            if (rt->udp_session_count > 0) rt->udp_session_count--;
+            free_udp_session(session);
+            return;
+        }
+    }
+}
+
 static void free_tcp_tx_chunks(struct udpc_hysteria_tcp_stream *stream)
 {
     struct udpc_tcp_tx_chunk *chunk;
@@ -413,6 +458,14 @@ static int quic_stream_close_cb(ngtcp2_conn *conn, uint32_t flags,
     (void)app_error_code;
     (void)stream_user_data;
 
+    {
+        struct udpc_hysteria_udp_session *udp_session =
+            find_udp_session(rt, stream_id);
+        if (udp_session != NULL) {
+            udp_session->stream_closed = 1;
+            return 0;
+        }
+    }
     stream = find_tcp_stream(rt, stream_id);
     if (stream != NULL) {
         stream->quic_closed = 1;
@@ -433,6 +486,15 @@ static int quic_stream_reset_cb(ngtcp2_conn *conn, int64_t stream_id,
     (void)final_size;
     (void)stream_user_data;
 
+    {
+        struct udpc_hysteria_udp_session *udp_session =
+            find_udp_session(rt, stream_id);
+        if (udp_session != NULL) {
+            udp_session->stream_closed = 1;
+            udp_session->stream_reset = 1;
+            return 0;
+        }
+    }
     stream = find_tcp_stream(rt, stream_id);
     if (stream != NULL) {
         stream->rx_reset = 1;
@@ -453,6 +515,7 @@ static int quic_recv_stream_data_cb(ngtcp2_conn *conn, uint32_t flags,
     size_t capacity = 0;
     size_t start, end, overlap;
     struct udpc_hysteria_tcp_stream *tcp_stream;
+    struct udpc_hysteria_udp_session *udp_session;
 
     (void)conn;
     (void)stream_user_data;
@@ -461,10 +524,56 @@ static int quic_recv_stream_data_cb(ngtcp2_conn *conn, uint32_t flags,
         buffer = rt->control_rx;
         buffer_len = &rt->control_rx_len;
         capacity = sizeof(rt->control_rx);
-    } else if (stream_id == rt->udp_stream_id) {
-        buffer = rt->udp_rx;
-        buffer_len = &rt->udp_rx_len;
-        capacity = sizeof(rt->udp_rx);
+    } else if ((udp_session = find_udp_session(rt, stream_id)) != NULL) {
+        size_t needed, next_cap;
+        uint8_t *next_data;
+#if SIZE_MAX < UINT64_MAX
+        if (offset > SIZE_MAX) {
+            set_error(rt->callback_error, sizeof(rt->callback_error),
+                      "Hysteria UDP response stream offset overflow");
+            return NGTCP2_ERR_CALLBACK_FAILURE;
+        }
+#endif
+        if (offset != udp_session->response_next_offset ||
+            (uint64_t)datalen > UINT64_MAX - offset ||
+            datalen > UDPC_UDP_SESSION_RESPONSE_MAX - udp_session->response_len) {
+            set_error(rt->callback_error, sizeof(rt->callback_error),
+                      "Hysteria UDP association response offset or size is invalid");
+            return NGTCP2_ERR_CALLBACK_FAILURE;
+        }
+        needed = udp_session->response_len + datalen;
+        if (needed > udp_session->response_cap) {
+            next_cap = udp_session->response_cap
+                ? udp_session->response_cap : 64u;
+            while (next_cap < needed) {
+                if (next_cap > UDPC_UDP_SESSION_RESPONSE_MAX / 2u) {
+                    next_cap = UDPC_UDP_SESSION_RESPONSE_MAX;
+                    break;
+                }
+                next_cap *= 2u;
+            }
+            if (next_cap < needed) {
+                set_error(rt->callback_error, sizeof(rt->callback_error),
+                          "Hysteria UDP association response exceeds limit");
+                return NGTCP2_ERR_CALLBACK_FAILURE;
+            }
+            next_data = (uint8_t *)realloc(udp_session->response_data, next_cap);
+            if (next_data == NULL) {
+                set_error(rt->callback_error, sizeof(rt->callback_error),
+                          "allocate Hysteria UDP association response");
+                return NGTCP2_ERR_CALLBACK_FAILURE;
+            }
+            udp_session->response_data = next_data;
+            udp_session->response_cap = next_cap;
+        }
+        if (datalen > 0)
+            memcpy(udp_session->response_data + udp_session->response_len,
+                   data, datalen);
+        udp_session->response_len += datalen;
+        udp_session->response_next_offset += datalen;
+        if (flags & NGTCP2_STREAM_DATA_FLAG_FIN)
+            udp_session->stream_closed = 1;
+        return 0;
     } else {
         size_t needed, next_cap;
         uint8_t *next_data;
