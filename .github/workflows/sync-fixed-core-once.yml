@@ -38,6 +38,7 @@ jobs:
           rsync -a --delete \
             --exclude='/.git/' \
             --exclude='/UDP- Custom/' \
+            --exclude='/.github/workflows/' \
             /tmp/passwall-ssh-fixed/ ./
 
       - name: Commit synchronized files to main
