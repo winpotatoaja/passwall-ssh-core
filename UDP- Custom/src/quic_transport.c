@@ -1536,7 +1536,6 @@ int udpc_hysteria_connect(const struct udpc_hysteria_config *config,
     struct quic_runtime *rt;
     struct udpc_client_hello hello;
     struct udpc_server_hello server_hello;
-    struct udpc_udp_association_response association;
     size_t hello_capacity, response_len;
     size_t username_len, password_len;
     int64_t stream_id;
@@ -1654,37 +1653,11 @@ int udpc_hysteria_connect(const struct udpc_hysteria_config *config,
     }
 
     rt->phase = "Hysteria UDP association";
-    if (ngtcp2_conn_open_bidi_stream(rt->conn, &stream_id, NULL) != 0) {
-        set_error(error, error_cap, "open Hysteria UDP association stream");
+    if (udpc_hysteria_udp_session_open(client,
+            &client->default_udp_session, error, error_cap) != 0)
         goto fail;
-    }
-    rt->udp_stream_id = stream_id;
-    rt->udp_rx_len = 0;
-    deadline_ns = monotonic_ns() + (uint64_t)timeout_ms * NGTCP2_MILLISECONDS;
-    if (write_stream_request(rt, stream_id, udpc_udp_association_request_bytes,
-                             sizeof(udpc_udp_association_request_bytes),
-                             deadline_ns, error, error_cap) != 0)
-        goto fail;
-    if (wait_for_response(rt, rt->udp_rx, &rt->udp_rx_len,
-                          7, 5, deadline_ns, &response_len,
-                          error, error_cap) != 0)
-        goto fail;
-
-    if (udpc_decode_udp_association_response(rt->udp_rx, response_len,
-                                             &association) != 0) {
-        set_error(error, error_cap, "decode Hysteria UDP association response");
-        goto fail;
-    }
-    if (!association.accepted) {
-        if (error && error_cap)
-            (void)snprintf(error, error_cap, "UDP Custom rejected UDP association: %.*s",
-                           (int)association.message_len,
-                           association.message_len ? (const char *)association.message : "");
-        goto fail;
-    }
-
-    rt->session_id = association.session_id;
-    client->session_id = association.session_id;
+    client->session_id = client->default_udp_session->session_id;
+    rt->session_id = client->session_id;
     if (result != NULL) {
         result->session_id = association.session_id;
         result->client_send_bps = send_bps;
