@@ -12,6 +12,7 @@ HOSTKEY_PIN_FILE="/tmp/etc/passwall-ssh.hostkey"
 WATCHDOG_PID_FILE="/var/run/passwall-ssh-watchdog.pid"
 ROUTE_START_PID_FILE="/var/run/passwall-ssh-route-start.pid"
 SLOWDNS_SUPERVISOR_PID="/var/run/passwall-ssh-slowdns.pid"
+UDPCUSTOM_SCRIPT="/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh"
 LOCK="/var/run/passwall-ssh.control.lock"
 
 acquire_lock() {
@@ -79,6 +80,11 @@ stop_slowdns_supervisor() {
     rm -f "$SLOWDNS_SUPERVISOR_PID"
 }
 
+stop_udpcustom() {
+    [ -x "$UDPCUSTOM_SCRIPT" ] || return 0
+    sh "$UDPCUSTOM_SCRIPT" stop >/dev/null 2>&1 || true
+}
+
 stop_legacy_processes() {
     # Upgrade cleanup is intentionally restricted to the old Passwall-SSH
     # command lines; never kill unrelated SSH, stunnel, or netcat processes.
@@ -101,6 +107,7 @@ _stop() {
     echo "STOPPING" > "$STATE_FILE"
 
     stop_slowdns_supervisor
+    stop_udpcustom
     stop_pid_file "$WATCHDOG_PID_FILE"
 
     local ROUTE_START_ACTIVE=0
@@ -141,6 +148,8 @@ _start() {
 
     if [ "$MODE" = "slowdns" ]; then
         ENABLE="$(uci -q get passwall-ssh-slowdns.SlowDNS.enabled 2>/dev/null)"
+    elif [ "$MODE" = "udpcustom" ]; then
+        ENABLE="$(uci -q get passwall-ssh-udpcustom.UDP-Custom.enabled 2>/dev/null)"
     else
         ENABLE="$(uci -q get passwall-ssh.main.enabled 2>/dev/null)"
     fi
@@ -166,6 +175,15 @@ _start() {
         rm -f /tmp/etc/passwall-ssh.is_retry
     else
         rm -f /tmp/etc/passwall-ssh.retry
+    fi
+
+    if [ "$MODE" = "udpcustom" ]; then
+        if ! sh "$UDPCUSTOM_SCRIPT" start; then
+            write_log "UDP Custom failed to start. Check /etc/config/passwall-ssh-udpcustom."
+            echo "ERROR" > "$STATE_FILE"
+            return 1
+        fi
+        return 0
     fi
 
     if [ "$MODE" = "slowdns" ]; then
@@ -245,6 +263,8 @@ boot() {
 
     if [ "$MODE" = "slowdns" ]; then
         ENABLE="$(uci -q get passwall-ssh-slowdns.SlowDNS.enabled 2>/dev/null)"
+    elif [ "$MODE" = "udpcustom" ]; then
+        ENABLE="$(uci -q get passwall-ssh-udpcustom.UDP-Custom.enabled 2>/dev/null)"
     else
         ENABLE="$(uci -q get passwall-ssh.main.enabled 2>/dev/null)"
     fi
