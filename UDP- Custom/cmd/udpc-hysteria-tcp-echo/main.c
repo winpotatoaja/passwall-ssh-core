@@ -91,7 +91,7 @@ int main(void)
     /*
      * Match the proven Go SOCKS5 TCP probe: Connection: close asks the origin
      * to finish its HTTP response, but do not send QUIC FIN before reading.
-     * The FastSSH TCP relay closes both directions when one direction ends.
+     * The UDP Custom TCP relay closes both directions when one direction ends.
      */
     while (line_end == NULL && !eof && total < sizeof(response) - 1u) {
         size_t received = 0;
