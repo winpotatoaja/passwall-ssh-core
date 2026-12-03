@@ -6,10 +6,6 @@ on:
       - main
     paths:
       - ".github/workflows/udp-custom-openwrt25-x86_64-integration.yml"
-    paths-ignore:
-      - "CORE/SHA256SUMS"
-      - "CORE/openwrt/25.12.5/x86_64/usr/bin/udp-custom"
-      - "CORE/openwrt/25.12.5/x86_64/usr/lib/libngtcp2*.so*"
   workflow_dispatch:
 
 permissions:
