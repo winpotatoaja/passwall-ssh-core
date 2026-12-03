@@ -83,10 +83,13 @@ jobs:
           RUNTIME_DIR="$GITHUB_WORKSPACE/CORE/openwrt/25.12.5/x86_64/usr"
           mkdir -p "$EXTRACT_DIR" "$RUNTIME_DIR/bin" "$RUNTIME_DIR/lib"
           APK_TOOL="$GITHUB_WORKSPACE/sdk/staging_dir/host/bin/apk"
-          "$APK_TOOL" extract --allow-untrusted --destination "$EXTRACT_DIR" "$ARTIFACT_APK"
+          "$APK_TOOL" --version
+          "$APK_TOOL" extract --help
+          "$APK_TOOL" extract --no-chown --destination "$EXTRACT_DIR" "$ARTIFACT_APK"
 
           echo "Extracted UDP Custom APK tree:"
-          find "$EXTRACT_DIR" -maxdepth 5 \( -type f -o -type l \) -print | sort
+          find "$EXTRACT_DIR" -maxdepth 7 -print | sort
+          test -d "$EXTRACT_DIR"
 
           cp "$ARTIFACT_BIN" "$RUNTIME_DIR/bin/udp-custom"
           chmod 0755 "$RUNTIME_DIR/bin/udp-custom"
