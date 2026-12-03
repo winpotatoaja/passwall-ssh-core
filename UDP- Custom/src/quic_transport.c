@@ -76,13 +76,32 @@ struct udpc_hysteria_tcp_stream {
     int user_closed;
 };
 
-#define UDPC_MAX_QUEUED_DATAGRAMS 128u
-#define UDPC_MAX_QUEUED_DATAGRAM_BYTES (512u * 1024u)
+#define UDPC_MAX_QUEUED_DATAGRAMS 512u
+#define UDPC_MAX_QUEUED_DATAGRAM_BYTES (2u * 1024u * 1024u)
+#define UDPC_MAX_UDP_SESSIONS 128u
+#define UDPC_UDP_SESSION_RESPONSE_MAX (7u + UINT16_MAX)
+#define UDPC_UDP_SESSION_CLOSE_ERROR 0x55445043u
 /* Match the Go client: QUIC packet overhead reserve plus DATAGRAM type/length. */
 #define UDPC_QUIC_DATAGRAM_FRAME_HEADER 3u
 #define UDPC_DATAGRAM_FRAME_OVERHEAD 64u
 #define UDPC_HYSTERIA_DATAGRAM_PAYLOAD_BUDGET 1000u
 #define UDPC_DATAGRAM_OPERATION_TIMEOUT_MS 8000u
+
+struct udpc_hysteria_udp_session {
+    struct udpc_hysteria_udp_session *next;
+    struct quic_runtime *rt;
+    int64_t stream_id;
+    uint32_t session_id;
+    uint8_t *response_data;
+    size_t response_len;
+    size_t response_cap;
+    uint64_t response_next_offset;
+    struct udpc_defragger *defragger;
+    int response_received;
+    int stream_closed;
+    int stream_reset;
+    int user_closed;
+};
 
 struct quic_runtime {
     int fd;
@@ -96,13 +115,12 @@ struct quic_runtime {
     int handshake_complete;
     const char *phase;
     int64_t control_stream_id;
-    int64_t udp_stream_id;
     uint8_t control_rx[19u + UINT16_MAX];
     size_t control_rx_len;
     size_t control_tx_accepted;
-    uint8_t udp_rx[7u + UINT16_MAX];
-    size_t udp_rx_len;
     size_t udp_tx_accepted;
+    struct udpc_hysteria_udp_session *udp_sessions;
+    size_t udp_session_count;
     uint8_t *control_tx;
     size_t control_tx_len;
     uint32_t session_id;
@@ -145,7 +163,6 @@ struct quic_runtime {
     size_t max_tcp_total_rx_bytes;
     uint64_t idle_timeout;
     int disable_pmtud;
-    struct udpc_defragger *defragger;
     struct udpc_hysteria_tcp_stream *tcp_streams;
     size_t tcp_stream_count;
     size_t tcp_stream_buffered_bytes;
@@ -974,6 +991,7 @@ static void cleanup_runtime(struct quic_runtime *rt)
 struct udpc_hysteria_client {
     struct quic_runtime rt;
     uint32_t session_id;
+    struct udpc_hysteria_udp_session *default_udp_session;
 };
 
 int udpc_hysteria_get_poll_fd(const struct udpc_hysteria_client *client)
