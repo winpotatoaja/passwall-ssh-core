@@ -32,12 +32,21 @@ slowdns_uci:load("passwall-ssh-slowdns")
 m.uci:load("passwall-ssh-slowdns")
 m:chain("passwall-ssh-slowdns")
 
+-- UDP Custom has a dedicated UCI package; credentials stay separate from SSH
+-- profiles and are not rewritten by the normal SSH CBI fields.
+local udpcustom_conf_path = m.uci:get_confdir() .. "/passwall-ssh-udpcustom"
+if fs.stat(udpcustom_conf_path, "type") ~= "reg" then
+    fs.writefile(udpcustom_conf_path, "config udpcustom 'UDP-Custom'\\n")
+end
+
+local udpcustom_uci = require("luci.model.uci").cursor()
+udpcustom_uci:load("passwall-ssh-udpcustom")
+m.uci:load("passwall-ssh-udpcustom")
+m:chain("passwall-ssh-udpcustom")
+
 m.on_before_save = function(self)
     local requested_mode = luci.http.formvalue("transport_mode_selection")
-    if requested_mode == "udpcustom" then
-        return
-    end
-    if requested_mode ~= "slowdns" then
+    if requested_mode ~= "slowdns" and requested_mode ~= "udpcustom" then
         requested_mode = "ssh"
     end
 
@@ -108,31 +117,73 @@ m.on_before_save = function(self)
                 self.uci:set("passwall-ssh-slowdns", "SlowDNS", option, value)
             end
         end
+    elseif requested_mode == "udpcustom" then
+        local function udp_form_value(name, option, default)
+            local value = luci.http.formvalue(name)
+            if value == nil then
+                value = udpcustom_uci:get("passwall-ssh-udpcustom", "UDP-Custom", option)
+            end
+            if value == nil or value == "" then
+                value = default or ""
+            end
+            return tostring(value)
+        end
+
+        local password = luci.http.formvalue("udpcustom_password")
+        if password == nil or password == "" then
+            password = udpcustom_uci:get("passwall-ssh-udpcustom", "UDP-Custom", "password") or ""
+        end
+
+        local udp_values = {
+            enabled = luci.http.formvalue("udpcustom_enabled") == "1" and "1" or "0",
+            server = udp_form_value("udpcustom_server", "server", ""),
+            ports = udp_form_value("udpcustom_ports", "ports", "1-65535"),
+            sni = udp_form_value("udpcustom_sni", "sni", ""),
+            allow_insecure = luci.http.formvalue("udpcustom_allow_insecure") == "1" and "1" or "0",
+            username = udp_form_value("udpcustom_username", "username", ""),
+            password = tostring(password),
+            send_bps = udp_form_value("udpcustom_send_bps", "send_bps", "10000000"),
+            recv_bps = udp_form_value("udpcustom_recv_bps", "recv_bps", "10000000")
+        }
+
+        if not self.uci:get("passwall-ssh-udpcustom", "UDP-Custom") then
+            self.uci:section("passwall-ssh-udpcustom", "udpcustom", "UDP-Custom", {})
+        end
+
+        for option, value in pairs(udp_values) do
+            local current = self.uci:get("passwall-ssh-udpcustom", "UDP-Custom", option)
+            if current == nil or tostring(current) ~= tostring(value) then
+                self.uci:set("passwall-ssh-udpcustom", "UDP-Custom", option, value)
+            end
+        end
     end
 end
 
--- Custom Save & Apply: commit only the two Passwall-SSH UCI packages directly,
--- then restart the selected backend.
+-- Custom Save & Apply: commit the selected independent UCI package and
+-- the main transport selector, then restart the selected backend.
 m.on_after_save = function(self)
     if luci.http.formvalue("custom_save_apply") ~= "1" then
         return
     end
 
-    if luci.http.formvalue("transport_mode_selection") == "udpcustom" then
-        local page_url = luci.dispatcher.build_url("admin", "services", "passwall-ssh")
-        luci.http.redirect(page_url .. "#tab=udpcustom")
-        return
+    local selected_mode = luci.http.formvalue("transport_mode_selection") or
+        self.uci:get("passwall-ssh", "main", "transport_mode") or "ssh"
+
+    if selected_mode == "slowdns" then
+        if self.uci:commit("passwall-ssh-slowdns") == false then
+            sys.call("logger -t passwall-ssh 'Failed to commit passwall-ssh-slowdns'")
+            sys.call("echo '[Passwall-SSH] Failed to save SlowDNS configuration; service was not restarted.' >> /tmp/etc/passwall-ssh.log")
+            return
+        end
+    elseif selected_mode == "udpcustom" then
+        if self.uci:commit("passwall-ssh-udpcustom") == false then
+            sys.call("logger -t passwall-ssh 'Failed to commit passwall-ssh-udpcustom'")
+            sys.call("echo '[Passwall-SSH] Failed to save UDP Custom configuration; service was not restarted.' >> /tmp/etc/passwall-ssh.log")
+            return
+        end
     end
 
-    local slowdns_ok = self.uci:commit("passwall-ssh-slowdns")
-    if slowdns_ok == false then
-        sys.call("logger -t passwall-ssh 'Failed to commit passwall-ssh-slowdns'")
-        sys.call("echo '[Passwall-SSH] Failed to save /etc/config/passwall-ssh-slowdns; service was not restarted.' >> /tmp/etc/passwall-ssh.log")
-        return
-    end
-
-    local main_ok = self.uci:commit("passwall-ssh")
-    if main_ok == false then
+    if self.uci:commit("passwall-ssh") == false then
         sys.call("logger -t passwall-ssh 'Failed to commit passwall-ssh'")
         sys.call("echo '[Passwall-SSH] Failed to save /etc/config/passwall-ssh; service was not restarted.' >> /tmp/etc/passwall-ssh.log")
         return
@@ -142,14 +193,25 @@ m.on_after_save = function(self)
     sys.call("echo STARTING > /tmp/etc/passwall-ssh.state")
     sys.call("/etc/init.d/passwall-ssh enable >/dev/null 2>&1")
     sys.call("/etc/init.d/passwall-ssh restart >/dev/null 2>&1 &")
-    local selected_mode = self.uci:get("passwall-ssh", "main", "transport_mode") or "ssh"
+
     local active_tab = luci.http.formvalue("active_tab_selection") or ""
-    local allowed_tabs = selected_mode == "slowdns"
-        and { slowdns = true, update = true, log = true }
-        or { main = true, dns = true, config = true, update = true, log = true }
+    local allowed_tabs
+    if selected_mode == "slowdns" then
+        allowed_tabs = { slowdns = true, update = true, log = true }
+    elseif selected_mode == "udpcustom" then
+        allowed_tabs = { udpcustom = true, update = true, log = true }
+    else
+        allowed_tabs = { main = true, dns = true, config = true, update = true, log = true }
+    end
 
     if not allowed_tabs[active_tab] then
-        active_tab = selected_mode == "slowdns" and "slowdns" or "main"
+        if selected_mode == "slowdns" then
+            active_tab = "slowdns"
+        elseif selected_mode == "udpcustom" then
+            active_tab = "udpcustom"
+        else
+            active_tab = "main"
+        end
     end
 
     local page_url = luci.dispatcher.build_url("admin", "services", "passwall-ssh")
@@ -164,7 +226,8 @@ if active_profile_id and active_profile_id ~= "" then
 end
 
 local active_transport_mode = m.uci:get("passwall-ssh", "main", "transport_mode") or "ssh"
-local active_profile = active_transport_mode == "slowdns" and "SlowDNS" or ssh_profile_name
+local active_profile = active_transport_mode == "slowdns" and "SlowDNS" or
+    (active_transport_mode == "udpcustom" and "UDP Custom" or ssh_profile_name)
 
 local initial_service_state = fs.readfile("/tmp/etc/passwall-ssh.state") or ""
 initial_service_state = initial_service_state:gsub("%s+", "")
@@ -221,7 +284,15 @@ local top_sec = m:section(SimpleSection)
 local header_ui = top_sec:option(DummyValue, "_header")
 header_ui.rawhtml = true
 header_ui.cfgvalue = function()
-    local initial_mode = active_transport_mode == "slowdns" and "slowdns" or "ssh"
+    local initial_mode = active_transport_mode == "slowdns" and "slowdns" or
+        (active_transport_mode == "udpcustom" and "udpcustom" or "ssh")
+    local function uc(option, default)
+        local value = udpcustom_uci:get("passwall-ssh-udpcustom", "UDP-Custom", option)
+        if value == nil or value == "" then value = default or "" end
+        return slowdns_html_escape(value)
+    end
+    local udp_enabled = udpcustom_uci:get("passwall-ssh-udpcustom", "UDP-Custom", "enabled") or "0"
+    local udp_insecure = udpcustom_uci:get("passwall-ssh-udpcustom", "UDP-Custom", "allow_insecure") or "0"
     return [=[
     <style>
     .cbi-section-table { width: 100%; border-collapse: collapse; margin-top: 10px; background: transparent; border-radius: 4px; overflow: hidden; }
@@ -399,6 +470,20 @@ header_ui.cfgvalue = function()
     #slowdns-settings-panel input[type="text"],
     #slowdns-settings-panel input[type="password"],
     #slowdns-settings-panel select { width: 100%; max-width: 360px; box-sizing: border-box; }
+    #udpcustom-settings-panel .cbi-value { display: flex; align-items: flex-start; }
+    #udpcustom-settings-panel .cbi-value-title { width: 25%; min-width: 145px; }
+    #udpcustom-settings-panel .cbi-value-field { flex: 1; min-width: 0; }
+    #udpcustom-settings-panel input[type="text"],
+    #udpcustom-settings-panel input[type="password"],
+    #udpcustom-settings-panel input[type="number"] {
+        width: 100%; max-width: 360px; box-sizing: border-box;
+    }
+    #udpcustom-settings-panel .cbi-value-description { opacity: .7; margin-top: 4px; }
+    @media screen and (max-width: 600px) {
+        #udpcustom-settings-panel .cbi-value { display: block; }
+        #udpcustom-settings-panel .cbi-value-title { width: auto; display: block; margin-bottom: 5px; text-align: left; }
+        #udpcustom-settings-panel .cbi-value-field { margin-left: 0 !important; width: 100%; }
+    }
     .cbi-button-reset { display: none !important; }
     .slowdns-save-apply {
         min-width: 0; min-height: 0; padding: 6px 14px !important;
@@ -685,7 +770,7 @@ header_ui.cfgvalue = function()
             <input type="hidden" id="transport-mode-selection"
                 name="transport_mode_selection" value="]=] .. initial_mode .. [=[" />
             <input type="hidden" id="active-tab-selection"
-                name="active_tab_selection" value="]=] .. (initial_mode == "slowdns" and "slowdns" or "main") .. [=[" />
+                name="active_tab_selection" value="]=] .. (initial_mode == "slowdns" and "slowdns" or (initial_mode == "udpcustom" and "udpcustom" or "main")) .. [=[" />
         </div>
 
         <!-- TOOLBAR TABS -->
@@ -701,16 +786,104 @@ header_ui.cfgvalue = function()
             </ul>
         </div>
 
-        <!-- UDP Custom Container -->
+        <!-- UDP Custom Settings -->
         <div id="udpcustom-container" style="display: none;">
-            <div class="update-card udp-soon-card">
-                <div class="sleep-scene" aria-hidden="true">
-                    <span class="sleep-emoji">&#128564;</span>
-                    <span class="sleep-zzz z1">z</span>
-                    <span class="sleep-zzz z2">Z</span>
-                    <span class="sleep-zzz z3">Z</span>
+            <div class="update-card">
+                <div style="font-size:14px;font-weight:600;margin-bottom:8px;">HTTP Custom UDP / FastSSH</div>
+                <div id="udpcustom-settings-panel">
+                    <input type="hidden" name="udpcustom_form_submit" value="1" />
+
+                    <div class="cbi-value">
+                        <label class="cbi-value-title" for="udpcustom_enabled">Main Switch</label>
+                        <div class="cbi-value-field">
+                            <input type="checkbox" class="cbi-input-checkbox"
+                                id="udpcustom_enabled" name="udpcustom_enabled" value="1"]=] ..
+                                (udp_enabled == "1" and ' checked="checked"' or "") .. [=[ />
+                        </div>
+                    </div>
+
+                    <div class="cbi-value">
+                        <label class="cbi-value-title" for="udpcustom_server">Server :</label>
+                        <div class="cbi-value-field">
+                            <input type="text" class="cbi-input-text" id="udpcustom_server"
+                                name="udpcustom_server" value="]=] .. uc("server") .. [=["
+                                placeholder="Server IP atau hostname" autocomplete="off" />
+                        </div>
+                    </div>
+
+                    <div class="cbi-value">
+                        <label class="cbi-value-title" for="udpcustom_ports">Port :</label>
+                        <div class="cbi-value-field">
+                            <input type="text" class="cbi-input-text" id="udpcustom_ports"
+                                name="udpcustom_ports" value="]=] .. uc("ports", "1-65535") .. [=["
+                                placeholder="1-65535" autocomplete="off" />
+                            <div class="cbi-value-description">Satu port, daftar port dipisahkan koma, atau rentang seperti 1-65535.</div>
+                        </div>
+                    </div>
+
+                    <div class="cbi-value">
+                        <label class="cbi-value-title" for="udpcustom_sni">SNI :</label>
+                        <div class="cbi-value-field">
+                            <input type="text" class="cbi-input-text" id="udpcustom_sni"
+                                name="udpcustom_sni" value="]=] .. uc("sni") .. [=["
+                                placeholder="Opsional - kosongkan untuk memakai Server" autocomplete="off" />
+                        </div>
+                    </div>
+
+                    <div class="cbi-value">
+                        <label class="cbi-value-title" for="udpcustom_allow_insecure">Allow Insecure</label>
+                        <div class="cbi-value-field">
+                            <input type="checkbox" class="cbi-input-checkbox"
+                                id="udpcustom_allow_insecure" name="udpcustom_allow_insecure" value="1"]=] ..
+                                (udp_insecure == "1" and ' checked="checked"' or "") .. [=[ />
+                        </div>
+                    </div>
+
+                    <div class="cbi-value">
+                        <label class="cbi-value-title" for="udpcustom_username">Username :</label>
+                        <div class="cbi-value-field">
+                            <input type="text" class="cbi-input-text" id="udpcustom_username"
+                                name="udpcustom_username" value="]=] .. uc("username") .. [=["
+                                autocomplete="off" />
+                        </div>
+                    </div>
+
+                    <div class="cbi-value">
+                        <label class="cbi-value-title" for="udpcustom_password">Password :</label>
+                        <div class="cbi-value-field">
+                            <input type="password" class="cbi-input-text" id="udpcustom_password"
+                                name="udpcustom_password" value="" autocomplete="new-password"
+                                placeholder="Kosongkan untuk memakai password tersimpan" />
+                        </div>
+                    </div>
+
+                    <div class="cbi-value">
+                        <label class="cbi-value-title" for="udpcustom_send_bps">Send Limit (B/s) :</label>
+                        <div class="cbi-value-field">
+                            <input type="number" class="cbi-input-text" id="udpcustom_send_bps"
+                                name="udpcustom_send_bps" min="0" step="1"
+                                value="]=] .. uc("send_bps", "10000000") .. [=[" />
+                        </div>
+                    </div>
+
+                    <div class="cbi-value">
+                        <label class="cbi-value-title" for="udpcustom_recv_bps">Receive Limit (B/s) :</label>
+                        <div class="cbi-value-field">
+                            <input type="number" class="cbi-input-text" id="udpcustom_recv_bps"
+                                name="udpcustom_recv_bps" min="0" step="1"
+                                value="]=] .. uc("recv_bps", "10000000") .. [=[" />
+                        </div>
+                    </div>
+
+                    <div class="cbi-value-description" style="margin-top:12px;">
+                        SOCKS5 lokal: <strong>127.0.0.1:1080</strong>. Tahap ini menjalankan core dan SOCKS5 lokal; routing TUN router belum diaktifkan.
+                    </div>
+
+                    <div class="save-apply-wrapper">
+                        <button type="button" class="cbi-button cbi-button-apply slowdns-save-apply"
+                            onclick="cbi_submit(this, 'custom_save_apply')">Save &amp; Apply</button>
+                    </div>
                 </div>
-                <div class="udp-soon-text">Coming Soon...</div>
             </div>
         </div>
 
