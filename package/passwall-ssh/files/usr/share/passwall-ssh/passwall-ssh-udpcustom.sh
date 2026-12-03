@@ -2,7 +2,7 @@
 set -eu
 
 UCI_PACKAGE="passwall-ssh-udpcustom"
-UCI_SECTION="udp_custom"
+UCI_SECTION="UDP-Custom"
 UDP_BIN="/usr/bin/udp-custom"
 ROUTING_SCRIPT="/usr/share/passwall-ssh/passwall-ssh.sh"
 RUN_DIR="/var/run/passwall-ssh-udpcustom"
@@ -229,15 +229,15 @@ write_runtime_config() {
     PASSWORD=$(uci_value password)
     SEND_BPS=$(uci_value send_bps)
     RECV_BPS=$(uci_value recv_bps)
-	RECEIVE_WINDOW_MIB=$(uci_value receive_window_mib)
+    RECEIVE_WINDOW_MIB=$(uci_value receive_window_mib)
     UDP_IDLE_TIMEOUT_SEC=$(uci_value udp_idle_timeout_sec)
     DISABLE_PMTUD=$(uci_value disable_pmtud)
 
     [ -n "$PORTS" ] || PORTS="1-65535"
     [ -n "$ALLOW_INSECURE" ] || ALLOW_INSECURE="0"
-    [ -n "$SEND_BPS" ] || SEND_BPS="60000000"
-    [ -n "$RECV_BPS" ] || RECV_BPS="20000000"
-	[ -n "$RECEIVE_WINDOW_MIB" ] || RECEIVE_WINDOW_MIB="2"
+    [ -n "$SEND_BPS" ] || SEND_BPS="6250000"
+    [ -n "$RECV_BPS" ] || RECV_BPS="1250000"
+    [ -n "$RECEIVE_WINDOW_MIB" ] || RECEIVE_WINDOW_MIB="2"
     [ -n "$UDP_IDLE_TIMEOUT_SEC" ] || UDP_IDLE_TIMEOUT_SEC="30"
     [ -n "$DISABLE_PMTUD" ] || DISABLE_PMTUD="0"
 
@@ -245,7 +245,7 @@ write_runtime_config() {
         log_error "Server is required."
         return 1
     }
-    printf '%s\n' "$SERVER" |
+    printf '%s\\n' "$SERVER" |
         grep -Eq '^[A-Za-z0-9][A-Za-z0-9.-]*$' || {
             log_error "Server contains unsupported characters."
             return 1
@@ -255,7 +255,7 @@ write_runtime_config() {
         return 1
     }
     if [ -n "$SNI" ]; then
-        printf '%s\n' "$SNI" |
+        printf '%s\\n' "$SNI" |
             grep -Eq '^[A-Za-z0-9][A-Za-z0-9.-]*$' || {
                 log_error "SNI contains unsupported characters."
                 return 1
@@ -295,33 +295,49 @@ write_runtime_config() {
         return 1
     }
 
-    {
-        printf 'server=%s\n' "$SERVER"
-        printf 'ports=%s\n' "$PORTS"
-        printf 'sni=%s\n' "$SNI"
-        printf 'allow_insecure=%s\n' "$ALLOW_INSECURE"
-        printf 'username=%s\n' "$USERNAME"
-        printf 'password=%s\n' "$PASSWORD"
-        printf 'socks5_listen=127.0.0.1:1080\n'
-        printf 'send_bps=%s\n' "$SEND_BPS"
-        printf 'recv_bps=%s\n' "$RECV_BPS"
-	
-	case "$DISABLE_PMTUD" in
-        1|true|TRUE|yes|YES) DISABLE_PMTUD="true" ;;
-        *) DISABLE_PMTUD="false" ;;
+    case "$RECEIVE_WINDOW_MIB" in
+        1|2|3|4) ;;
+        *)
+            log_error "Receive window must be between 1 and 4 MiB."
+            return 1
+            ;;
     esac
 
-    # Write advanced keys only if supported by the installed /usr/bin/udp-custom binary.
-    if grep -qF "receive_window_mib" "$UDP_BIN" 2>/dev/null; then
-        valid_rate "$RECEIVE_WINDOW_MIB" && printf 'receive_window_mib=%s\n' "$RECEIVE_WINDOW_MIB"
-    fi
-    if grep -qF "udp_idle_timeout_sec" "$UDP_BIN" 2>/dev/null; then
-        valid_rate "$UDP_IDLE_TIMEOUT_SEC" && printf 'udp_idle_timeout_sec=%s\n' "$UDP_IDLE_TIMEOUT_SEC"
-    fi
-    if grep -qF "disable_pmtud" "$UDP_BIN" 2>/dev/null; then
-        printf 'disable_pmtud=%s\n' "$DISABLE_PMTUD"
-    fi
-	
+    case "$UDP_IDLE_TIMEOUT_SEC" in
+        ""|*[!0-9]*)
+            log_error "UDP idle timeout must be between 30 and 300 seconds."
+            return 1
+            ;;
+        *)
+            if [ "$UDP_IDLE_TIMEOUT_SEC" -lt 30 ] || [ "$UDP_IDLE_TIMEOUT_SEC" -gt 300 ]; then
+                log_error "UDP idle timeout must be between 30 and 300 seconds."
+                return 1
+            fi
+            ;;
+    esac
+
+    case "$DISABLE_PMTUD" in
+        1|true|TRUE|yes|YES) DISABLE_PMTUD="true" ;;
+        0|false|FALSE|no|NO|"") DISABLE_PMTUD="false" ;;
+        *)
+            log_error "Disable Path MTU Discovery must be enabled or disabled."
+            return 1
+            ;;
+    esac
+
+    {
+        printf 'server=%s\\n' "$SERVER"
+        printf 'ports=%s\\n' "$PORTS"
+        printf 'sni=%s\\n' "$SNI"
+        printf 'allow_insecure=%s\\n' "$ALLOW_INSECURE"
+        printf 'username=%s\\n' "$USERNAME"
+        printf 'password=%s\\n' "$PASSWORD"
+        printf 'socks5_listen=127.0.0.1:1080\\n'
+        printf 'send_bps=%s\\n' "$SEND_BPS"
+        printf 'recv_bps=%s\\n' "$RECV_BPS"
+        printf 'receive_window_mib=%s\\n' "$RECEIVE_WINDOW_MIB"
+        printf 'udp_idle_timeout_sec=%s\\n' "$UDP_IDLE_TIMEOUT_SEC"
+        printf 'disable_pmtud=%s\\n' "$DISABLE_PMTUD"
     } > "$CONFIG_FILE.tmp"
 
     chmod 600 "$CONFIG_FILE.tmp"
