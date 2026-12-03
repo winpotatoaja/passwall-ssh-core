@@ -405,11 +405,19 @@ static void s5_flush_udp(struct s5_udp_assoc*ua){
     }
 }
 int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,volatile sig_atomic_t*stop,char*error,size_t cap){
-    struct s5_tcp_peer peers[S5_MAX_TCP];struct s5_udp_assoc ua;int listener,quic_fd;size_t i;
+    struct s5_tcp_peer peers[S5_MAX_TCP];
+    struct s5_udp_assoc uas[S5_MAX_UDP_ASSOC];
+    int listener,quic_fd;size_t i;
     struct s5_io_stats io_stats;
     uint64_t stats_start_ms,next_stats_ms;
     if(!client||!address){s5_error(error,cap,"Hysteria client and SOCKS5 listen address are required");return-1;}
-    memset(peers,0,sizeof(peers));for(i=0;i<S5_MAX_TCP;i++)peers[i].fd=-1;memset(&ua,0,sizeof(ua));ua.control_fd=-1;ua.relay_fd=-1;
+    memset(peers,0,sizeof(peers));
+    for(i=0;i<S5_MAX_TCP;i++)peers[i].fd=-1;
+    memset(uas,0,sizeof(uas));
+    for(i=0;i<S5_MAX_UDP_ASSOC;i++){
+        uas[i].control_fd=-1;
+        uas[i].relay_fd=-1;
+    }
     memset(&io_stats,0,sizeof(io_stats));
     quic_fd=udpc_hysteria_get_poll_fd(client);
     if(quic_fd<0){s5_error(error,cap,"Hysteria QUIC UDP socket is unavailable");return-1;}
@@ -418,14 +426,18 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
     next_stats_ms=stats_start_ms+S5_QUIC_STATS_INTERVAL_MS;
     printf("SOCKS5 listening on %s (no local authentication; loopback is recommended)\n",address);fflush(stdout);
     while(!stop||!*stop){
-        struct pollfd fds[3+2+S5_MAX_TCP];struct{int kind;size_t idx;}map[3+2+S5_MAX_TCP];nfds_t nf=0;int pr;
+        struct pollfd fds[2+2*S5_MAX_UDP_ASSOC+S5_MAX_TCP];
+        struct{int kind;size_t idx;}map[2+2*S5_MAX_UDP_ASSOC+S5_MAX_TCP];
+        nfds_t nf=0;int pr;
         uint64_t poll_start_ns,poll_end_ns;
         io_stats.loop_iterations++;
         fds[nf]=(struct pollfd){listener,POLLIN,0};map[nf].kind=1;map[nf].idx=0;nf++;
         /* Wake immediately when QUIC UDP packets arrive; do not wait for the 10 ms tick. */
         fds[nf]=(struct pollfd){quic_fd,POLLIN,0};map[nf].kind=5;map[nf].idx=0;nf++;
-        if(ua.active){fds[nf]=(struct pollfd){ua.control_fd,POLLIN,0};map[nf].kind=2;map[nf].idx=0;nf++;
-            fds[nf]=(struct pollfd){ua.relay_fd,POLLIN,0};map[nf].kind=3;map[nf].idx=0;nf++;}
+        for(i=0;i<S5_MAX_UDP_ASSOC;i++)if(uas[i].active){
+            fds[nf]=(struct pollfd){uas[i].control_fd,POLLIN,0};map[nf].kind=2;map[nf].idx=i;nf++;
+            fds[nf]=(struct pollfd){uas[i].relay_fd,POLLIN,0};map[nf].kind=3;map[nf].idx=i;nf++;
+        }
         for(i=0;i<S5_MAX_TCP;i++)if(peers[i].active){short ev=peers[i].local_eof?0:POLLIN;if(peers[i].pending_off<peers[i].pending_len)ev|=POLLOUT;
             fds[nf]=(struct pollfd){peers[i].fd,ev,0};map[nf].kind=4;map[nf].idx=i;nf++;}
         poll_start_ns=s5_monotonic_ns();
@@ -436,9 +448,21 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
         else if(pr==0)io_stats.poll_timeouts++;
         if(pr<0&&errno!=EINTR){if(error&&cap)snprintf(error,cap,"poll SOCKS5: %s",strerror(errno));break;}
         if(pr>0)for(nfds_t k=0;k<nf;k++){if(!fds[k].revents)continue;
-            if(map[k].kind==1&&(fds[k].revents&POLLIN)){struct sockaddr_storage peer;socklen_t pl=sizeof(peer);int fd=accept(listener,(struct sockaddr*)&peer,&pl);if(fd>=0)(void)s5_accept_socks(client,fd,peers,&ua,error,cap);}
-            else if(map[k].kind==2&&ua.active&&(fds[k].revents&(POLLIN|POLLHUP|POLLERR))){uint8_t d[64];ssize_t n=recv(ua.control_fd,d,sizeof(d),0);if(n<=0)s5_drop_udp(&ua);}
-            else if(map[k].kind==3&&ua.active&&(fds[k].revents&POLLIN))s5_process_udp(client,&ua);
+            if(map[k].kind==1&&(fds[k].revents&POLLIN)){
+                struct sockaddr_storage peer;socklen_t pl=sizeof(peer);
+                int fd=accept(listener,(struct sockaddr*)&peer,&pl);
+                if(fd>=0)(void)s5_accept_socks(client,fd,peers,uas,error,cap);
+            }
+            else if(map[k].kind==2&&map[k].idx<S5_MAX_UDP_ASSOC&&
+                    uas[map[k].idx].active&&
+                    (fds[k].revents&(POLLIN|POLLHUP|POLLERR))){
+                struct s5_udp_assoc *ua=&uas[map[k].idx];
+                uint8_t d[64];ssize_t n=recv(ua->control_fd,d,sizeof(d),0);
+                if(n<=0)s5_drop_udp(ua);
+            }
+            else if(map[k].kind==3&&map[k].idx<S5_MAX_UDP_ASSOC&&
+                    uas[map[k].idx].active&&(fds[k].revents&POLLIN))
+                s5_process_udp(&uas[map[k].idx]);
             else if(map[k].kind==5&&(fds[k].revents&(POLLIN|POLLERR|POLLHUP))){/* QUIC is drained by udpc_hysteria_poll below. */}
             else if(map[k].kind==4){struct s5_tcp_peer*p=&peers[map[k].idx];if(!p->active)continue;
                 if(fds[k].revents&POLLOUT){
@@ -477,7 +501,8 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
                 if(p->active&&(fds[k].revents&(POLLERR|POLLNVAL)))s5_drop_peer(p);}
         }
         if(udpc_hysteria_poll(client,0,error,cap)){if(error&&cap)fprintf(stderr,"SOCKS5 QUIC pump: %s\n",error);break;}
-        s5_flush_udp(client,&ua);
+        for(i=0;i<S5_MAX_UDP_ASSOC;i++)
+            if(uas[i].active)s5_flush_udp(&uas[i]);
         for(i=0;i<S5_MAX_TCP;i++)if(peers[i].active){struct s5_tcp_peer*p=&peers[i];
             if(p->pending_len==p->pending_off){size_t got=0;int eof=0;if(udpc_hysteria_tcp_read_available(p->stream,p->pending,sizeof(p->pending),&got,&eof,error,cap)){s5_drop_peer(p);continue;}p->pending_off=0;p->pending_len=got;
                 if(got>0){io_stats.quic_to_socks_bytes+=(uint64_t)got;p->pending_since_ns=s5_monotonic_ns();s5_update_pending_peak(&io_stats,peers);}
@@ -493,7 +518,9 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
         }
     }
     s5_log_quic_stats(client,stats_start_ms,"final",&io_stats,peers);
-    close(listener);for(i=0;i<S5_MAX_TCP;i++)s5_drop_peer(&peers[i]);s5_drop_udp(&ua);
+    close(listener);
+    for(i=0;i<S5_MAX_TCP;i++)s5_drop_peer(&peers[i]);
+    for(i=0;i<S5_MAX_UDP_ASSOC;i++)s5_drop_udp(&uas[i]);
     if(error&&cap)error[0]=0;
     return 0;
 }
