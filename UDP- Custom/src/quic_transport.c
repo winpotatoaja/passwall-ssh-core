@@ -1679,6 +1679,12 @@ fail:
     return -1;
 }
 
+uint32_t udpc_hysteria_udp_session_id(
+    const struct udpc_hysteria_udp_session *session)
+{
+    return session && !session->user_closed ? session->session_id : 0;
+}
+
 void udpc_hysteria_udp_session_close(
     struct udpc_hysteria_udp_session *session)
 {
