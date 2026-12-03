@@ -147,7 +147,8 @@ m.on_before_save = function(self)
             if not mbps or mbps ~= math.floor(mbps) or mbps < 1 or mbps > 10000 then
                 mbps = default_mbps
             end
-            return string.format("%.0f", mbps * 1000000)
+            -- Hysteria's rate fields are bytes/second: 1 Mbps = 125,000 B/s.
+            return string.format("%.0f", mbps * 125000)
         end
 
         local udp_values = {
@@ -312,8 +313,8 @@ header_ui.cfgvalue = function()
     end
     local function uc_speed_mbps(option, default_mbps)
         local bps = tonumber(udpcustom_uci:get("passwall-ssh-udpcustom", "UDP-Custom", option))
-        if not bps then bps = default_mbps * 1000000 end
-        return tostring(math.floor((bps + 500000) / 1000000))
+        if not bps then bps = default_mbps * 125000 end
+        return tostring(math.floor((bps * 8 + 500000) / 1000000))
     end
     local udp_upload_mbps = uc_speed_mbps("send_bps", 50)
     local udp_download_mbps = uc_speed_mbps("recv_bps", 10)
