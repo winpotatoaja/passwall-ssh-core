@@ -413,7 +413,6 @@ static void free_tcp_stream(struct udpc_hysteria_tcp_stream *stream)
     if (stream == NULL) return;
     free_tcp_tx_chunks(stream);
     free(stream->rx_data);
-    free(stream->open_request);
     free(stream);
 }
 
@@ -2390,6 +2389,7 @@ int udpc_hysteria_tcp_open_start(
 {
     struct quic_runtime *rt;
     struct udpc_hysteria_tcp_stream *stream;
+    struct udpc_tcp_tx_chunk *request_chunk;
     uint8_t *request;
     size_t host_len, request_len, request_cap;
 
@@ -2434,10 +2434,23 @@ int udpc_hysteria_tcp_open_start(
         set_error(error, error_cap, "allocate Hysteria TCP stream state");
         return -1;
     }
+    request_chunk = (struct udpc_tcp_tx_chunk *)calloc(1, sizeof(*request_chunk));
+    if (request_chunk == NULL) {
+        free(request);
+        free(stream);
+        set_error(error, error_cap, "allocate Hysteria TCP CONNECT ACK state");
+        return -1;
+    }
+    request_chunk->data = request;
+    request_chunk->len = request_len;
+    request_chunk->offset = 0;
 
     stream->rt = rt;
     stream->stream_id = -1;
     stream->opening = 1;
+    stream->tx_head = request_chunk;
+    stream->tx_tail = request_chunk;
+    stream->tx_next_offset = request_len;
     stream->open_request = request;
     stream->open_request_len = request_len;
     stream->open_deadline_ns = monotonic_ns() +
@@ -2507,6 +2520,10 @@ int udpc_hysteria_tcp_open_progress(
     }
 
     /* Queue the small CONNECT request incrementally; do not wait for flow control. */
+    if (stream->open_request != NULL && stream->quic_closed) {
+        set_error(error, error_cap, "QUIC closed the Hysteria TCP stream while sending CONNECT");
+        return -1;
+    }
     if (stream->open_request != NULL) {
         uint8_t *packet = (uint8_t *)malloc(UDPC_QUIC_MAX_PACKET);
         ngtcp2_pkt_info pi;
@@ -2548,6 +2565,7 @@ int udpc_hysteria_tcp_open_progress(
                 return -1;
             }
             stream->open_request_off += (size_t)accepted;
+            stream->tx_next_offset += (uint64_t)accepted;
         }
         if (nwrite > 0) {
             if (send_quic_packet(rt, packet, (size_t)nwrite, error, error_cap) != 0) {
@@ -2559,7 +2577,7 @@ int udpc_hysteria_tcp_open_progress(
         free(packet);
 
         if (stream->open_request_off == stream->open_request_len) {
-            free(stream->open_request);
+            /* The ACK-tracked tx chunk owns this buffer until QUIC acknowledges it. */
             stream->open_request = NULL;
             stream->open_request_len = 0;
             stream->open_request_off = 0;
