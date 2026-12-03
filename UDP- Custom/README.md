@@ -23,7 +23,13 @@ are from the BenQ OpenWrt test VM. They are not a physical MT7621 pass.
 - GnuTLS TLS 1.3, mandatory ALPN h3, Auto-SNI input, normal certificate
   validation, and explicit Allow Insecure behavior.
 - ngtcp2 QUIC v1 client, UDP port hopping, XPlus packet wrapping, timers,
-  QUIC stream receive handling, and 12-second keepalive.
+  configurable QUIC idle timeout, and keepalive based on the negotiated
+  client/server idle timeout.
+- Configurable TCP receive flow control: 1-4 MiB per stream, with the
+  connection-level window automatically set to four times the per-stream
+  value (default 2 MiB per stream / 8 MiB per connection).
+- Optional Path MTU Discovery disable switch; when enabled, QUIC transmit
+  packets use a conservative 1200-byte UDP payload ceiling.
 - Native ClientHello on the first bidirectional stream with separate username
   and password fields, followed by the second UDP association stream.
 - Outbound Hysteria UDP DATAGRAM frames using the negotiated peer
@@ -49,7 +55,9 @@ From this directory:
 
 For the live DNS probe, set HC_UDP_SERVER, HC_UDP_PORTS, HC_UDP_USERNAME,
 HC_UDP_PASSWORD, HC_UDP_ALLOW_INSECURE=true, optional HC_UDP_SNI,
-HC_UDP_SEND_BPS, and HC_UDP_RECV_BPS. Then run:
+HC_UDP_SEND_BPS, and HC_UDP_RECV_BPS. The standalone SOCKS5 runtime config
+also accepts receive_window_mib (1-4, default 2), udp_idle_timeout_sec
+(30-300, default 30), and disable_pmtud (true/false, default false). Then run:
 
     .build/udpc-hysteria-dns
 
