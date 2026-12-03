@@ -339,12 +339,14 @@ static struct udpc_hysteria_udp_session *find_udp_session(
 }
 
 static struct udpc_hysteria_udp_session *find_udp_session_id(
-    struct quic_runtime *rt, uint32_t session_id)
+    struct quic_runtime *rt, uint32_t session_id,
+    const struct udpc_hysteria_udp_session *exclude)
 {
     struct udpc_hysteria_udp_session *session;
     for (session = rt ? rt->udp_sessions : NULL;
          session != NULL; session = session->next)
-        if (!session->user_closed && session->session_id == session_id)
+        if (session != exclude && !session->user_closed &&
+            session->session_id == session_id)
             return session;
     return NULL;
 }
@@ -1001,7 +1003,7 @@ static int receive_quic_packet(struct quic_runtime *rt, char *error, size_t erro
                     (unsigned long long)ccerr->frame_type,
                     reason_len,
                     ccerr->reason != NULL ? (const char *)ccerr->reason : "",
-                    rt->control_rx_len, rt->udp_rx_len,
+                    rt->control_rx_len, 0u,
                     rt->control_tx_accepted, rt->udp_tx_accepted,
                     (unsigned long long)rt->tx_packets,
                     (unsigned long long)rt->rx_packets);
@@ -1161,7 +1163,6 @@ static int prepare_runtime(struct quic_runtime *rt,
     rt->disable_pmtud = disable_pmtud;
     rt->phase = "QUIC handshake";
     rt->control_stream_id = -1;
-    rt->udp_stream_id = -1;
 
     server_name = (config->server_name != NULL && config->server_name[0] != '\0')
                     ? config->server_name : config->server_host;
@@ -1507,7 +1508,7 @@ int udpc_hysteria_udp_session_open(
         udpc_hysteria_udp_session_close(session);
         return -1;
     }
-    if (find_udp_session_id(rt, association.session_id) != NULL) {
+    if (find_udp_session_id(rt, association.session_id, session) != NULL) {
         set_error(error, error_cap,
                   "Hysteria server reused an active UDP Session ID");
         udpc_hysteria_udp_session_close(session);
@@ -1676,6 +1677,28 @@ fail:
     cleanup_runtime(rt);
     free(client);
     return -1;
+}
+
+void udpc_hysteria_udp_session_close(
+    struct udpc_hysteria_udp_session *session)
+{
+    struct quic_runtime *rt;
+    int64_t stream_id;
+
+    if (session == NULL || session->user_closed) return;
+    rt = session->rt;
+    session->user_closed = 1;
+    stream_id = session->stream_id;
+
+    if (rt != NULL && rt->conn != NULL && !session->stream_closed) {
+        (void)ngtcp2_conn_shutdown_stream(
+            rt->conn, 0, stream_id, UDPC_UDP_SESSION_CLOSE_ERROR);
+        (void)flush_quic_packets(rt, NULL, 0);
+    }
+    if (rt != NULL)
+        unlink_udp_session(rt, session);
+    else
+        free_udp_session(session);
 }
 
 void udpc_hysteria_close(struct udpc_hysteria_client *client)
