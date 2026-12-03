@@ -117,13 +117,13 @@ int main(void)
     config.password = env_or_default("HC_UDP_PASSWORD", "");
     config.max_udp_datagram_wire_size = 500u;
     if (raw_echo && (configured_echo_host == NULL ||
-                     configured_echo_host[0] == '\\0')) {
-        fprintf(stderr, "FAIL: HC_UDP_ECHO_HOST is required when HC_UDP_ECHO_RAW=true\\n");
+                     configured_echo_host[0] == '\0')) {
+        fprintf(stderr, "FAIL: HC_UDP_ECHO_HOST is required when HC_UDP_ECHO_RAW=true\n");
         return 2;
     }
     if (read_u64_env("HC_UDP_ECHO_PORT", 2444u, &echo_port_value) != 0 ||
         echo_port_value == 0 || echo_port_value > UINT16_MAX) {
-        fprintf(stderr, "FAIL: HC_UDP_ECHO_PORT must be between 1 and 65535\\n");
+        fprintf(stderr, "FAIL: HC_UDP_ECHO_PORT must be between 1 and 65535\n");
         return 2;
     }
     echo_port = (uint16_t)echo_port_value;
