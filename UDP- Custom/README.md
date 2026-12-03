@@ -40,7 +40,14 @@ are from the BenQ OpenWrt test VM. They are not a physical MT7621 pass.
 - A public UDP echo diagnostic comparing the Go reference with C using deterministic printable-ASCII payloads.
 - A configurable Hysteria UDP wire-size cap for controlled fragmentation tests; zero retains the conservative default cap.
 - Native Hysteria TCP forwarding on independent QUIC bidirectional streams, with bounded receive buffering, ACK-owned send buffers, and a write-side FIN API.
-- Native no-auth SOCKS5 TCP CONNECT and UDP ASSOCIATE frontend, sharing one QUIC session and event loop.
+- Native no-auth SOCKS5 TCP CONNECT and multi-UDP-ASSOCIATE frontend, sharing one QUIC connection and event loop.
+- Up to 64 active local UDP associations, each backed by a dedicated Hysteria UDP
+  request stream and server-issued SessionID. Incoming QUIC DATAGRAM frames are
+  demultiplexed by SessionID; closing one SOCKS5 control connection closes only
+  its matching Hysteria UDP stream.
+- Bounded shared QUIC DATAGRAM receive queue with per-session fragment
+  reassembly, unknown-session filtering, and queued-datagram cleanup when a
+  local association closes.
 
 ## Build and test
 
@@ -87,11 +94,20 @@ https://www.rfc-editor.org/rfc/rfc7830.html.
 
 ## SOCKS5 behavior and validation scope
 
-The C SOCKS5 frontend supports no-auth TCP CONNECT and one active UDP ASSOCIATE
-per QUIC client. TCP peers use separate Hysteria bidirectional streams, while
-UDP packets use QUIC DATAGRAM. The local UDP relay binds to the TCP connection's
-local interface and accepts only a client source IP matching the SOCKS5 control
-peer. SOCKS5 UDP fragmentation (FRAG != 0) is rejected.
+The C SOCKS5 frontend supports no-auth TCP CONNECT and up to 64 concurrent UDP
+ASSOCIATE sessions per QUIC client. Each local association has its own UDP
+relay socket, TCP control connection, Hysteria bidirectional request stream,
+and server-issued SessionID. All associations share the same authenticated QUIC
+connection; inbound QUIC DATAGRAM frames are routed by SessionID so simultaneous
+DNS, STUN/WebRTC, and other UDP flows cannot consume one another's replies.
+Closing one SOCKS5 control connection closes only its corresponding Hysteria
+UDP stream and purges queued datagrams for that SessionID. The local UDP relay
+binds to the TCP connection's local interface and accepts only the first UDP
+client source port from the control peer's IP. SOCKS5 UDP fragmentation
+(FRAG != 0) is rejected. The native live UDP integration test opens two
+associations simultaneously, verifies concurrent DNS and STUN replies in
+reverse receive order, then closes one association and confirms the other
+continues to work.
 
 The Go reference implementation has separate live DNS, NTP, and STUN coverage.
 The native C implementation has live TCP forwarding, SOCKS5 CONNECT, UDP
