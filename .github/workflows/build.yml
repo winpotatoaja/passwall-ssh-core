@@ -19,12 +19,12 @@ jobs:
       - name: Checkout selected packaging branch
         uses: actions/checkout@v4
 
-      - name: Require Passwall-SSH-Public branch
+      - name: Require main or Passwall-SSH-CORE branch
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_REF_NAME" != "Passwall-SSH-CORE" ]]; then
-            echo "::error::Pilih branch Passwall-SSH-CORE pada menu Branch sebelum menjalankan build."
+          if [[ "$GITHUB_REF_NAME" != "main" && "$GITHUB_REF_NAME" != "Passwall-SSH-CORE" ]]; then
+            echo "::error::Pilih branch main atau Passwall-SSH-CORE pada menu Branch sebelum menjalankan build."
             exit 1
           fi
 
