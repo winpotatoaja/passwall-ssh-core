@@ -70,35 +70,46 @@ jobs:
           mv "$SDK_DIR" sdk
           test -x sdk/staging_dir/host/bin/apk
 
-      - name: Extract the existing core APK into the x86_64 runtime tree
+      - name: Parse the APK v3 artifact and copy its runtime files
         shell: bash
         run: |
           set -euo pipefail
           ARTIFACT_APK="/tmp/udp-custom-artifact/udp-custom-0.1.0-r1.apk"
-          ARTIFACT_BIN="/tmp/udp-custom-artifact/udp-custom"
           test -s "$ARTIFACT_APK"
-          test -x "$ARTIFACT_BIN"
 
           EXTRACT_DIR="/tmp/udp-custom-apk"
+          TAR_FILE="/tmp/udp-custom-apk.tar"
           RUNTIME_DIR="$GITHUB_WORKSPACE/CORE/openwrt/25.12.5/x86_64/usr"
           mkdir -p "$EXTRACT_DIR" "$RUNTIME_DIR/bin" "$RUNTIME_DIR/lib"
-          APK_TOOL="$GITHUB_WORKSPACE/sdk/staging_dir/host/bin/apk"
-          "$APK_TOOL" extract --no-chown --destination "$EXTRACT_DIR" "$ARTIFACT_APK"
 
-          echo "Extracted UDP Custom APK tree:"
-          find "$EXTRACT_DIR" -maxdepth 7 -print | sort
-          test -d "$EXTRACT_DIR"
+          ADUMPK_COMMIT="8b2502314b06a41f497c4340639f923a1b670911"
+          ADUMPK_BLOB="bb46321f5dd77148868a17c1e183bcfbceaad34e"
+          curl -fL --retry 3 --connect-timeout 20 \
+            "https://raw.githubusercontent.com/7Ji/adumpk/$ADUMPK_COMMIT/adumpk.py" \
+            -o /tmp/adumpk.py
+          ACTUAL_BLOB="$(git hash-object /tmp/adumpk.py)"
+          test "$ACTUAL_BLOB" = "$ADUMPK_BLOB"
 
-          cp "$ARTIFACT_BIN" "$RUNTIME_DIR/bin/udp-custom"
+          # OpenWrt 25.12 APK v3 uses the ADB container format (ADBd), not tar.
+          # adumpk converts the package's actual file payload into a rootfs tar.
+          python3 /tmp/adumpk.py --log fatal --tar "$TAR_FILE" "$ARTIFACT_APK"
+          test -s "$TAR_FILE"
+          tar --no-same-owner -xf "$TAR_FILE" -C "$EXTRACT_DIR"
+
+          echo "APK payload files:"
+          find "$EXTRACT_DIR" -maxdepth 6 -print | sort
+          test -x "$EXTRACT_DIR/usr/bin/udp-custom"
+
+          cp "$EXTRACT_DIR/usr/bin/udp-custom" "$RUNTIME_DIR/bin/udp-custom"
           chmod 0755 "$RUNTIME_DIR/bin/udp-custom"
 
           mapfile -t NGTCP2_FILES < <(
-            find "$EXTRACT_DIR" \( -type f -o -type l \) \
+            find "$EXTRACT_DIR/usr/lib" \( -type f -o -type l \) \
               -name 'libngtcp2*.so*' -print
           )
           if [[ "${#NGTCP2_FILES[@]}" -eq 0 ]]; then
-            echo "::error::The UDP Custom APK did not expose any libngtcp2 shared libraries."
-            find "$EXTRACT_DIR" -maxdepth 6 -print | sort
+            echo "::error::APK v3 payload has no libngtcp2 runtime files under usr/lib."
+            find "$EXTRACT_DIR/usr/lib" -maxdepth 3 -print | sort
             false
           fi
 
@@ -106,18 +117,6 @@ jobs:
             cp -a "$library" "$RUNTIME_DIR/lib/"
           done
 
-          if [[ ! -e "$RUNTIME_DIR/lib/libngtcp2.so.16" ]]; then
-            candidate="$(find "$RUNTIME_DIR/lib" -maxdepth 1 -type f -name 'libngtcp2.so.16.*' -print -quit)"
-            test -n "$candidate"
-            ln -s "$(basename "$candidate")" "$RUNTIME_DIR/lib/libngtcp2.so.16"
-          fi
-          if [[ ! -e "$RUNTIME_DIR/lib/libngtcp2_crypto_gnutls.so.8" ]]; then
-            candidate="$(find "$RUNTIME_DIR/lib" -maxdepth 1 -type f -name 'libngtcp2_crypto_gnutls.so.8.*' -print -quit)"
-            test -n "$candidate"
-            ln -s "$(basename "$candidate")" "$RUNTIME_DIR/lib/libngtcp2_crypto_gnutls.so.8"
-          fi
-
-          test -s "$RUNTIME_DIR/bin/udp-custom"
           test -e "$RUNTIME_DIR/lib/libngtcp2.so.16"
           test -e "$RUNTIME_DIR/lib/libngtcp2_crypto_gnutls.so.8"
           readelf -h "$RUNTIME_DIR/bin/udp-custom" | grep -Fq 'Advanced Micro Devices X86-64'
