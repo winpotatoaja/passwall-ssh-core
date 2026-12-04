@@ -99,7 +99,6 @@ struct udpc_hysteria_tcp_stream {
 #define UDPC_QUIC_DATAGRAM_FRAME_HEADER 3u
 #define UDPC_DATAGRAM_FRAME_OVERHEAD 64u
 #define UDPC_HYSTERIA_DATAGRAM_PAYLOAD_BUDGET 1000u
-#define UDPC_DATAGRAM_OPERATION_TIMEOUT_MS 8000u
 
 struct udpc_hysteria_udp_session {
     struct udpc_hysteria_udp_session *next;

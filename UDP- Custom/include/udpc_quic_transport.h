@@ -148,7 +148,8 @@ int udpc_hysteria_send_udp(struct udpc_hysteria_client *client,
                            const uint8_t *payload, size_t payload_len,
                            size_t *frames_queued,
                            char *error, size_t error_cap);
-/* Send a UDP payload through a selected local SOCKS5 association. */
+/* Submit a UDP payload through a selected local SOCKS5 association without
+ * waiting for congestion control; frames_queued reports accepted QUIC frames. */
 int udpc_hysteria_udp_session_send(
     struct udpc_hysteria_udp_session *session,
     const char *host, uint16_t port,
