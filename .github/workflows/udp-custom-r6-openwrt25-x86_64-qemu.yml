@@ -216,10 +216,15 @@ jobs:
               guest("wget -q -T 20 -O /tmp/udp-custom-r6.apk http://10.0.2.2:8765/udp-custom-0.1.0-r6.apk", 45)
               guest("wget -q -T 20 -O /etc/udp-custom.conf http://10.0.2.2:8765/udp-custom.conf && chmod 600 /etc/udp-custom.conf", 45)
 
-              install = guest("apk update && apk add --no-cache aria2 && apk add --allow-untrusted --no-cache /tmp/udp-custom-r6.apk", 300)
+              install = guest("apk update && apk add --no-cache curl && apk add --allow-untrusted --no-cache /tmp/udp-custom-r6.apk", 300)
               print("=== OPENWRT PACKAGE INSTALL ===")
               print(install.strip()[-5000:])
               guest("/usr/bin/udp-custom --help", 20)
+              curl_caps = guest("curl --version; curl --help all | grep -E -- '--socks5-hostname|--socks5' || true", 20)
+              print("=== CURL SOCKS5 SUPPORT ===")
+              print(curl_caps.strip())
+              if "--socks5-hostname" not in curl_caps:
+                  raise RuntimeError("OpenWrt curl package lacks SOCKS5 support.")
 
               start = guest(
                   "UDPC_DEBUG=1 /usr/bin/udp-custom -c /etc/udp-custom.conf >/tmp/udp-custom.log 2>&1 &",
@@ -237,15 +242,8 @@ jobs:
                   print(tail)
                   raise RuntimeError("Prebuilt r6 did not establish the Hysteria session and SOCKS5 listener.")
 
-              # Four simultaneous 12.5 MB HTTPS transfers = 50 MB total and
-              # four independent SOCKS5 TCP streams, approximating the IDM test.
-              def input_text(tag):
-                  rows = []
-                  for part in range(1, 5):
-                      url = f"https://speed.cloudflare.com/__down?bytes=12500000&trial={tag}&part={part}"
-                      rows.append(url + "\n  out=part-" + str(part) + ".bin")
-                  return "\n".join(rows) + "\n"
-
+              # Four concurrent 12.5 MB HTTPS transfers = 50 MB per trial,
+              # all through the OpenWrt guest's SOCKS5 TCP CONNECT listener.
               dns_diag = guest("nslookup speed.cloudflare.com 10.0.2.3; ip route", 30)
               print("=== GUEST DNS / ROUTING ===")
               print(dns_diag.strip())
@@ -253,47 +251,72 @@ jobs:
               results = []
               for trial in (1, 2):
                   directory = f"/tmp/udpc-r6-trial-{trial}"
-                  guest(
-                      f"mkdir -p {directory}; cat > /tmp/udpc-r6-input-{trial}.txt <<'UDPC_INPUT'\n"
-                      + input_text(trial)
-                      + "UDPC_INPUT",
-                      30,
-                  )
-                  command = (
-                      "aria2c --all-proxy=socks5://127.0.0.1:1080 "
-                      "--max-concurrent-downloads=4 --max-connection-per-server=1 "
-                      "--split=1 --continue=false --allow-overwrite=true "
-                      "--auto-file-renaming=false --file-allocation=none "
-                      "--summary-interval=0 --console-log-level=notice "
-                      f"--dir={directory} --input-file=/tmp/udpc-r6-input-{trial}.txt "
-                      f">/tmp/aria2-trial-{trial}.log 2>&1; rc=$?; "
-                      f"cat /tmp/aria2-trial-{trial}.log; echo ARIA2_STATUS=$rc; "
-                      f"wc -c {directory}/part-*.bin | awk '{{sum += $1}} END {{print \"TOTAL_BYTES=\" sum}}'"
-                  )
+                  guest(f"mkdir -p {directory}", 20)
+                  curl_parts = []
+                  for part in range(1, 5):
+                      url = (
+                          "https://speed.cloudflare.com/__down"
+                          f"?bytes=12500000&trial={trial}&part={part}"
+                      )
+                      outfile = f"{directory}/part-{part}.bin"
+                      logfile = f"/tmp/curl-trial-{trial}-part-{part}.log"
+                      curl_parts.append(
+                          f"curl --socks5-hostname 127.0.0.1:1080 -fLsS "
+                          f"--connect-timeout 20 --max-time 240 "
+                          f"-o {outfile} '{url}' >{logfile} 2>&1 & p{part}=$!"
+                      )
+                  wait_parts = []
+                  for part in range(1, 5):
+                      wait_parts.extend([
+                          f"wait \"$p{part}\"",
+                          f"r{part}=$?",
+                      ])
+                  status_lines = [
+                      f"echo CURL_STATUS_{part}=$r{part}"
+                      for part in range(1, 5)
+                  ]
+                  logs = [
+                      f"echo === CURL_PART_{part}_LOG ===; cat /tmp/curl-trial-{trial}-part-{part}.log"
+                      for part in range(1, 5)
+                  ]
+                  command = "\n".join([
+                      "set +e",
+                      *curl_parts,
+                      *wait_parts,
+                      *status_lines,
+                      *logs,
+                      f"wc -c {directory}/part-*.bin | awk '{{sum += $1}} END {{print \"TOTAL_BYTES=\" sum}}'",
+                  ])
                   before = time.monotonic()
                   output = guest(command, 300)
                   elapsed = time.monotonic() - before
-                  print(f"=== ARIA2 TRIAL {trial} DETAIL ===")
-                  print(output.strip()[-8000:])
+                  print(f"=== CURL TRIAL {trial} DETAIL ===")
+                  print(output.strip()[-10000:])
                   match = re.search(r"TOTAL_BYTES=(\d+)", output)
-                  status = re.search(r"ARIA2_STATUS=(\d+)", output)
+                  statuses = {
+                      part: int(value)
+                      for part, value in re.findall(r"CURL_STATUS_(\d)=(\d+)", output)
+                  }
                   total = int(match.group(1)) if match else 0
-                  rc = int(status.group(1)) if status else 999
+                  rc = max(statuses.values(), default=999)
                   mbps = (total * 8 / elapsed / 1_000_000) if elapsed > 0 else 0.0
                   item = {
                       "trial": trial,
                       "bytes": total,
                       "seconds": round(elapsed, 2),
                       "goodput_mbps": round(mbps, 3),
-                      "aria2_status": rc,
+                      "curl_statuses": statuses,
                   }
                   results.append(item)
                   print(f"TRIAL_{trial}: {item}")
                   if rc != 0 or total != 50_000_000:
-                      core_tail = guest("tail -n 100 /tmp/udp-custom.log", 20)
+                      core_tail = guest("tail -n 120 /tmp/udp-custom.log", 20)
                       print("=== CORE LOG AT DOWNLOAD FAILURE ===")
                       print(core_tail.strip())
-                      raise RuntimeError(f"Trial {trial} did not download exactly 50,000,000 bytes.")
+                      raise RuntimeError(
+                          f"Trial {trial} did not download exactly 50,000,000 bytes; "
+                          f"curl statuses={statuses}, total_bytes={total}."
+                      )
 
               # Stop the core cleanly and collect its diagnostics. No config file
               # contents are printed or uploaded.
@@ -310,13 +333,13 @@ jobs:
                   "UDP Custom r6 — OpenWrt 25.12.5 x86_64 under QEMU",
                   "Prebuilt APK artifact run: 47355890694",
                   "Download cap: 14 Mbps; upload cap: 10 Mbps",
-                  "Test shape: two trials, each four concurrent SOCKS5 TCP transfers, 50,000,000 bytes total.",
+                  "Test shape: two trials, each four concurrent curl SOCKS5 TCP transfers, 50,000,000 bytes total.",
                   "",
               ]
               for item in results:
                   summary.append(
                       f"Trial {item['trial']}: {item['bytes']} bytes in {item['seconds']} s; "
-                      f"goodput {item['goodput_mbps']} Mbps; aria2 status {item['aria2_status']}."
+                      f"goodput {item['goodput_mbps']} Mbps; curl statuses {item['curl_statuses']}."
                   )
               summary.extend(["", "Core diagnostics:", log.strip(), ""])
               (workspace / "qemu-r6-results.txt").write_text("\n".join(summary), encoding="utf-8")
