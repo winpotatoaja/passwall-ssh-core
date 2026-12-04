@@ -1,16 +1,6 @@
 name: Build standalone UDP Custom r6 — OpenWrt 25 x86_64
 
 on:
-  push:
-    branches:
-      - feat/udp-custom-multi-associate
-      - fix/udp-custom-nonblocking-event-loop
-    paths:
-      - ".github/workflows/udp-custom-openwrt25-x86_64-integration.yml"
-      - "UDP- Custom/**"
-      - "package/passwall-ssh/files/etc/config/passwall-ssh-udpcustom"
-      - "package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh"
-      - "package/passwall-ssh/files/usr/lib/lua/luci/model/cbi/passwall-ssh/main.lua"
   workflow_dispatch:
 
 permissions:

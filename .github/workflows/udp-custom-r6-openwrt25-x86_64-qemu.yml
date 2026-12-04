@@ -1,11 +1,7 @@
 name: UDP Custom r6 runtime — OpenWrt 25 x86_64 QEMU
 
 on:
-  push:
-    branches:
-      - fix/udp-custom-nonblocking-event-loop
-    paths:
-      - ".github/workflows/udp-custom-r6-openwrt25-x86_64-qemu.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -20,10 +16,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - name: Checkout r6 source metadata
+      - name: Checkout main source metadata
         uses: actions/checkout@v4
         with:
-          ref: fix/udp-custom-nonblocking-event-loop
+          ref: main
           fetch-depth: 1
 
       - name: Download the existing r6 OpenWrt 25 x86_64 artifact

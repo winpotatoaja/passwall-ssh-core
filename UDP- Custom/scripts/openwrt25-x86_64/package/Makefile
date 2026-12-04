@@ -11,7 +11,7 @@ include $(INCLUDE_DIR)/package.mk
 define Package/udp-custom
   SECTION:=net
   CATEGORY:=Network
-  TITLE:=HTTP Custom UDP Custom native C SOCKS5 client
+  TITLE:=UDP Custom native C SOCKS5 client
   DEPENDS:=+libgnutls +libopenssl
 endef
 

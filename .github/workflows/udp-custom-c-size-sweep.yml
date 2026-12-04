@@ -1,13 +1,6 @@
 name: UDP Custom native C size sweep validation
 
 on:
-  push:
-    branches:
-      - fix/udp-custom-c-only-size-sweep
-      - feat/udp-custom-multi-associate
-    paths:
-      - "UDP- Custom/**"
-      - ".github/workflows/udp-custom-c-size-sweep.yml"
   workflow_dispatch:
 
 permissions:
@@ -25,7 +18,7 @@ jobs:
       run:
         working-directory: /tmp/udpc-source
     steps:
-      - name: Checkout experiment branch
+      - name: Checkout selected main source
         uses: actions/checkout@v4
 
       - name: Copy native C project to a path without spaces
