@@ -2755,7 +2755,20 @@ static int tcp_write_stream_data(struct udpc_hysteria_tcp_stream *stream,
         ngtcp2_ssize accepted = -1;
         ngtcp2_ssize nwrite;
         uint64_t now = monotonic_ns();
+        int send_rv;
 
+        if (runtime_stopped(rt)) {
+            set_error(error, error_cap, "QUIC operation cancelled by signal");
+            free(packet);
+            return -1;
+        }
+        if (rt->outbound_count > 0) {
+            if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0) {
+                free(packet);
+                return -1;
+            }
+            continue;
+        }
         if (now >= deadline_ns || ++attempts > 512u) {
             set_error(error, error_cap, "timeout sending Hysteria TCP stream data");
             free(packet);
@@ -2792,11 +2805,14 @@ static int tcp_write_stream_data(struct udpc_hysteria_tcp_stream *stream,
             stream->tx_next_offset += (uint64_t)accepted;
         }
         if (nwrite > 0) {
-            if (send_quic_packet(rt, packet, (size_t)nwrite, error, error_cap) != 0) {
+            send_rv = send_quic_packet(rt, packet, (size_t)nwrite,
+                                       error, error_cap);
+            if (send_rv < 0) {
                 free(packet);
                 return -1;
             }
-            ngtcp2_conn_update_pkt_tx_time(rt->conn, now);
+            if (send_rv == 0)
+                ngtcp2_conn_update_pkt_tx_time(rt->conn, now);
         }
         if (accepted <= 0 && offset < datalen) {
             if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0) {
@@ -3461,6 +3477,19 @@ int udpc_hysteria_tcp_close_write(struct udpc_hysteria_tcp_stream *stream,
         ngtcp2_ssize accepted = -1;
         ngtcp2_ssize nwrite;
         uint64_t now = monotonic_ns();
+        int send_rv;
+        if (runtime_stopped(rt)) {
+            set_error(error, error_cap, "QUIC operation cancelled by signal");
+            free(packet);
+            return -1;
+        }
+        if (rt->outbound_count > 0) {
+            if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0) {
+                free(packet);
+                return -1;
+            }
+            continue;
+        }
         if (now >= deadline_ns || ++attempts > 512u) {
             set_error(error, error_cap, "timeout closing Hysteria TCP stream write side");
             free(packet);
@@ -3486,11 +3515,14 @@ int udpc_hysteria_tcp_close_write(struct udpc_hysteria_tcp_stream *stream,
             return -1;
         }
         if (nwrite > 0) {
-            if (send_quic_packet(rt, packet, (size_t)nwrite, error, error_cap) != 0) {
+            send_rv = send_quic_packet(rt, packet, (size_t)nwrite,
+                                       error, error_cap);
+            if (send_rv < 0) {
                 free(packet);
                 return -1;
             }
-            ngtcp2_conn_update_pkt_tx_time(rt->conn, now);
+            if (send_rv == 0)
+                ngtcp2_conn_update_pkt_tx_time(rt->conn, now);
         }
         if (nwrite > 0 && accepted == 0) {
             stream->tx_fin = 1;
