@@ -373,6 +373,7 @@ int main(int argc, char **argv)
     client_config.transport.allow_insecure =
         strcmp(getenv("HC_UDP_ALLOW_INSECURE"), "true") == 0;
     client_config.transport.timeout_ms = 10000;
+    client_config.transport.stop_flag = &stopped;
     client_config.username = getenv("HC_UDP_USERNAME");
     client_config.password = getenv("HC_UDP_PASSWORD");
     client_config.send_bps = config.send_bps;
@@ -391,8 +392,13 @@ int main(int argc, char **argv)
 
     if (udpc_hysteria_connect(&client_config, &client, &result,
                               error, sizeof(error)) != 0) {
+        if (stopped) return 0;
         fprintf(stderr, "ERROR: UDP Custom connect: %s\n", error);
         return 1;
+    }
+    if (stopped) {
+        udpc_hysteria_close(client);
+        return 0;
     }
 
     printf("Connected to UDP Custom; session_id=%u\n",

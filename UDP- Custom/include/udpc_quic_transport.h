@@ -2,6 +2,7 @@
 #define UDPC_QUIC_TRANSPORT_H
 #include <stddef.h>
 #include <stdint.h>
+#include <signal.h>
 #include "udpc_protocol.h"
 #ifdef __cplusplus
 extern "C" {
@@ -12,6 +13,8 @@ struct udpc_quic_handshake_config {
     const char *server_name;
     int allow_insecure;
     unsigned int timeout_ms;
+    /* Optional process shutdown flag checked by blocking startup waits. */
+    const volatile sig_atomic_t *stop_flag;
 };
 struct udpc_quic_handshake_result {
     uint64_t tx_packets;
@@ -137,10 +140,22 @@ int udpc_hysteria_get_poll_fd(const struct udpc_hysteria_client *client);
 /* Return the next bounded SOCKS poll timeout (0-10 ms) from QUIC expiry. */
 int udpc_hysteria_next_timeout_ms(
     const struct udpc_hysteria_client *client);
+/* True when the QUIC UDP socket should be polled for POLLOUT. */
+int udpc_hysteria_wants_write(
+    const struct udpc_hysteria_client *client);
+/* True while a QUIC packet is waiting in the outbound socket queue. */
+int udpc_hysteria_output_pending(
+    const struct udpc_hysteria_client *client);
 /* Advance QUIC timers and receive events; timeout_ms=0 is nonblocking. */
 int udpc_hysteria_poll(struct udpc_hysteria_client *client,
                        unsigned int timeout_ms,
                        char *error, size_t error_cap);
+/* Flush buffered QUIC output without receiving or advancing timers. */
+int udpc_hysteria_flush(struct udpc_hysteria_client *client,
+                        char *error, size_t error_cap);
+/* Query whether an association has queued inbound datagrams. */
+int udpc_hysteria_udp_session_has_pending(
+    const struct udpc_hysteria_udp_session *session);
 /* Send a UDP payload through the default authenticated association.
  * Congestion-blocked DATAGRAM frames are dropped rather than blocking the caller. */
 int udpc_hysteria_send_udp(struct udpc_hysteria_client *client,
@@ -220,6 +235,12 @@ int udpc_hysteria_tcp_read_available(
     uint8_t *buffer, size_t buffer_cap,
     size_t *received, int *eof,
     char *error, size_t error_cap);
+/* True while queued TX data or an uncompleted local FIN remains. */
+int udpc_hysteria_tcp_tx_pending(
+    const struct udpc_hysteria_tcp_stream *stream);
+/* True when QUIC-delivered RX bytes are waiting in the application buffer. */
+int udpc_hysteria_tcp_has_rx_data(
+    const struct udpc_hysteria_tcp_stream *stream);
 /* Reset both directions and release the application stream handle. */
 void udpc_hysteria_tcp_close(struct udpc_hysteria_tcp_stream *stream);
 #ifdef __cplusplus
