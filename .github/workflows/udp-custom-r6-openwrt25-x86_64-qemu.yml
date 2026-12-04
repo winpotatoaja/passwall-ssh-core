@@ -246,6 +246,10 @@ jobs:
                       rows.append(url + "\n  out=part-" + str(part) + ".bin")
                   return "\n".join(rows) + "\n"
 
+              dns_diag = guest("nslookup speed.cloudflare.com 10.0.2.3; ip route", 30)
+              print("=== GUEST DNS / ROUTING ===")
+              print(dns_diag.strip())
+
               results = []
               for trial in (1, 2):
                   directory = f"/tmp/udpc-r6-trial-{trial}"
@@ -269,6 +273,8 @@ jobs:
                   before = time.monotonic()
                   output = guest(command, 300)
                   elapsed = time.monotonic() - before
+                  print(f"=== ARIA2 TRIAL {trial} DETAIL ===")
+                  print(output.strip()[-8000:])
                   match = re.search(r"TOTAL_BYTES=(\d+)", output)
                   status = re.search(r"ARIA2_STATUS=(\d+)", output)
                   total = int(match.group(1)) if match else 0
@@ -284,6 +290,9 @@ jobs:
                   results.append(item)
                   print(f"TRIAL_{trial}: {item}")
                   if rc != 0 or total != 50_000_000:
+                      core_tail = guest("tail -n 100 /tmp/udp-custom.log", 20)
+                      print("=== CORE LOG AT DOWNLOAD FAILURE ===")
+                      print(core_tail.strip())
                       raise RuntimeError(f"Trial {trial} did not download exactly 50,000,000 bytes.")
 
               # Stop the core cleanly and collect its diagnostics. No config file
