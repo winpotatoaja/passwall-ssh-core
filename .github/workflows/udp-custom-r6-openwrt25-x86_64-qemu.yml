@@ -171,7 +171,13 @@ jobs:
             cat "$outdir/curl-$n.log"
             echo "PART_BYTES_$n=$(wc -c < "$outdir/part-$n.bin" 2>/dev/null)"
           done
-          total="$(wc -c "$outdir"/part-*.bin 2>/dev/null | awk '{sum += $1} END {print sum+0}')"
+          total=0
+          for n in 1 2 3 4; do
+            if [ -f "$outdir/part-$n.bin" ]; then
+              part_bytes="$(wc -c < "$outdir/part-$n.bin")"
+              total=$((total + part_bytes))
+            fi
+          done
           echo "TOTAL_BYTES=$total"
           """
           (workdir / "r6-download-test.sh").write_text(download_script, encoding="utf-8")
