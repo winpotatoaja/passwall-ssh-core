@@ -756,6 +756,11 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
             if(p->fd<0)continue;
             capacity = (!p->opening && p->stream != NULL)
                 ? udpc_hysteria_tcp_write_capacity(p->stream) : 0u;
+            if(p->poll_hold_hup && !p->local_eof &&
+               udpc_hysteria_tcp_write_stopped(p->stream)) {
+                p->local_eof = 1;
+                p->poll_hold_hup = 0;
+            }
             if(p->poll_hold_hup) {
                 if(!p->local_eof && capacity>0)
                     p->poll_hold_hup=0;
@@ -892,20 +897,27 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
                  */
                 if(!p->local_eof && (revents&POLLHUP) &&
                    udpc_hysteria_tcp_write_capacity(p->stream)==0) {
-                    uint8_t peek_byte;
-                    ssize_t peek_result;
-                    do {
-                        peek_result=recv(p->fd,&peek_byte,1,MSG_PEEK|MSG_DONTWAIT);
-                    } while(peek_result<0 && errno==EINTR);
-                    if(peek_result==0) {
+                    if(udpc_hysteria_tcp_write_stopped(p->stream)) {
                         p->local_eof=1;
+                        p->poll_hold_hup=0;
                         if(udpc_hysteria_tcp_close_write_start(p->stream,error,cap))
                             s5_drop_peer(p);
-                    } else if(peek_result>0 ||
-                              (peek_result<0 && (errno==EAGAIN||errno==EWOULDBLOCK))) {
-                        p->poll_hold_hup=1;
                     } else {
-                        s5_drop_peer(p);
+                        uint8_t peek_byte;
+                        ssize_t peek_result;
+                        do {
+                            peek_result=recv(p->fd,&peek_byte,1,MSG_PEEK|MSG_DONTWAIT);
+                        } while(peek_result<0 && errno==EINTR);
+                        if(peek_result==0) {
+                            p->local_eof=1;
+                            if(udpc_hysteria_tcp_close_write_start(p->stream,error,cap))
+                                s5_drop_peer(p);
+                        } else if(peek_result>0 ||
+                                  (peek_result<0 && (errno==EAGAIN||errno==EWOULDBLOCK))) {
+                            p->poll_hold_hup=1;
+                        } else {
+                            s5_drop_peer(p);
+                        }
                     }
                 }
                 if(!p->active || p->fd<0)continue;
@@ -941,11 +953,24 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
                         io_stats.local_send_eagain++;
                         if(revents&POLLHUP){
                             io_stats.local_send_errors++;
+                            if(s5_debug_enabled()) {
+                                int saved_errno = errno;
+                                fprintf(stderr,
+                                    "[UDPC-DEBUG] local TCP send on POLLHUP: errno=%d (%s)\n",
+                                    saved_errno, strerror(saved_errno));
+                            }
                             s5_drop_peer(p);
                             continue;
                         }
                     }else{
                         io_stats.local_send_errors++;
+                        if(s5_debug_enabled()) {
+                            int saved_errno = n < 0 ? errno : 0;
+                            fprintf(stderr,
+                                "[UDPC-DEBUG] local TCP send failed: result=%zd errno=%d (%s)\n",
+                                n, saved_errno,
+                                saved_errno ? strerror(saved_errno) : "not set");
+                        }
                         s5_drop_peer(p);
                         continue;
                     }
@@ -1102,6 +1127,13 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
                     p->pending_len=got;
                 }else{
                     io_stats.local_send_errors++;
+                    if(s5_debug_enabled()) {
+                        int saved_errno = sent < 0 ? errno : 0;
+                        fprintf(stderr,
+                            "[UDPC-DEBUG] local TCP RX-drain send failed: result=%zd errno=%d (%s)\n",
+                            sent, saved_errno,
+                            saved_errno ? strerror(saved_errno) : "not set");
+                    }
                     s5_drop_peer(p);
                     break;
                 }

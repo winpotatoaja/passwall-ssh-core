@@ -203,6 +203,9 @@ int udpc_hysteria_tcp_open(struct udpc_hysteria_client *client,
 /* Available bounded application send-queue capacity; zero means backpressure. */
 size_t udpc_hysteria_tcp_write_capacity(
     const struct udpc_hysteria_tcp_stream *stream);
+/* True when this stream's QUIC write direction is permanently closed. */
+int udpc_hysteria_tcp_write_stopped(
+    const struct udpc_hysteria_tcp_stream *stream);
 /* Queue application bytes without pumping QUIC or waiting for flow control. */
 int udpc_hysteria_tcp_write_queue(
     struct udpc_hysteria_tcp_stream *stream,

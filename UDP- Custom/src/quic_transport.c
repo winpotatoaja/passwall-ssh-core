@@ -2880,6 +2880,13 @@ size_t udpc_hysteria_tcp_write_capacity(
     return tcp_write_capacity_internal(stream);
 }
 
+int udpc_hysteria_tcp_write_stopped(
+    const struct udpc_hysteria_tcp_stream *stream)
+{
+    return stream == NULL || stream->quic_closed ||
+           stream->tx_write_shutdown || stream->tx_fin;
+}
+
 int udpc_hysteria_tcp_write_queue(
     struct udpc_hysteria_tcp_stream *stream,
     const uint8_t *data, size_t data_len,

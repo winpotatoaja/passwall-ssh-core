@@ -1,4 +1,4 @@
-name: Build standalone UDP Custom r5 — OpenWrt 25 x86_64
+name: Build standalone UDP Custom r6 — OpenWrt 25 x86_64
 
 on:
   push:
@@ -68,18 +68,18 @@ jobs:
         run: |
           set -euo pipefail
           sh "UDP- Custom/scripts/openwrt25-x86_64/build.sh"
-          APK_PATH="$(find "UDP- Custom/.build/openwrt25-x86_64" -maxdepth 1 -type f -name 'udp-custom-0.1.0-r5.apk' -print -quit)"
+          APK_PATH="$(find "UDP- Custom/.build/openwrt25-x86_64" -maxdepth 1 -type f -name 'udp-custom-0.1.0-r6.apk' -print -quit)"
           test -s "$APK_PATH"
           file "$APK_PATH"
           sha256sum "$APK_PATH"
-          echo "PASS: standalone udp-custom r4 APK built."
+          echo "PASS: standalone udp-custom r6 APK built."
 
       - name: Verify standalone package and stage artifact
         shell: bash
         run: |
           set -euo pipefail
           OUT_DIR="$GITHUB_WORKSPACE/UDP- Custom/.build/openwrt25-x86_64"
-          APK_PATH="$(find "$OUT_DIR" -maxdepth 1 -type f -name 'udp-custom-0.1.0-r5.apk' -print -quit)"
+          APK_PATH="$(find "$OUT_DIR" -maxdepth 1 -type f -name 'udp-custom-0.1.0-r6.apk' -print -quit)"
           test -s "$APK_PATH"
           readelf -h "$OUT_DIR/udp-custom" | grep -q 'Machine:.*X86-64'
           grep -q 'libngtcp2.so.16' "$OUT_DIR/dynamic-dependencies.txt"
@@ -102,7 +102,7 @@ jobs:
       - name: Upload standalone UDP Custom APK
         uses: actions/upload-artifact@v4
         with:
-          name: udp-custom-0.1.0-r5-openwrt25-x86_64
+          name: udp-custom-0.1.0-r6-openwrt25-x86_64
           path: |
             dist/udp-custom-*.apk
             dist/SHA256SUMS
