@@ -1621,13 +1621,8 @@ static int write_stream_request(struct quic_runtime *rt, int64_t stream_id,
     size_t *accepted_total = (stream_id == rt->control_stream_id)
                                 ? &rt->control_tx_accepted : &rt->udp_tx_accepted;
     unsigned int attempts = 0;
-    uint8_t *packet = (uint8_t *)malloc(UDPC_QUIC_MAX_PACKET);
+    uint8_t packet[UDPC_QUIC_MAX_PACKET];
     int result = -1;
-
-    if (packet == NULL) {
-        set_error(error, error_cap, "allocate QUIC stream packet buffer");
-        return -1;
-    }
 
     while (offset < datalen) {
         ngtcp2_pkt_info pi;
@@ -1696,7 +1691,7 @@ static int write_stream_request(struct quic_runtime *rt, int64_t stream_id,
     result = flush_quic_packets(rt, error, error_cap);
 
 done:
-    free(packet);
+
     return result;
 }
 
@@ -1743,7 +1738,7 @@ static int udp_session_write_request_progress(
     char *error, size_t error_cap)
 {
     struct quic_runtime *rt = session->rt;
-    uint8_t *packet;
+    uint8_t packet[UDPC_QUIC_MAX_PACKET];
     ngtcp2_pkt_info pi;
     ngtcp2_ssize accepted = -1;
     ngtcp2_ssize nwrite;
@@ -1753,11 +1748,6 @@ static int udp_session_write_request_progress(
 
     if (remaining == 0) return 1;
     if (rt->outbound_count > 0) return 0;
-    packet = (uint8_t *)malloc(UDPC_QUIC_MAX_PACKET);
-    if (packet == NULL) {
-        set_error(error, error_cap, "allocate UDP association request packet");
-        return -1;
-    }
 
     now = monotonic_ns();
     memset(&pi, 0, sizeof(pi));
@@ -1769,7 +1759,7 @@ static int udp_session_write_request_progress(
 
     if (nwrite == NGTCP2_ERR_STREAM_DATA_BLOCKED ||
         nwrite == NGTCP2_ERR_STREAM_ID_BLOCKED) {
-        free(packet);
+
         if (flush_quic_packets(rt, error, error_cap) != 0) return -1;
         return 0;
     }
@@ -1778,7 +1768,7 @@ static int udp_session_write_request_progress(
             (void)snprintf(error, error_cap,
                 "write Hysteria UDP association request: %s",
                 ngtcp2_strerror((int)nwrite));
-        free(packet);
+
         return -1;
     }
 
@@ -1786,7 +1776,7 @@ static int udp_session_write_request_progress(
         if ((uint64_t)accepted > remaining) {
             set_error(error, error_cap,
                       "ngtcp2 accepted too many UDP association request bytes");
-            free(packet);
+
             return -1;
         }
         session->request_offset += (size_t)accepted;
@@ -1796,13 +1786,12 @@ static int udp_session_write_request_progress(
         int send_rv = send_quic_packet(rt, packet, (size_t)nwrite,
                                        error, error_cap);
         if (send_rv < 0) {
-            free(packet);
+
             return -1;
         }
         if (send_rv == 0)
             ngtcp2_conn_update_pkt_tx_time(rt->conn, now);
     }
-    free(packet);
 
     if (flush_quic_packets(rt, error, error_cap) != 0) return -1;
     return session->request_offset ==
@@ -2749,7 +2738,7 @@ static int tcp_write_stream_data(struct udpc_hysteria_tcp_stream *stream,
 {
     struct quic_runtime *rt = stream->rt;
     struct udpc_tcp_tx_chunk *chunk;
-    uint8_t *packet;
+    uint8_t packet[UDPC_QUIC_MAX_PACKET];
     size_t offset = 0;
     unsigned int attempts = 0;
     uint64_t deadline_ns;
@@ -2788,11 +2777,6 @@ static int tcp_write_stream_data(struct udpc_hysteria_tcp_stream *stream,
         stream->tx_head = chunk;
     stream->tx_tail = chunk;
 
-    packet = (uint8_t *)malloc(UDPC_QUIC_MAX_PACKET);
-    if (packet == NULL) {
-        set_error(error, error_cap, "allocate Hysteria TCP QUIC packet buffer");
-        return -1;
-    }
     deadline_ns = monotonic_ns() +
         (uint64_t)UDPC_TCP_OPERATION_TIMEOUT_MS * NGTCP2_MILLISECONDS;
     rt->phase = "Hysteria TCP stream send";
@@ -2806,19 +2790,19 @@ static int tcp_write_stream_data(struct udpc_hysteria_tcp_stream *stream,
 
         if (runtime_stopped(rt)) {
             set_error(error, error_cap, "QUIC operation cancelled by signal");
-            free(packet);
+
             return -1;
         }
         if (rt->outbound_count > 0) {
             if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0) {
-                free(packet);
+
                 return -1;
             }
             continue;
         }
         if (now >= deadline_ns || ++attempts > 512u) {
             set_error(error, error_cap, "timeout sending Hysteria TCP stream data");
-            free(packet);
+
             return -1;
         }
         memset(&pi, 0, sizeof(pi));
@@ -2829,7 +2813,7 @@ static int tcp_write_stream_data(struct udpc_hysteria_tcp_stream *stream,
         if (nwrite == NGTCP2_ERR_STREAM_DATA_BLOCKED ||
             nwrite == NGTCP2_ERR_STREAM_ID_BLOCKED) {
             if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0) {
-                free(packet);
+
                 return -1;
             }
             continue;
@@ -2838,13 +2822,13 @@ static int tcp_write_stream_data(struct udpc_hysteria_tcp_stream *stream,
             if (error && error_cap)
                 (void)snprintf(error, error_cap,
                     "ngtcp2_conn_write_stream for TCP data: %s", ngtcp2_strerror((int)nwrite));
-            free(packet);
+
             return -1;
         }
         if (accepted > 0) {
             if ((uint64_t)accepted > datalen - offset) {
                 set_error(error, error_cap, "ngtcp2 accepted too many TCP stream bytes");
-                free(packet);
+
                 return -1;
             }
             offset += (size_t)accepted;
@@ -2855,7 +2839,7 @@ static int tcp_write_stream_data(struct udpc_hysteria_tcp_stream *stream,
             send_rv = send_quic_packet(rt, packet, (size_t)nwrite,
                                        error, error_cap);
             if (send_rv < 0) {
-                free(packet);
+
                 return -1;
             }
             if (send_rv == 0)
@@ -2863,15 +2847,15 @@ static int tcp_write_stream_data(struct udpc_hysteria_tcp_stream *stream,
         }
         if (accepted <= 0 && offset < datalen) {
             if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0) {
-                free(packet);
+
                 return -1;
             }
         } else if (nwrite == 0 && flush_quic_packets(rt, error, error_cap) != 0) {
-            free(packet);
+
             return -1;
         }
     }
-    free(packet);
+
     rt->phase = "Hysteria TCP stream";
     return flush_quic_packets(rt, error, error_cap);
 }
@@ -3224,15 +3208,11 @@ int udpc_hysteria_tcp_open_progress(
         return -1;
     }
     if (stream->open_request != NULL) {
-        uint8_t *packet = (uint8_t *)malloc(UDPC_QUIC_MAX_PACKET);
+        uint8_t packet[UDPC_QUIC_MAX_PACKET];
         ngtcp2_pkt_info pi;
         ngtcp2_ssize accepted = -1;
         ngtcp2_ssize nwrite;
 
-        if (packet == NULL) {
-            set_error(error, error_cap, "allocate Hysteria TCP CONNECT packet");
-            return -1;
-        }
         memset(&pi, 0, sizeof(pi));
         now = monotonic_ns();
         nwrite = ngtcp2_conn_write_stream(
@@ -3243,7 +3223,7 @@ int udpc_hysteria_tcp_open_progress(
 
         if (nwrite == NGTCP2_ERR_STREAM_DATA_BLOCKED ||
             nwrite == NGTCP2_ERR_STREAM_ID_BLOCKED) {
-            free(packet);
+
             if (error != NULL && error_cap > 0) error[0] = '\0';
             return 0;
         }
@@ -3252,7 +3232,7 @@ int udpc_hysteria_tcp_open_progress(
                 (void)snprintf(error, error_cap,
                     "queue Hysteria TCP CONNECT request: %s",
                     ngtcp2_strerror((int)nwrite));
-            free(packet);
+
             return -1;
         }
         if (accepted > 0) {
@@ -3260,7 +3240,7 @@ int udpc_hysteria_tcp_open_progress(
             if ((uint64_t)accepted > remaining) {
                 set_error(error, error_cap,
                           "ngtcp2 accepted too many Hysteria TCP CONNECT bytes");
-                free(packet);
+
                 return -1;
             }
             stream->open_request_off += (size_t)accepted;
@@ -3271,13 +3251,12 @@ int udpc_hysteria_tcp_open_progress(
             int send_rv = send_quic_packet(rt, packet, (size_t)nwrite,
                                            error, error_cap);
             if (send_rv < 0) {
-                free(packet);
+
                 return -1;
             }
             if (send_rv == 0)
                 ngtcp2_conn_update_pkt_tx_time(rt->conn, now);
         }
-        free(packet);
 
         if (stream->open_request_off == stream->open_request_len) {
             /* The ACK-tracked tx chunk owns this buffer until QUIC acknowledges it. */
@@ -3503,7 +3482,7 @@ int udpc_hysteria_tcp_close_write(struct udpc_hysteria_tcp_stream *stream,
                                   char *error, size_t error_cap)
 {
     struct quic_runtime *rt;
-    uint8_t *packet;
+    uint8_t packet[UDPC_QUIC_MAX_PACKET];
     uint64_t deadline_ns;
     unsigned int attempts = 0;
 
@@ -3516,11 +3495,6 @@ int udpc_hysteria_tcp_close_write(struct udpc_hysteria_tcp_stream *stream,
         return 0;
     }
     rt = stream->rt;
-    packet = (uint8_t *)malloc(UDPC_QUIC_MAX_PACKET);
-    if (packet == NULL) {
-        set_error(error, error_cap, "allocate Hysteria TCP FIN packet");
-        return -1;
-    }
     deadline_ns = monotonic_ns() +
         (uint64_t)UDPC_TCP_OPERATION_TIMEOUT_MS * NGTCP2_MILLISECONDS;
     rt->phase = "Hysteria TCP stream half-close";
@@ -3533,19 +3507,19 @@ int udpc_hysteria_tcp_close_write(struct udpc_hysteria_tcp_stream *stream,
         int send_rv;
         if (runtime_stopped(rt)) {
             set_error(error, error_cap, "QUIC operation cancelled by signal");
-            free(packet);
+
             return -1;
         }
         if (rt->outbound_count > 0) {
             if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0) {
-                free(packet);
+
                 return -1;
             }
             continue;
         }
         if (now >= deadline_ns || ++attempts > 512u) {
             set_error(error, error_cap, "timeout closing Hysteria TCP stream write side");
-            free(packet);
+
             return -1;
         }
         memset(&pi, 0, sizeof(pi));
@@ -3555,7 +3529,7 @@ int udpc_hysteria_tcp_close_write(struct udpc_hysteria_tcp_stream *stream,
         if (nwrite == NGTCP2_ERR_STREAM_DATA_BLOCKED ||
             nwrite == NGTCP2_ERR_STREAM_ID_BLOCKED) {
             if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0) {
-                free(packet);
+
                 return -1;
             }
             continue;
@@ -3564,14 +3538,14 @@ int udpc_hysteria_tcp_close_write(struct udpc_hysteria_tcp_stream *stream,
             if (error && error_cap)
                 (void)snprintf(error, error_cap, "ngtcp2 TCP FIN: %s",
                                ngtcp2_strerror((int)nwrite));
-            free(packet);
+
             return -1;
         }
         if (nwrite > 0) {
             send_rv = send_quic_packet(rt, packet, (size_t)nwrite,
                                        error, error_cap);
             if (send_rv < 0) {
-                free(packet);
+
                 return -1;
             }
             if (send_rv == 0)
@@ -3586,11 +3560,11 @@ int udpc_hysteria_tcp_close_write(struct udpc_hysteria_tcp_stream *stream,
             break;
         }
         if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0) {
-            free(packet);
+
             return -1;
         }
     }
-    free(packet);
+
     rt->phase = "Hysteria TCP stream";
     return flush_quic_packets(rt, error, error_cap);
 }
