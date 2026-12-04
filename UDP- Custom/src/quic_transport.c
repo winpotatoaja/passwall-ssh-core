@@ -1192,7 +1192,7 @@ static int prepare_runtime(struct quic_runtime *rt,
     }
     if (receive_window_mib < UDPC_MIN_TCP_STREAM_RX_WINDOW_MIB ||
         receive_window_mib > UDPC_MAX_TCP_STREAM_RX_WINDOW_MIB) {
-        set_error(error, error_cap, "TCP stream receive window must be between 1 and 16 MiB");
+        set_error(error, error_cap, "Receive Window must be between 1 and 16 MiB");
         return -1;
     }
     if (connection_receive_window_mib < UDPC_MIN_TCP_CONNECTION_RX_WINDOW_MIB ||
@@ -1726,7 +1726,7 @@ int udpc_hysteria_connect(const struct udpc_hysteria_config *config,
     disable_pmtud = config->disable_pmtud;
     if (receive_window_mib < UDPC_MIN_TCP_STREAM_RX_WINDOW_MIB ||
         receive_window_mib > UDPC_MAX_TCP_STREAM_RX_WINDOW_MIB) {
-        set_error(error, error_cap, "TCP stream receive window must be between 1 and 16 MiB");
+        set_error(error, error_cap, "Receive Window must be between 1 and 16 MiB");
         return -1;
     }
     if (connection_receive_window_mib < UDPC_MIN_TCP_CONNECTION_RX_WINDOW_MIB ||
