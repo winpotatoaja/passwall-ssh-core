@@ -134,49 +134,47 @@ jobs:
           trial="$1"
           outdir="/tmp/udpc-r6-trial-$trial"
           url="http://sgp.download.datapacket.com/100mb.bin"
+          connections=32
+          chunk=1562500
           mkdir -p "$outdir"
 
-          curl --socks5-hostname 127.0.0.1:1080 -fLsS --connect-timeout 20 --max-time 240 \
-            --range 0-12499999 --max-filesize 12500000 -o "$outdir/part-1.bin" \
-            -w '%{http_code}' "$url" >"$outdir/http-1.txt" 2>"$outdir/curl-1.log" &
-          p1=$!
-          curl --socks5-hostname 127.0.0.1:1080 -fLsS --connect-timeout 20 --max-time 240 \
-            --range 12500000-24999999 --max-filesize 12500000 -o "$outdir/part-2.bin" \
-            -w '%{http_code}' "$url" >"$outdir/http-2.txt" 2>"$outdir/curl-2.log" &
-          p2=$!
-          curl --socks5-hostname 127.0.0.1:1080 -fLsS --connect-timeout 20 --max-time 240 \
-            --range 25000000-37499999 --max-filesize 12500000 -o "$outdir/part-3.bin" \
-            -w '%{http_code}' "$url" >"$outdir/http-3.txt" 2>"$outdir/curl-3.log" &
-          p3=$!
-          curl --socks5-hostname 127.0.0.1:1080 -fLsS --connect-timeout 20 --max-time 240 \
-            --range 37500000-49999999 --max-filesize 12500000 -o "$outdir/part-4.bin" \
-            -w '%{http_code}' "$url" >"$outdir/http-4.txt" 2>"$outdir/curl-4.log" &
-          p4=$!
-
-          wait "$p1"; r1=$?
-          wait "$p2"; r2=$?
-          wait "$p3"; r3=$?
-          wait "$p4"; r4=$?
-
-          echo "CURL_STATUS_1=$r1"
-          echo "CURL_STATUS_2=$r2"
-          echo "CURL_STATUS_3=$r3"
-          echo "CURL_STATUS_4=$r4"
-          echo "CURL_HTTP_1=$(cat "$outdir/http-1.txt")"
-          echo "CURL_HTTP_2=$(cat "$outdir/http-2.txt")"
-          echo "CURL_HTTP_3=$(cat "$outdir/http-3.txt")"
-          echo "CURL_HTTP_4=$(cat "$outdir/http-4.txt")"
-          for n in 1 2 3 4; do
-            echo "=== CURL_PART_$n_LOG ==="
-            cat "$outdir/curl-$n.log"
-            echo "PART_BYTES_$n=$(wc -c < "$outdir/part-$n.bin" 2>/dev/null)"
+          # 32 independent curl processes, each with its own SOCKS5 TCP stream.
+          # Disjoint HTTP ranges total exactly 50,000,000 bytes per trial.
+          n=1
+          while [ "$n" -le "$connections" ]; do
+            start=$(( (n - 1) * chunk ))
+            end=$(( n * chunk - 1 ))
+            (
+              curl --socks5-hostname 127.0.0.1:1080 -fLsS --connect-timeout 20 --max-time 240 \
+                --range "$start-$end" --max-filesize "$chunk" -o "$outdir/part-$n.bin" \
+                -w '%{http_code}' "$url" >"$outdir/http-$n.txt" 2>"$outdir/curl-$n.log"
+              rc=$?
+              echo "$rc" >"$outdir/rc-$n.txt"
+            ) &
+            n=$((n + 1))
           done
+          wait
+
           total=0
-          for n in 1 2 3 4; do
+          n=1
+          while [ "$n" -le "$connections" ]; do
+            rc="$(cat "$outdir/rc-$n.txt" 2>/dev/null)"
+            http="$(cat "$outdir/http-$n.txt" 2>/dev/null)"
+            part_bytes=0
             if [ -f "$outdir/part-$n.bin" ]; then
               part_bytes="$(wc -c < "$outdir/part-$n.bin")"
               total=$((total + part_bytes))
             fi
+            [ -n "$rc" ] || rc=999
+            [ -n "$http" ] || http=000
+            echo "CURL_STATUS_$n=$rc"
+            echo "CURL_HTTP_$n=$http"
+            echo "PART_BYTES_$n=$part_bytes"
+            if [ "$rc" != "0" ]; then
+              echo "=== CURL_PART_$n_LOG ==="
+              cat "$outdir/curl-$n.log"
+            fi
+            n=$((n + 1))
           done
           echo "TOTAL_BYTES=$total"
           """
@@ -297,7 +295,7 @@ jobs:
                   print(tail)
                   raise RuntimeError("Prebuilt r6 did not establish the Hysteria session and SOCKS5 listener.")
 
-              # Four concurrent 12.5 MB HTTPS transfers = 50 MB per trial,
+              # Thirty-two concurrent 1.5625 MB HTTPS transfers = 50 MB per trial,
               # executed by a guest-side script so no long shell command crosses the serial console.
               dns_diag = guest("nslookup speed.cloudflare.com 10.0.2.3; ip route", 30)
               print("=== GUEST DNS / ROUTING ===")
@@ -313,11 +311,11 @@ jobs:
                   match = re.search(r"TOTAL_BYTES=(\d+)", output)
                   statuses = {
                       int(part): int(value)
-                      for part, value in re.findall(r"CURL_STATUS_(\d)=(\d+)", output)
+                      for part, value in re.findall(r"CURL_STATUS_(\d+)=(\d+)", output)
                   }
                   http_codes = {
                       int(part): int(value)
-                      for part, value in re.findall(r"CURL_HTTP_(\d)=(\d+)", output)
+                      for part, value in re.findall(r"CURL_HTTP_(\d+)=(\d+)", output)
                   }
                   total = int(match.group(1)) if match else 0
                   rc = max(statuses.values(), default=999)
@@ -332,8 +330,8 @@ jobs:
                   }
                   results.append(item)
                   print(f"TRIAL_{trial}: {item}")
-                  if (rc != 0 or total != 50_000_000 or len(statuses) != 4
-                          or len(http_codes) != 4 or any(code != 206 for code in http_codes.values())):
+                  if (rc != 0 or total != 50_000_000 or len(statuses) != 32
+                          or len(http_codes) != 32 or any(code != 206 for code in http_codes.values())):
                       core_tail = guest("tail -n 120 /tmp/udp-custom.log", 20)
                       print("=== CORE LOG AT DOWNLOAD FAILURE ===")
                       print(core_tail.strip())
@@ -357,7 +355,7 @@ jobs:
                   "UDP Custom r6 — OpenWrt 25.12.5 x86_64 under QEMU",
                   "Prebuilt APK artifact run: 47355890694",
                   "Download cap: 20 Mbps; upload cap: 10 Mbps",
-                  "Test shape: two trials, each four concurrent curl SOCKS5 TCP transfers, 50,000,000 bytes total.",
+                  "Test shape: two trials, each 32 concurrent curl SOCKS5 TCP transfers, 50,000,000 bytes total.",
                   "",
               ]
               for item in results:
