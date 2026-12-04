@@ -314,15 +314,15 @@ write_runtime_config() {
         return 1
     }
     valid_uint_range "$RECEIVE_WINDOW_MIB" 1 16 || {
-        log_error "QUIC stream receive window must be between 1 and 16 MiB."
+        log_error "Stream receive window must be between 1 and 16 MiB."
         return 1
     }
     valid_uint_range "$CONNECTION_RECEIVE_WINDOW_MIB" 1 64 || {
-        log_error "QUIC connection receive window must be between 1 and 64 MiB."
+        log_error "Connection receive window must be between 1 and 64 MiB."
         return 1
     }
     [ "$CONNECTION_RECEIVE_WINDOW_MIB" -ge "$RECEIVE_WINDOW_MIB" ] || {
-        log_error "QUIC connection receive window must be at least the per-stream window."
+        log_error "Connection receive window must be at least the per-stream window."
         return 1
     }
     valid_uint_range "$UDP_IDLE_TIMEOUT_SEC" 30 300 || {
