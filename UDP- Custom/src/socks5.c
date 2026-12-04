@@ -39,6 +39,7 @@
 struct s5_tcp_peer {
     int active, fd, opening, reply_close;
     int local_eof, remote_eof, remote_write_shutdown;
+    int poll_hold_hup;
     char destination_host[256];
     uint16_t destination_port;
     struct udpc_hysteria_tcp_stream *stream;
@@ -637,9 +638,9 @@ static void s5_process_udp(struct s5_udp_assoc*ua){
         }
     }
 }
-static void s5_flush_udp(struct s5_udp_assoc*ua){
+static int s5_flush_udp(struct s5_udp_assoc*ua){
     unsigned int i;
-    if(!ua->active||!ua->ready||!ua->client_locked)return;
+    if(!ua->active||!ua->ready||!ua->client_locked)return 0;
     for(i=0;i<64;i++){
         struct udpc_udp_datagram d;
         uint8_t packet[S5_UDP_BUF+512];
@@ -677,6 +678,8 @@ static void s5_flush_udp(struct s5_udp_assoc*ua){
         }
         udpc_udp_datagram_free(&d);
     }
+    return i == 64u &&
+        udpc_hysteria_udp_session_has_pending(ua->session);
 }
 int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,volatile sig_atomic_t*stop,char*error,size_t cap){
     struct s5_tcp_peer peers[S5_MAX_TCP];
@@ -684,6 +687,7 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
     struct s5_pending_client pending[S5_MAX_PENDING];
     int listener,quic_fd;size_t i;
     size_t tx_rr_cursor=0;
+    int need_immediate_poll=0;
     struct s5_io_stats io_stats;
     uint64_t stats_start_ms,next_stats_ms;
     if(!client||!address){s5_error(error,cap,"Hysteria client and SOCKS5 listen address are required");return-1;}
@@ -707,6 +711,7 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
         struct pollfd fds[2+2*S5_MAX_UDP_ASSOC+S5_MAX_TCP+S5_MAX_PENDING];
         struct{int kind;size_t idx;}map[2+2*S5_MAX_UDP_ASSOC+S5_MAX_TCP+S5_MAX_PENDING];
         nfds_t nf=0;int pr;
+        int poll_timeout_ms;
         uint64_t poll_start_ns,poll_end_ns;
         io_stats.loop_iterations++;
         for(i=0;i<S5_MAX_PENDING;i++){
@@ -718,8 +723,10 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
             }
         }
         fds[nf]=(struct pollfd){listener,POLLIN,0};map[nf].kind=1;map[nf].idx=0;nf++;
-        /* Wake immediately when QUIC UDP packets arrive; do not wait for the 10 ms tick. */
-        fds[nf]=(struct pollfd){quic_fd,POLLIN,0};map[nf].kind=5;map[nf].idx=0;nf++;
+        /* QUIC input and queued socket output must wake the main loop. */
+        fds[nf]=(struct pollfd){quic_fd,
+            (short)(POLLIN | (udpc_hysteria_wants_write(client) ? POLLOUT : 0)),0};
+        map[nf].kind=5;map[nf].idx=0;nf++;
         for(i=0;i<S5_MAX_UDP_ASSOC;i++)if(uas[i].active){
             short control_events=POLLIN;
             if(uas[i].reply_len>uas[i].reply_off)control_events|=POLLOUT;
@@ -729,29 +736,57 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
             }
         }
         for(i=0;i<S5_MAX_TCP;i++)if(peers[i].active){
+            struct s5_tcp_peer *p=&peers[i];
             short ev=0;
-            if(peers[i].reply_len>peers[i].reply_off)ev|=POLLOUT;
-            else if(!peers[i].opening){
-                if(!peers[i].local_eof &&
-                   udpc_hysteria_tcp_write_capacity(peers[i].stream)>0)
-                    ev|=POLLIN;
-                if(peers[i].pending_off<peers[i].pending_len)ev|=POLLOUT;
+            size_t capacity;
+            if(p->fd<0)continue;
+            capacity = (!p->opening && p->stream != NULL)
+                ? udpc_hysteria_tcp_write_capacity(p->stream) : 0u;
+            if(p->poll_hold_hup) {
+                if(!p->local_eof && capacity>0)
+                    p->poll_hold_hup=0;
+                else if(capacity==0)
+                    continue; /* Do not poll a permanently-hung-up fd with no RX capacity. */
             }
-            fds[nf]=(struct pollfd){peers[i].fd,ev,0};map[nf].kind=4;map[nf].idx=i;nf++;
+            if(p->local_eof && p->pending_off==p->pending_len)
+                continue; /* No local reads remain; RX is sent directly when QUIC data arrives. */
+            if(p->reply_len>p->reply_off)ev|=POLLOUT;
+            else if(!p->opening){
+                if(!p->local_eof && capacity>0)ev|=POLLIN;
+                if(p->pending_off<p->pending_len)ev|=POLLOUT;
+            }
+            fds[nf]=(struct pollfd){p->fd,ev,0};map[nf].kind=4;map[nf].idx=i;nf++;
         }
         for(i=0;i<S5_MAX_PENDING;i++)if(pending[i].active){
             short ev = pending[i].reply_len > pending[i].reply_off
                 ? POLLOUT : POLLIN;
             fds[nf]=(struct pollfd){pending[i].fd,ev,0};map[nf].kind=6;map[nf].idx=i;nf++;
         }
+        poll_timeout_ms = (need_immediate_poll &&
+            !udpc_hysteria_output_pending(client))
+            ? 0 : udpc_hysteria_next_timeout_ms(client);
+        need_immediate_poll=0;
         poll_start_ns=s5_monotonic_ns();
-        do{pr=poll(fds,nf,udpc_hysteria_next_timeout_ms(client));}
+        do{pr=poll(fds,nf,poll_timeout_ms);}
         while(pr<0&&errno==EINTR&&(!stop||!*stop));
         poll_end_ns=s5_monotonic_ns();
         if(poll_end_ns>=poll_start_ns)io_stats.poll_wait_ns+=poll_end_ns-poll_start_ns;
         if(pr>0)io_stats.poll_wakeups++;
         else if(pr==0)io_stats.poll_timeouts++;
+        if(pr<0&&errno==EINTR&&stop&&*stop)break;
         if(pr<0&&errno!=EINTR){if(error&&cap)snprintf(error,cap,"poll SOCKS5: %s",strerror(errno));break;}
+        /*
+         * Drain QUIC input/ACKs and process due timers before handling local UDP
+         * relays, even when another fd woke poll or the timer just expired.
+         */
+        if(pr>=0 && (pr==0 ||
+           (fds[1].revents&(POLLIN|POLLOUT|POLLERR|POLLHUP)) ||
+           udpc_hysteria_next_timeout_ms(client)==0)) {
+            if(udpc_hysteria_poll(client,0,error,cap)){
+                if(error&&cap)fprintf(stderr,"SOCKS5 QUIC pump: %s\n",error);
+                break;
+            }
+        }
         if(pr>0)for(nfds_t k=0;k<nf;k++){if(!fds[k].revents)continue;
             if(map[k].kind==1&&(fds[k].revents&POLLIN)){
                 for(;;){
@@ -809,48 +844,96 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
                 }
                 if(ua->active&&(fds[k].revents&POLLIN)){
                     uint8_t d[64];
-                    ssize_t n=recv(ua->control_fd,d,sizeof(d),0);
-                    if(n<=0)s5_drop_udp(ua);
+                    ssize_t n=recv(ua->control_fd,d,sizeof(d),MSG_DONTWAIT);
+                    if(n==0 || (n<0 && errno!=EINTR &&
+                       errno!=EAGAIN && errno!=EWOULDBLOCK))
+                        s5_drop_udp(ua);
                 }
             }
             else if(map[k].kind==3&&map[k].idx<S5_MAX_UDP_ASSOC&&
                     uas[map[k].idx].active&&uas[map[k].idx].ready&&
                     (fds[k].revents&POLLIN))
                 s5_process_udp(&uas[map[k].idx]);
-            else if(map[k].kind==5&&(fds[k].revents&(POLLIN|POLLERR|POLLHUP))){/* QUIC is drained by udpc_hysteria_poll below. */}
+            else if(map[k].kind==5){/* QUIC was pumped before local fd dispatch. */}
             else if(map[k].kind==6&&map[k].idx<S5_MAX_PENDING){
                 struct s5_pending_client *p=&pending[map[k].idx];
                 if(s5_pending_io(client,p,peers,uas,fds[k].revents,error,cap)!=0)
                     s5_pending_drop(p);
             }
-            else if(map[k].kind==4){struct s5_tcp_peer*p=&peers[map[k].idx];if(!p->active)continue;
-                if(fds[k].revents&(POLLERR|POLLNVAL)){s5_drop_peer(p);continue;}
-                if(p->opening){if(fds[k].revents&POLLHUP)s5_drop_peer(p);continue;}
-                if(p->reply_len>p->reply_off&&(fds[k].revents&POLLOUT)){
-                    ssize_t n=send(p->fd,p->reply+p->reply_off,p->reply_len-p->reply_off,MSG_NOSIGNAL);
+            else if(map[k].kind==4){
+                struct s5_tcp_peer *p=&peers[map[k].idx];
+                short revents=fds[k].revents;
+                if(!p->active)continue;
+                if(revents&(POLLERR|POLLNVAL)){s5_drop_peer(p);continue;}
+                if(p->opening){
+                    if(revents&POLLHUP)s5_drop_peer(p);
+                    continue;
+                }
+                if(p->fd<0)continue;
+
+                /*
+                 * When TX capacity is exhausted POLLIN is not subscribed.
+                 * HUP may still repeat; peek without consuming kernel data and
+                 * detach this fd from poll until QUIC TX frees capacity.
+                 */
+                if(!p->local_eof && (revents&POLLHUP) &&
+                   udpc_hysteria_tcp_write_capacity(p->stream)==0) {
+                    uint8_t peek_byte;
+                    ssize_t peek_result;
+                    do {
+                        peek_result=recv(p->fd,&peek_byte,1,MSG_PEEK|MSG_DONTWAIT);
+                    } while(peek_result<0 && errno==EINTR);
+                    if(peek_result==0) {
+                        p->local_eof=1;
+                        if(udpc_hysteria_tcp_close_write_start(p->stream,error,cap))
+                            s5_drop_peer(p);
+                    } else if(peek_result>0 ||
+                              (peek_result<0 && (errno==EAGAIN||errno==EWOULDBLOCK))) {
+                        p->poll_hold_hup=1;
+                    } else {
+                        s5_drop_peer(p);
+                    }
+                }
+                if(!p->active || p->fd<0)continue;
+
+                if(p->reply_len>p->reply_off && (revents&POLLOUT)) {
+                    ssize_t n=send(p->fd,p->reply+p->reply_off,
+                                   p->reply_len-p->reply_off,MSG_NOSIGNAL|MSG_DONTWAIT);
                     if(n>0)p->reply_off+=(size_t)n;
-                    else if(n<0&&errno!=EINTR&&errno!=EAGAIN&&errno!=EWOULDBLOCK){s5_drop_peer(p);continue;}
+                    else if(n<0&&errno!=EINTR&&errno!=EAGAIN&&errno!=EWOULDBLOCK){
+                        s5_drop_peer(p);continue;
+                    }
                     if(p->active&&p->reply_off==p->reply_len){
                         int close_after=p->reply_close;
                         p->reply_len=0;p->reply_off=0;p->reply_close=0;
                         if(close_after){s5_drop_peer(p);continue;}
                     }
                 }
-                if(p->active&&p->reply_len==0&&(fds[k].revents&POLLOUT)&&
-                   p->pending_off<p->pending_len){
+                if(p->active&&p->reply_len==0 &&
+                   (revents&(POLLOUT|POLLHUP)) &&
+                   p->pending_off<p->pending_len) {
                     size_t want=p->pending_len-p->pending_off;
                     ssize_t n;
                     io_stats.local_send_calls++;
-                    n=send(p->fd,p->pending+p->pending_off,want,MSG_NOSIGNAL);
+                    do {
+                        n=send(p->fd,p->pending+p->pending_off,want,
+                               MSG_NOSIGNAL|MSG_DONTWAIT);
+                    } while(n<0 && errno==EINTR);
                     if(n>0){
                         io_stats.socks_to_local_bytes+=(uint64_t)n;
                         if((size_t)n<want)io_stats.local_send_partial++;
                         p->pending_off+=(size_t)n;
                     }else if(n<0&&(errno==EAGAIN||errno==EWOULDBLOCK)){
                         io_stats.local_send_eagain++;
-                    }else if(n<0&&errno!=EINTR){
+                        if(revents&POLLHUP){
+                            io_stats.local_send_errors++;
+                            s5_drop_peer(p);
+                            continue;
+                        }
+                    }else{
                         io_stats.local_send_errors++;
                         s5_drop_peer(p);
+                        continue;
                     }
                     if(p->active&&p->pending_off==p->pending_len){
                         uint64_t now_ns=s5_monotonic_ns();
@@ -862,18 +945,24 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
                         }
                         p->pending_since_ns=0;
                         p->pending_off=0;p->pending_len=0;
-                        if(p->remote_eof&&!p->remote_write_shutdown){(void)shutdown(p->fd,SHUT_WR);p->remote_write_shutdown=1;}
+                        if(p->remote_eof&&!p->remote_write_shutdown&&p->fd>=0){
+                            (void)shutdown(p->fd,SHUT_WR);
+                            p->remote_write_shutdown=1;
+                        }
                     }
                     s5_update_pending_peak(&io_stats,peers);
                 }
-                if(p->active&&p->reply_len==0&&(fds[k].revents&(POLLIN|POLLHUP)) &&
-                   udpc_hysteria_tcp_write_capacity(p->stream)>0){
+                if(p->active&&p->fd>=0&&p->reply_len==0&&!p->local_eof&&
+                   (revents&(POLLIN|POLLHUP)) &&
+                   udpc_hysteria_tcp_write_capacity(p->stream)>0) {
                     uint8_t data[S5_TCP_BUF];
                     size_t capacity=udpc_hysteria_tcp_write_capacity(p->stream);
                     size_t want=capacity<sizeof(data)?capacity:sizeof(data);
                     ssize_t n;
                     io_stats.local_recv_calls++;
-                    n=recv(p->fd,data,want,0);
+                    do {
+                        n=recv(p->fd,data,want,MSG_DONTWAIT);
+                    } while(n<0 && errno==EINTR);
                     if(n>0){
                         io_stats.local_to_quic_bytes+=(uint64_t)n;
                         if(udpc_hysteria_tcp_write_queue(p->stream,data,(size_t)n,error,cap))
@@ -882,7 +971,7 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
                         p->local_eof=1;
                         if(udpc_hysteria_tcp_close_write_start(p->stream,error,cap))
                             s5_drop_peer(p);
-                    }else if(errno!=EINTR&&errno!=EAGAIN&&errno!=EWOULDBLOCK){
+                    }else if(errno!=EAGAIN&&errno!=EWOULDBLOCK){
                         s5_drop_peer(p);
                     }
                 }
@@ -962,9 +1051,11 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
                     scanned++;
                 }
             }
+            if(budget==0)need_immediate_poll=1;
         }
         for(i=0;i<S5_MAX_UDP_ASSOC;i++)
-            if(uas[i].active&&uas[i].ready)s5_flush_udp(&uas[i]);
+            if(uas[i].active&&uas[i].ready&&s5_flush_udp(&uas[i]))
+                need_immediate_poll=1;
         for(i=0;i<S5_MAX_TCP;i++)if(peers[i].active){
             struct s5_tcp_peer *p=&peers[i];
             unsigned int batch;
@@ -1005,16 +1096,23 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
                 s5_update_pending_peak(&io_stats,peers);
                 break;
             }
+            if(p->active&&batch==S5_TCP_RX_BATCHES_PER_PEER&&
+               p->pending_len==p->pending_off&&
+               udpc_hysteria_tcp_has_rx_data(p->stream))
+                need_immediate_poll=1;
             if(p->active&&p->remote_eof&&p->pending_len==0&&
-               !p->remote_write_shutdown){
+               !p->remote_write_shutdown&&p->fd>=0){
                 (void)shutdown(p->fd,SHUT_WR);
                 p->remote_write_shutdown=1;
             }
-            if(p->active&&p->local_eof&&p->remote_eof&&p->pending_len==0)
-                s5_drop_peer(p);
+            if(p->active&&p->local_eof&&p->remote_eof&&p->pending_len==0){
+                if(p->fd>=0){close(p->fd);p->fd=-1;}
+                if(!udpc_hysteria_tcp_tx_pending(p->stream))
+                    s5_drop_peer(p);
+            }
         }
-        /* Send batched MAX_STREAM_DATA/MAX_DATA updates after the RX drain. */
-        if(udpc_hysteria_poll(client,0,error,cap)){
+        /* Send batched MAX_STREAM_DATA/MAX_DATA updates without a second RX drain. */
+        if(udpc_hysteria_flush(client,error,cap)){
             if(error&&cap)fprintf(stderr,"SOCKS5 QUIC flush: %s\n",error);
             break;
         }
