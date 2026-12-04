@@ -14,7 +14,7 @@ permissions:
 
 concurrency:
   group: udp-custom-openwrt-matrix
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build:
