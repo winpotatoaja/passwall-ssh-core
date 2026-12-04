@@ -28,6 +28,9 @@ USERNAME=""
 PASSWORD=""
 SEND_BPS=""
 RECV_BPS=""
+# QUIC receive flow-control windows: per-stream and connection-wide.
+RECEIVE_WINDOW_MIB=""
+CONNECTION_RECEIVE_WINDOW_MIB=""
 DEBUG_LOG="0"
 
 mkdir -p "$RUN_DIR" /tmp/etc
@@ -249,8 +252,8 @@ write_runtime_config() {
 
     [ -n "$PORTS" ] || PORTS="1-65535"
     [ -n "$ALLOW_INSECURE" ] || ALLOW_INSECURE="0"
-    [ -n "$SEND_BPS" ] || SEND_BPS="6250000"
-    [ -n "$RECV_BPS" ] || RECV_BPS="1250000"
+    [ -n "$SEND_BPS" ] || SEND_BPS="2500000"
+    [ -n "$RECV_BPS" ] || RECV_BPS="1875000"
     [ -n "$DEBUG_LOG" ] || DEBUG_LOG="0"
     [ -n "$RECEIVE_WINDOW_MIB" ] || RECEIVE_WINDOW_MIB="16"
     [ -n "$CONNECTION_RECEIVE_WINDOW_MIB" ] || CONNECTION_RECEIVE_WINDOW_MIB="40"
@@ -311,15 +314,15 @@ write_runtime_config() {
         return 1
     }
     valid_uint_range "$RECEIVE_WINDOW_MIB" 1 16 || {
-        log_error "Receive window must be between 1 and 16 MiB per stream."
+        log_error "QUIC stream receive window must be between 1 and 16 MiB."
         return 1
     }
     valid_uint_range "$CONNECTION_RECEIVE_WINDOW_MIB" 1 64 || {
-        log_error "Connection receive window must be between 1 and 64 MiB."
+        log_error "QUIC connection receive window must be between 1 and 64 MiB."
         return 1
     }
     [ "$CONNECTION_RECEIVE_WINDOW_MIB" -ge "$RECEIVE_WINDOW_MIB" ] || {
-        log_error "Connection receive window must be at least the per-stream window."
+        log_error "QUIC connection receive window must be at least the per-stream window."
         return 1
     }
     valid_uint_range "$UDP_IDLE_TIMEOUT_SEC" 30 300 || {
