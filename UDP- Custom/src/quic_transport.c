@@ -1388,7 +1388,7 @@ static int prepare_runtime(struct quic_runtime *rt,
         set_error(error, error_cap, "server host and UDP port specification are required");
         return -1;
     }
-    if (runtime_stopped(rt)) {
+    if (config->stop_flag != NULL && *config->stop_flag != 0) {
         set_error(error, error_cap, "QUIC startup cancelled by signal");
         return -1;
     }
@@ -1417,6 +1417,10 @@ static int prepare_runtime(struct quic_runtime *rt,
     memset(rt, 0, sizeof(*rt));
     rt->fd = -1;
     rt->stop_flag = config->stop_flag;
+    if (runtime_stopped(rt)) {
+        set_error(error, error_cap, "QUIC startup cancelled by signal");
+        return -1;
+    }
     rt->max_tcp_stream_rx_bytes =
         (size_t)receive_window_mib * 1024u * 1024u;
     rt->max_tcp_total_rx_bytes =
@@ -3165,10 +3169,6 @@ int udpc_hysteria_tcp_open_progress(
         return -1;
     }
 
-    if (rt->outbound_count > 0) {
-        if (error != NULL && error_cap > 0) error[0] = '\0';
-        return 0;
-    }
     now = monotonic_ns();
     if (now >= stream->open_deadline_ns) {
         if (stream->stream_id < 0) {
@@ -3182,6 +3182,10 @@ int udpc_hysteria_tcp_open_progress(
                       "timeout waiting for Hysteria TCP stream data");
         }
         return -1;
+    }
+    if (rt->outbound_count > 0) {
+        if (error != NULL && error_cap > 0) error[0] = '\0';
+        return 0;
     }
 
     /* Stream credit may arrive later; never wait or pump QUIC from here. */

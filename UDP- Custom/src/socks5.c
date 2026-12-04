@@ -1058,7 +1058,7 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
         for(i=0;i<S5_MAX_TCP;i++)if(peers[i].active){
             struct s5_tcp_peer *p=&peers[i];
             unsigned int batch;
-            if(p->opening||p->reply_len>p->reply_off||p->stream==NULL)continue;
+            if(p->fd<0||p->opening||p->reply_len>p->reply_off||p->stream==NULL)continue;
             for(batch=0;batch<S5_TCP_RX_BATCHES_PER_PEER && p->active &&
                          p->pending_len==p->pending_off;batch++){
                 size_t got=0;
