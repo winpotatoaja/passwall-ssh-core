@@ -92,7 +92,8 @@ struct udpc_hysteria_tcp_stream {
     uint64_t reset_error;
     int rx_fin;
     int rx_reset;
-    int tx_fin;
+    int tx_fin; /* A normal QUIC FIN was sent by the local endpoint. */
+    int tx_write_shutdown; /* Peer stopped accepting more stream data. */
     int opening;
     uint8_t *open_request;
     size_t open_request_len;
@@ -561,6 +562,8 @@ static int quic_stream_close_cb(ngtcp2_conn *conn, uint32_t flags,
     if (stream != NULL) {
         stream->quic_closed = 1;
         stream->rx_fin = 1;
+        stream->tx_write_shutdown = 1;
+        stream->tx_fin_requested = 0;
         stream->tx_fin_packet_pending = 0;
         free_tcp_tx_chunks(stream);
         if (stream->user_closed) unlink_tcp_stream(rt, stream);
@@ -2848,12 +2851,16 @@ static int tcp_write_stream_data(struct udpc_hysteria_tcp_stream *stream,
     return flush_quic_packets(rt, error, error_cap);
 }
 
+static void trim_tcp_tx_queue_for_close(
+    struct udpc_hysteria_tcp_stream *stream);
+
 static size_t tcp_write_capacity_internal(
     const struct udpc_hysteria_tcp_stream *stream)
 {
     size_t stream_remaining, connection_remaining;
     if (stream == NULL || stream->rt == NULL || stream->user_closed ||
-        stream->quic_closed || stream->tx_fin || stream->tx_fin_requested)
+        stream->quic_closed || stream->tx_fin || stream->tx_write_shutdown ||
+        stream->tx_fin_requested)
         return 0;
     if (stream->tx_queued_bytes >= UDPC_TCP_STREAM_TX_QUEUE_MAX_BYTES ||
         stream->rt->tcp_stream_tx_queued_bytes >=
@@ -2885,9 +2892,15 @@ int udpc_hysteria_tcp_write_queue(
         if (error != NULL && error_cap > 0) error[0] = '\0';
         return 0;
     }
+    if (stream != NULL && !stream->user_closed &&
+        (stream->quic_closed || stream->tx_write_shutdown)) {
+        /* The write direction is gone; preserve the independent RX direction. */
+        if (error != NULL && error_cap > 0) error[0] = '\0';
+        return 0;
+    }
     if (stream == NULL || stream->rt == NULL || stream->user_closed ||
         stream->opening || stream->quic_closed || stream->tx_fin ||
-        stream->tx_fin_requested || data == NULL) {
+        stream->tx_write_shutdown || stream->tx_fin_requested || data == NULL) {
         set_error(error, error_cap, "invalid or closed Hysteria TCP stream queue");
         return -1;
     }
@@ -2948,10 +2961,16 @@ int udpc_hysteria_tcp_write_progress(
         return -1;
     }
     if (stream->quic_closed) {
-        set_error(error, error_cap, "Hysteria TCP stream is closed");
-        return -1;
+        /*
+         * A closed QUIC stream can still have RX bytes buffered for SOCKS5.
+         * Stop scheduling TX without turning the pending RX drain into an error.
+         */
+        stream->tx_write_shutdown = 1;
+        stream->tx_fin_requested = 0;
+        if (error != NULL && error_cap > 0) error[0] = '\0';
+        return 0;
     }
-    if (stream->tx_fin) {
+    if (stream->tx_write_shutdown || stream->tx_fin) {
         if (error != NULL && error_cap > 0) error[0] = '\0';
         return 0;
     }
@@ -2983,6 +3002,18 @@ int udpc_hysteria_tcp_write_progress(
 
     if (nwrite == NGTCP2_ERR_STREAM_DATA_BLOCKED ||
         nwrite == NGTCP2_ERR_STREAM_ID_BLOCKED) {
+        if (error != NULL && error_cap > 0) error[0] = '\0';
+        return 0;
+    }
+    if (nwrite == NGTCP2_ERR_STREAM_SHUT_WR) {
+        /*
+         * STOP_SENDING closes only this QUIC stream's write direction.
+         * Keep the read direction alive so queued server response bytes drain.
+         * Retain the accepted TX prefix until ngtcp2 ACK/close callbacks release it.
+         */
+        stream->tx_write_shutdown = 1;
+        stream->tx_fin_requested = 0;
+        trim_tcp_tx_queue_for_close(stream);
         if (error != NULL && error_cap > 0) error[0] = '\0';
         return 0;
     }
@@ -3030,10 +3061,16 @@ int udpc_hysteria_tcp_close_write_start(
     struct udpc_hysteria_tcp_stream *stream,
     char *error, size_t error_cap)
 {
-    if (stream == NULL || stream->rt == NULL || stream->user_closed ||
-        stream->quic_closed) {
+    if (stream == NULL || stream->rt == NULL || stream->user_closed) {
         set_error(error, error_cap, "invalid or closed Hysteria TCP stream");
         return -1;
+    }
+    if (stream->quic_closed || stream->tx_write_shutdown || stream->tx_fin) {
+        if (stream->quic_closed)
+            stream->tx_write_shutdown = 1;
+        stream->tx_fin_requested = 0;
+        if (error != NULL && error_cap > 0) error[0] = '\0';
+        return 0;
     }
     stream->tx_fin_requested = 1;
     if (error != NULL && error_cap > 0) error[0] = '\0';
@@ -3459,7 +3496,7 @@ int udpc_hysteria_tcp_write(struct udpc_hysteria_tcp_stream *stream,
         set_error(error, error_cap, "invalid or closed Hysteria TCP stream");
         return -1;
     }
-    if (stream->quic_closed || stream->tx_fin) {
+    if (stream->quic_closed || stream->tx_fin || stream->tx_write_shutdown) {
         set_error(error, error_cap, "Hysteria TCP stream write side is closed");
         return -1;
     }
@@ -3478,8 +3515,13 @@ int udpc_hysteria_tcp_close_write(struct udpc_hysteria_tcp_stream *stream,
         set_error(error, error_cap, "invalid or closed Hysteria TCP stream");
         return -1;
     }
-    if (stream->tx_fin || stream->quic_closed) {
-        stream->tx_fin = 1;
+    if (stream->quic_closed) {
+        stream->tx_write_shutdown = 1;
+        stream->tx_fin_requested = 0;
+        return 0;
+    }
+    if (stream->tx_write_shutdown || stream->tx_fin) {
+        stream->tx_fin_requested = 0;
         return 0;
     }
     rt = stream->rt;
@@ -3706,7 +3748,8 @@ int udpc_hysteria_tcp_tx_pending(
     if (stream == NULL || stream->quic_closed) return 0;
     /* Sent chunks remain live until ACK; a requested FIN remains live until close. */
     return stream->tx_head != NULL ||
-           (stream->tx_fin_requested && !stream->tx_fin) ||
+           (!stream->tx_write_shutdown &&
+            stream->tx_fin_requested && !stream->tx_fin) ||
            stream->tx_fin_packet_pending;
 }
 
@@ -3728,7 +3771,8 @@ void udpc_hysteria_tcp_close(struct udpc_hysteria_tcp_stream *stream)
     rt = stream->rt;
     stream_id = stream->stream_id;
     already_quic_closed = stream->quic_closed;
-    graceful_finished = stream->tx_fin && !stream->tx_fin_packet_pending &&
+    graceful_finished = stream->tx_fin && !stream->tx_write_shutdown &&
+                        !stream->tx_fin_packet_pending &&
                         stream->rx_fin && !stream->rx_reset;
     abandoned_rx_bytes = stream->rx_len;
     stream->user_closed = 1;

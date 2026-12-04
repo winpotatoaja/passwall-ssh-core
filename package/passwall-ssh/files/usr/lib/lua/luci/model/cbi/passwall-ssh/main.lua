@@ -59,25 +59,27 @@ udpcustom_uci:load("passwall-ssh-udpcustom")
 m.uci:load("passwall-ssh-udpcustom")
 m:chain("passwall-ssh-udpcustom")
 
-local function format_mb_per_sec(bps_str, default_bps)
-    local n = tonumber(bps_str)
-    if not n or n < 0 then n = tonumber(default_bps) end
-    local mb = n / 1000000
-    if mb == math.floor(mb) then
-        return string.format("%.0f", mb)
+local function format_mbps_from_bytes_per_sec(bytes_per_sec_str, default_bytes_per_sec)
+    local bytes_per_sec = tonumber(bytes_per_sec_str)
+    if not bytes_per_sec or bytes_per_sec < 0 then
+        bytes_per_sec = tonumber(default_bytes_per_sec)
     end
-    return (string.format("%.4f", mb):gsub("0+$", ""):gsub("%.$", ""))
+    local mbps = (bytes_per_sec * 8) / 1000000
+    if mbps == math.floor(mbps) then
+        return string.format("%.0f", mbps)
+    end
+    return (string.format("%.4f", mbps):gsub("0+$", ""):gsub("%.$", ""))
 end
 
-local function parse_mb_to_bps(val, default_bps)
+local function parse_mbps_to_bytes_per_sec(val, default_bytes_per_sec)
     val = tostring(val or ""):gsub(",", "."):match("^%s*(.-)%s*$")
-    local n = tonumber(val)
-    if not n or n < 0 then
-        return default_bps
+    local mbps = tonumber(val)
+    if not mbps or mbps < 0 then
+        return default_bytes_per_sec
     end
-    local bps = math.floor(n * 1000000 + 0.5)
-    if bps > 999999999999 then bps = 999999999999 end
-    return string.format("%.0f", bps)
+    local bytes_per_sec = math.floor((mbps * 1000000 / 8) + 0.5)
+    if bytes_per_sec > 999999999999 then bytes_per_sec = 999999999999 end
+    return string.format("%.0f", bytes_per_sec)
 end
 
 m.on_before_save = function(self)
@@ -164,16 +166,16 @@ m.on_before_save = function(self)
             return trim(value)
         end
 
-        local function udp_bps_from_mb_form(form_name, option, default_bps)
-            local raw_mb = luci.http.formvalue(form_name)
-            if raw_mb == nil then
+        local function udp_bps_from_mbps_form(form_name, option, default_bps)
+            local raw_mbps = luci.http.formvalue(form_name)
+            if raw_mbps == nil then
                 local existing = udpcustom_uci:get("passwall-ssh-udpcustom", "udp_custom", option)
                 if existing and tostring(existing):match("^%d+$") then
                     return tostring(existing)
                 end
                 return default_bps
             end
-            return parse_mb_to_bps(raw_mb, default_bps)
+            return parse_mbps_to_bytes_per_sec(raw_mbps, default_bps)
         end
 
         local function sanitize_int(val, default, min_val, max_val)
@@ -226,8 +228,8 @@ m.on_before_save = function(self)
             allow_insecure = insecure_val,
             username = udp_form_value("udpcustom_username", "username", ""),
             password = tostring(password),
-            send_bps = udp_bps_from_mb_form("udpcustom_send_mb", "send_bps", "6250000"),
-            recv_bps = udp_bps_from_mb_form("udpcustom_recv_mb", "recv_bps", "1250000"),
+            send_bps = udp_bps_from_mbps_form("udpcustom_send_mbps", "send_bps", "6250000"),
+            recv_bps = udp_bps_from_mbps_form("udpcustom_recv_mbps", "recv_bps", "1250000"),
             receive_window_mib = stream_window_val,
             connection_receive_window_mib = connection_window_val,
             udp_idle_timeout_sec = sanitize_int(
@@ -407,9 +409,9 @@ header_ui.cfgvalue = function()
     local udp_insecure = udpcustom_uci:get("passwall-ssh-udpcustom", "udp_custom", "allow_insecure") or "0"
     local udp_disable_pmtud = udpcustom_uci:get("passwall-ssh-udpcustom", "udp_custom", "disable_pmtud") or "0"
     local udp_debug_log = udpcustom_uci:get("passwall-ssh-udpcustom", "udp_custom", "debug_log") or "0"
-    local udp_send_mb = slowdns_html_escape(format_mb_per_sec(
+    local udp_send_mbps = slowdns_html_escape(format_mbps_from_bytes_per_sec(
         udpcustom_uci:get("passwall-ssh-udpcustom", "udp_custom", "send_bps"), "6250000"))
-    local udp_recv_mb = slowdns_html_escape(format_mb_per_sec(
+    local udp_recv_mbps = slowdns_html_escape(format_mbps_from_bytes_per_sec(
         udpcustom_uci:get("passwall-ssh-udpcustom", "udp_custom", "recv_bps"), "1250000"))
 
     return [=[
@@ -1076,22 +1078,22 @@ header_ui.cfgvalue = function()
 
                 <div id="udpcustom-advanced-panel" style="display: none;">
                     <div class="cbi-value">
-                        <label class="cbi-value-title" for="udpcustom_send_mb">Send Limit (MB/s) :</label>
+                        <label class="cbi-value-title" for="udpcustom_send_mbps">Upload Limit (Mbps) :</label>
                         <div class="cbi-value-field">
                             <input type="text" inputmode="decimal" class="cbi-input-text"
-                                id="udpcustom_send_mb" name="udpcustom_send_mb"
-                                value="]=] .. udp_send_mb .. [=[" placeholder="6.25" />
-                            <div class="cbi-value-description">Upload bandwidth limit in MB/s (e.g. 10 MB/s ≈ 80 Mbps).</div>
+                                id="udpcustom_send_mbps" name="udpcustom_send_mbps"
+                                value="]=] .. udp_send_mbps .. [=[" placeholder="50" />
+                            <div class="cbi-value-description">Upload bandwidth limit in Mbps. Default: 50 Mbps.</div>
                         </div>
                     </div>
 
                     <div class="cbi-value">
-                        <label class="cbi-value-title" for="udpcustom_recv_mb">Receive Limit (MB/s) :</label>
+                        <label class="cbi-value-title" for="udpcustom_recv_mbps">Download Limit (Mbps) :</label>
                         <div class="cbi-value-field">
                             <input type="text" inputmode="decimal" class="cbi-input-text"
-                                id="udpcustom_recv_mb" name="udpcustom_recv_mb"
-                                value="]=] .. udp_recv_mb .. [=[" placeholder="1.25" />
-                            <div class="cbi-value-description">Download bandwidth limit in MB/s (e.g. 10 MB/s ≈ 80 Mbps).</div>
+                                id="udpcustom_recv_mbps" name="udpcustom_recv_mbps"
+                                value="]=] .. udp_recv_mbps .. [=[" placeholder="10" />
+                            <div class="cbi-value-description">Download bandwidth limit in Mbps. Default: 10 Mbps.</div>
                         </div>
                     </div>
 
