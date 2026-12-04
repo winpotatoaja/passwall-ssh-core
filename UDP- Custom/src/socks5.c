@@ -745,8 +745,8 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
             if(p->poll_hold_hup) {
                 if(!p->local_eof && capacity>0)
                     p->poll_hold_hup=0;
-                else if(capacity==0)
-                    continue; /* Do not poll a permanently-hung-up fd with no RX capacity. */
+                else if(!p->local_eof && capacity==0)
+                    continue; /* Do not poll a HUP fd until upload capacity returns. */
             }
             if(p->local_eof && p->pending_off==p->pending_len)
                 continue; /* No local reads remain; RX is sent directly when QUIC data arrives. */
@@ -977,7 +977,6 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
                 }
             }
         }
-        if(udpc_hysteria_poll(client,0,error,cap)){if(error&&cap)fprintf(stderr,"SOCKS5 QUIC pump: %s\n",error);break;}
         for(i=0;i<S5_MAX_TCP;i++)if(peers[i].active&&peers[i].opening){
             struct s5_tcp_peer *p=&peers[i];
             int open_rv=udpc_hysteria_tcp_open_progress(p->stream,error,cap);
