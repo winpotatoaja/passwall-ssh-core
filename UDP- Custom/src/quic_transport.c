@@ -41,6 +41,7 @@ struct udpc_pending_datagram {
 struct udpc_quic_outbound_packet {
     struct sockaddr_in destination;
     size_t len;
+    int64_t fin_stream_id; /* -1 unless this packet carries a stream FIN. */
     uint8_t data[UDPC_QUIC_MAX_PACKET + UDPC_XPLUS_SALT_SIZE];
 };
 
@@ -87,6 +88,7 @@ struct udpc_hysteria_tcp_stream {
     uint64_t tx_enqueued_offset;
     size_t tx_queued_bytes;
     int tx_fin_requested;
+    int tx_fin_packet_pending;
     uint64_t reset_error;
     int rx_fin;
     int rx_reset;
@@ -959,6 +961,7 @@ static int queue_quic_packet(struct quic_runtime *rt,
     entry = &rt->outbound_queue[index];
     entry->destination = *destination;
     entry->len = wrapped_len;
+    entry->fin_stream_id = -1;
     memcpy(entry->data, wrapped, wrapped_len);
     rt->outbound_count++;
     if (error != NULL && error_cap > 0) error[0] = '\0';
@@ -1004,6 +1007,12 @@ static int flush_outbound_queue(struct quic_runtime *rt,
         rt->tx_packets++;
         if (rt->conn != NULL)
             ngtcp2_conn_update_pkt_tx_time(rt->conn, monotonic_ns());
+        if (entry->fin_stream_id >= 0) {
+            struct udpc_hysteria_tcp_stream *stream =
+                find_tcp_stream(rt, entry->fin_stream_id);
+            if (stream != NULL)
+                stream->tx_fin_packet_pending = 0;
+        }
         memset(entry, 0, sizeof(*entry));
         rt->outbound_head =
             (rt->outbound_head + 1u) % UDPC_QUIC_OUTBOUND_QUEUE_CAP;
@@ -1072,6 +1081,16 @@ static int send_quic_packet(struct quic_runtime *rt, const uint8_t *packet,
     free(wrapped);
     rt->tx_packets++;
     return 0;
+}
+
+static void mark_last_outbound_packet_fin(struct quic_runtime *rt,
+                                          int64_t stream_id)
+{
+    size_t index;
+    if (rt == NULL || rt->outbound_count == 0 || stream_id < 0) return;
+    index = (rt->outbound_head + rt->outbound_count - 1u) %
+            UDPC_QUIC_OUTBOUND_QUEUE_CAP;
+    rt->outbound_queue[index].fin_stream_id = stream_id;
 }
 
 static int flush_quic_packets(struct quic_runtime *rt, char *error, size_t error_cap)
@@ -2949,6 +2968,7 @@ int udpc_hysteria_tcp_write_progress(
     uint64_t now;
     uint32_t flags = NGTCP2_WRITE_STREAM_FLAG_NONE;
     int sending_fin = 0;
+    int send_rv = 0;
 
     if (stream == NULL || stream->rt == NULL || stream->user_closed ||
         stream->opening) {
@@ -3011,15 +3031,20 @@ int udpc_hysteria_tcp_write_progress(
         stream->tx_next_offset += (uint64_t)accepted;
     }
     if (nwrite > 0) {
-        int send_rv = send_quic_packet(rt, packet, (size_t)nwrite,
-                                       error, error_cap);
+        send_rv = send_quic_packet(rt, packet, (size_t)nwrite,
+                                   error, error_cap);
         if (send_rv < 0) return -1;
         if (send_rv == 0)
             ngtcp2_conn_update_pkt_tx_time(rt->conn, now);
     }
 
-    if (sending_fin && nwrite > 0 && accepted == 0)
+    if (sending_fin && nwrite > 0 && accepted == 0) {
         stream->tx_fin = 1;
+        if (send_rv > 0) {
+            stream->tx_fin_packet_pending = 1;
+            mark_last_outbound_packet_fin(rt, stream->stream_id);
+        }
+    }
     if (nwrite > 0 || accepted > 0) {
         rt->phase = "Hysteria TCP stream";
         if (error != NULL && error_cap > 0) error[0] = '\0';
@@ -3554,6 +3579,10 @@ int udpc_hysteria_tcp_close_write(struct udpc_hysteria_tcp_stream *stream,
         }
         if (nwrite > 0 && accepted == 0) {
             stream->tx_fin = 1;
+            if (send_rv > 0) {
+                stream->tx_fin_packet_pending = 1;
+                mark_last_outbound_packet_fin(rt, stream->stream_id);
+            }
             break;
         }
         if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0) {
@@ -3714,7 +3743,9 @@ int udpc_hysteria_tcp_tx_pending(
 {
     if (stream == NULL || stream->quic_closed) return 0;
     /* Sent chunks remain live until ACK; a requested FIN remains live until close. */
-    return stream->tx_head != NULL || stream->tx_fin_requested;
+    return stream->tx_head != NULL ||
+           (stream->tx_fin_requested && !stream->tx_fin) ||
+           stream->tx_fin_packet_pending;
 }
 
 int udpc_hysteria_tcp_has_rx_data(
@@ -3728,12 +3759,15 @@ void udpc_hysteria_tcp_close(struct udpc_hysteria_tcp_stream *stream)
     struct quic_runtime *rt;
     int64_t stream_id;
     int already_quic_closed;
+    int graceful_finished;
     size_t abandoned_rx_bytes;
 
     if (stream == NULL || stream->user_closed) return;
     rt = stream->rt;
     stream_id = stream->stream_id;
     already_quic_closed = stream->quic_closed;
+    graceful_finished = stream->tx_fin && !stream->tx_fin_packet_pending &&
+                        stream->rx_fin && !stream->rx_reset;
     abandoned_rx_bytes = stream->rx_len;
     stream->user_closed = 1;
 
@@ -3775,7 +3809,7 @@ void udpc_hysteria_tcp_close(struct udpc_hysteria_tcp_stream *stream)
         return;
     }
 
-    if (!already_quic_closed) {
+    if (!already_quic_closed && !graceful_finished) {
         (void)ngtcp2_conn_shutdown_stream(rt->conn, 0, stream_id,
                                           UDPC_TCP_STREAM_APP_ERROR);
     }
