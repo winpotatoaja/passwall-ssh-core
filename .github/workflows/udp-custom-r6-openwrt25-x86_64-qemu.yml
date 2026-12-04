@@ -145,7 +145,7 @@ jobs:
             start=$(( (n - 1) * chunk ))
             end=$(( n * chunk - 1 ))
             (
-              curl --socks5-hostname 127.0.0.1:1080 -fLsS --connect-timeout 20 --max-time 240 \
+              curl --socks5-hostname 127.0.0.1:1080 -fLsS --connect-timeout 20 --max-time 240 --retry 4 --retry-all-errors --retry-delay 2 --retry-max-time 30 \
                 --range "$start-$end" --max-filesize "$chunk" -o "$outdir/part-$n.bin" \
                 -w '%{http_code}' "$url" >"$outdir/http-$n.txt" 2>"$outdir/curl-$n.log"
               rc=$?
