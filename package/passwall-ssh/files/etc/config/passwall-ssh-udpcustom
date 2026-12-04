@@ -6,26 +6,10 @@ config udpcustom 'udp_custom'
 	option allow_insecure '0'
 	option username ''
 	option password ''
-
-# Bandwidth limits in bytes per second.
-# send_bps is client upload; recv_bps is client download.
-# Defaults: 20 Mbps upload (2500000 B/s), 15 Mbps download (1875000 B/s).
 	option send_bps '2500000'
 	option recv_bps '1875000'
-
-# QUIC receive-flow-control windows.
-# Per-stream window: 1-16 MiB; connection-wide window: 1-64 MiB.
-# The connection-wide window must be at least the per-stream window.
-# Defaults: 16 MiB per stream / 40 MiB per QUIC connection.
 	option receive_window_mib '16'
 	option connection_receive_window_mib '40'
-
-# UDP association idle timeout: 30-300 seconds.
 	option udp_idle_timeout_sec '30'
-
-# Disable QUIC Path MTU Discovery (true/false).
 	option disable_pmtud '0'
-
-# Write detailed UDP Custom diagnostics to the LuCI Log tab.
-# Disabled by default.
 	option debug_log '0'
