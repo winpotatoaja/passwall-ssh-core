@@ -191,10 +191,10 @@ static int load_config(const char *path, struct app_config *config,
             }
         } else if (strcmp(key, "receive_window_mib") == 0) {
             uint64_t parsed;
-            if (parse_u64(value, &parsed) != 0 || parsed < 1 || parsed > 4) {
+            if (parse_u64(value, &parsed) != 0 || parsed < 1 || parsed > 16) {
                 if (error && error_cap)
                     (void)snprintf(error, error_cap,
-                                   "config line %lu: receive_window_mib must be 1-4",
+                                   "config line %lu: receive_window_mib must be 1-16",
                                    line_number);
                 goto done;
             }

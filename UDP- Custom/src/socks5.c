@@ -731,7 +731,7 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
                         peers[idx].stream,error,cap);
                     if(progress_rv<0){
                         if(s5_debug_enabled())
-                            fprintf(stderr,"[UDPC-DEBUG] TCP stream write progress failed for %s:%u: %s\\n",
+                            fprintf(stderr,"[UDPC-DEBUG] TCP stream write progress failed for %s:%u: %s\n",
                                 peers[idx].destination_host,
                                 (unsigned int)peers[idx].destination_port,
                                 error&&cap&&error[0]?error:"unknown error");
