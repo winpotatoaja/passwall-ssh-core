@@ -39,8 +39,8 @@ if not raw_udp_conf then
         "\toption allow_insecure '0'",
         "\toption username ''",
         "\toption password ''",
-        "\toption send_bps '6250000'",
-        "\toption recv_bps '1250000'",
+        "\toption send_bps '2500000'",
+        "\toption recv_bps '1875000'",
         "\toption receive_window_mib '16'",
         "\toption connection_receive_window_mib '40'",
         "\toption udp_idle_timeout_sec '30'",
@@ -228,8 +228,8 @@ m.on_before_save = function(self)
             allow_insecure = insecure_val,
             username = udp_form_value("udpcustom_username", "username", ""),
             password = tostring(password),
-            send_bps = udp_bps_from_mbps_form("udpcustom_send_mbps", "send_bps", "6250000"),
-            recv_bps = udp_bps_from_mbps_form("udpcustom_recv_mbps", "recv_bps", "1250000"),
+            send_bps = udp_bps_from_mbps_form("udpcustom_send_mbps", "send_bps", "2500000"),
+            recv_bps = udp_bps_from_mbps_form("udpcustom_recv_mbps", "recv_bps", "1875000"),
             receive_window_mib = stream_window_val,
             connection_receive_window_mib = connection_window_val,
             udp_idle_timeout_sec = sanitize_int(
@@ -410,9 +410,9 @@ header_ui.cfgvalue = function()
     local udp_disable_pmtud = udpcustom_uci:get("passwall-ssh-udpcustom", "udp_custom", "disable_pmtud") or "0"
     local udp_debug_log = udpcustom_uci:get("passwall-ssh-udpcustom", "udp_custom", "debug_log") or "0"
     local udp_send_mbps = slowdns_html_escape(format_mbps_from_bytes_per_sec(
-        udpcustom_uci:get("passwall-ssh-udpcustom", "udp_custom", "send_bps"), "6250000"))
+        udpcustom_uci:get("passwall-ssh-udpcustom", "udp_custom", "send_bps"), "2500000"))
     local udp_recv_mbps = slowdns_html_escape(format_mbps_from_bytes_per_sec(
-        udpcustom_uci:get("passwall-ssh-udpcustom", "udp_custom", "recv_bps"), "1250000"))
+        udpcustom_uci:get("passwall-ssh-udpcustom", "udp_custom", "recv_bps"), "1875000"))
 
     return [=[
     <style>
@@ -989,7 +989,7 @@ header_ui.cfgvalue = function()
                     <div class="pw-udpcustom-title">UDP Custom Configuration</div>
                     <p class="pw-udpcustom-sub">Configure UDP Custom server, port range, SNI, account credentials, and advanced transport tuning.</p>
                 </div>
-                <span class="pw-udpcustom-badge">UDP Custom • FastSSH / HTTP Custom</span>
+                <span class="pw-udpcustom-badge">UDP Custom</span>
             </div>
 
             <div id="udpcustom-settings-panel">
@@ -1082,8 +1082,8 @@ header_ui.cfgvalue = function()
                         <div class="cbi-value-field">
                             <input type="text" inputmode="decimal" class="cbi-input-text"
                                 id="udpcustom_send_mbps" name="udpcustom_send_mbps"
-                                value="]=] .. udp_send_mbps .. [=[" placeholder="50" />
-                            <div class="cbi-value-description">Upload bandwidth limit in Mbps. Default: 50 Mbps.</div>
+                                value="]=] .. udp_send_mbps .. [=[" placeholder="20" />
+                            <div class="cbi-value-description">Upload bandwidth limit in Mbps. Default: 20 Mbps.</div>
                         </div>
                     </div>
 
@@ -1092,28 +1092,28 @@ header_ui.cfgvalue = function()
                         <div class="cbi-value-field">
                             <input type="text" inputmode="decimal" class="cbi-input-text"
                                 id="udpcustom_recv_mbps" name="udpcustom_recv_mbps"
-                                value="]=] .. udp_recv_mbps .. [=[" placeholder="10" />
-                            <div class="cbi-value-description">Download bandwidth limit in Mbps. Default: 10 Mbps.</div>
+                                value="]=] .. udp_recv_mbps .. [=[" placeholder="15" />
+                            <div class="cbi-value-description">Download bandwidth limit in Mbps. Default: 15 Mbps.</div>
                         </div>
                     </div>
 
                     <div class="cbi-value">
-                        <label class="cbi-value-title" for="udpcustom_receive_window_mib">Receive Window (MiB) :</label>
+                        <label class="cbi-value-title" for="udpcustom_receive_window_mib">QUIC Stream Receive Window (MiB) :</label>
                         <div class="cbi-value-field">
                             <input type="text" inputmode="numeric" pattern="[0-9]*" class="cbi-input-text"
                                 id="udpcustom_receive_window_mib" name="udpcustom_receive_window_mib"
                                 value="]=] .. uc("receive_window_mib", "16") .. [=[" placeholder="16" />
-                            <div class="cbi-value-description">Allowed: 1-16 MiB per stream. Native HTTP Custom default: 16 MiB.</div>
+                            <div class="cbi-value-description">QUIC flow-control limit for each stream carrying a proxied TCP connection. Allowed: 1-16 MiB. Default: 16 MiB.</div>
                         </div>
                     </div>
 
                     <div class="cbi-value">
-                        <label class="cbi-value-title" for="udpcustom_connection_receive_window_mib">Connection Receive Window (MiB) :</label>
+                        <label class="cbi-value-title" for="udpcustom_connection_receive_window_mib">QUIC Connection Receive Window (MiB) :</label>
                         <div class="cbi-value-field">
                             <input type="text" inputmode="numeric" pattern="[0-9]*" class="cbi-input-text"
                                 id="udpcustom_connection_receive_window_mib" name="udpcustom_connection_receive_window_mib"
                                 value="]=] .. uc("connection_receive_window_mib", "40") .. [=[" placeholder="40" />
-                            <div class="cbi-value-description">Allowed: 1-64 MiB and must be at least the per-stream window. Native HTTP Custom default: 40 MiB.</div>
+                            <div class="cbi-value-description">Aggregate QUIC flow-control limit shared by all streams in this connection. Allowed: 1-64 MiB; must be at least the per-stream window. Default: 40 MiB.</div>
                         </div>
                     </div>
 
