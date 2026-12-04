@@ -9,6 +9,7 @@ on:
       - "UDP- Custom/**"
       - "package/passwall-ssh/files/etc/config/passwall-ssh-udpcustom"
       - "package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh"
+      - "package/passwall-ssh/files/usr/lib/lua/luci/model/cbi/passwall-ssh/main.lua"
   workflow_dispatch:
 
 permissions:

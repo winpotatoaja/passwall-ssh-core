@@ -41,7 +41,8 @@ if not raw_udp_conf then
         "\toption password ''",
         "\toption send_bps '6250000'",
         "\toption recv_bps '1250000'",
-        "\toption receive_window_mib '2'",
+        "\toption receive_window_mib '16'",
+        "\toption connection_receive_window_mib '40'",
         "\toption udp_idle_timeout_sec '30'",
         "\toption disable_pmtud '0'",
         "\toption debug_log '0'",
@@ -207,6 +208,16 @@ m.on_before_save = function(self)
         local ports_val = udp_form_value("udpcustom_ports", "ports", "1-65535")
         if ports_val == "" then ports_val = "1-65535" end
 
+        local stream_window_val = sanitize_int(
+            udp_form_value("udpcustom_receive_window_mib", "receive_window_mib", "16"),
+            "16", 1, 16)
+        local connection_window_val = sanitize_int(
+            udp_form_value("udpcustom_connection_receive_window_mib",
+                "connection_receive_window_mib", "40"), "40", 1, 64)
+        if tonumber(connection_window_val) < tonumber(stream_window_val) then
+            connection_window_val = stream_window_val
+        end
+
         local udp_values = {
             enabled = enabled_val,
             server = udp_form_value("udpcustom_server", "server", ""),
@@ -217,8 +228,8 @@ m.on_before_save = function(self)
             password = tostring(password),
             send_bps = udp_bps_from_mb_form("udpcustom_send_mb", "send_bps", "6250000"),
             recv_bps = udp_bps_from_mb_form("udpcustom_recv_mb", "recv_bps", "1250000"),
-            receive_window_mib = sanitize_int(
-                udp_form_value("udpcustom_receive_window_mib", "receive_window_mib", "2"), "2", 1, 4),
+            receive_window_mib = stream_window_val,
+            connection_receive_window_mib = connection_window_val,
             udp_idle_timeout_sec = sanitize_int(
                 udp_form_value("udpcustom_udp_idle_timeout_sec", "udp_idle_timeout_sec", "30"), "30", 30, 300),
             disable_pmtud = pmtud_val,
@@ -1089,8 +1100,18 @@ header_ui.cfgvalue = function()
                         <div class="cbi-value-field">
                             <input type="text" inputmode="numeric" pattern="[0-9]*" class="cbi-input-text"
                                 id="udpcustom_receive_window_mib" name="udpcustom_receive_window_mib"
-                                value="]=] .. uc("receive_window_mib", "2") .. [=[" placeholder="2" />
-                            <div class="cbi-value-description">Allowed: 1-4 MiB per stream; connection window is automatically 4x (default: 2 MiB).</div>
+                                value="]=] .. uc("receive_window_mib", "16") .. [=[" placeholder="16" />
+                            <div class="cbi-value-description">Allowed: 1-16 MiB per stream. Native HTTP Custom default: 16 MiB.</div>
+                        </div>
+                    </div>
+
+                    <div class="cbi-value">
+                        <label class="cbi-value-title" for="udpcustom_connection_receive_window_mib">Connection Receive Window (MiB) :</label>
+                        <div class="cbi-value-field">
+                            <input type="text" inputmode="numeric" pattern="[0-9]*" class="cbi-input-text"
+                                id="udpcustom_connection_receive_window_mib" name="udpcustom_connection_receive_window_mib"
+                                value="]=] .. uc("connection_receive_window_mib", "40") .. [=[" placeholder="40" />
+                            <div class="cbi-value-description">Allowed: 1-64 MiB and must be at least the per-stream window. Native HTTP Custom default: 40 MiB.</div>
                         </div>
                     </div>
 
