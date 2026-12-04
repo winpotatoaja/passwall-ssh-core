@@ -29,6 +29,7 @@ struct udpc_hysteria_transport_stats {
     uint64_t quic_rx_packets;
     uint64_t datagrams_received;
     uint64_t datagrams_accepted;
+    uint64_t datagrams_tx_congestion_dropped;
     uint64_t datagram_callbacks;
     uint64_t datagrams_oversize_dropped;
     uint64_t datagrams_queue_dropped;
@@ -133,11 +134,15 @@ void udpc_hysteria_get_transport_stats(
 
 /* File descriptor used by the QUIC UDP transport; owned by the client. */
 int udpc_hysteria_get_poll_fd(const struct udpc_hysteria_client *client);
+/* Return the next bounded SOCKS poll timeout (0-10 ms) from QUIC expiry. */
+int udpc_hysteria_next_timeout_ms(
+    const struct udpc_hysteria_client *client);
 /* Advance QUIC timers and receive events; timeout_ms=0 is nonblocking. */
 int udpc_hysteria_poll(struct udpc_hysteria_client *client,
                        unsigned int timeout_ms,
                        char *error, size_t error_cap);
-/* Send a UDP payload through the default authenticated association. */
+/* Send a UDP payload through the default authenticated association.
+ * Congestion-blocked DATAGRAM frames are dropped rather than blocking the caller. */
 int udpc_hysteria_send_udp(struct udpc_hysteria_client *client,
                            const char *host, uint16_t port,
                            const uint8_t *payload, size_t payload_len,

@@ -20,7 +20,7 @@
 #include <ngtcp2/ngtcp2_crypto.h>
 
 #define UDPC_QUIC_MAX_PACKET NGTCP2_MAX_UDP_PAYLOAD_SIZE
-#define UDPC_QUIC_RX_BATCH_LIMIT 32u
+#define UDPC_QUIC_RX_BATCH_LIMIT 128u
 #define UDPC_QUIC_MAX_RECV_PACKET NGTCP2_DEFAULT_MAX_RECV_UDP_PAYLOAD_SIZE
 #define UDPC_QUIC_DEFAULT_TIMEOUT_MS 10000u
 #define UDPC_QUIC_DATAGRAM_LIMIT 1200u
@@ -159,6 +159,7 @@ struct quic_runtime {
     size_t datagram_queue_bytes;
     uint64_t datagrams_received;
     uint64_t datagrams_accepted;
+    uint64_t datagrams_tx_congestion_dropped;
     uint64_t datagram_callbacks;
     uint64_t datagrams_oversize_dropped;
     uint64_t datagrams_queue_dropped;
@@ -928,7 +929,7 @@ static int flush_quic_packets(struct quic_runtime *rt, char *error, size_t error
         set_error(error, error_cap, "allocate QUIC packet buffer");
         return -1;
     }
-    for (i = 0; i < 16; i++) {
+    for (i = 0; i < 32; i++) {
         ngtcp2_pkt_info pi;
         ngtcp2_ssize nwrite;
         uint64_t now = monotonic_ns();
@@ -1262,7 +1263,10 @@ static int pump_quic_event(struct quic_runtime *rt, uint64_t deadline_ns,
     int ready;
 
     if (expiry < wait_until) wait_until = expiry;
-    ready = wait_for_quic_event(rt, wait_until);
+    if (wait_until <= monotonic_ns())
+        ready = 1; /* timeout_ms=0: drain the nonblocking socket directly */
+    else
+        ready = wait_for_quic_event(rt, wait_until);
     if (ready < 0) {
         if (error && error_cap)
             (void)snprintf(error, error_cap, "poll UDP socket: %s", strerror(errno));
@@ -1286,6 +1290,24 @@ static int pump_quic_event(struct quic_runtime *rt, uint64_t deadline_ns,
         return -1;
     }
     return flush_quic_packets(rt, error, error_cap);
+}
+
+int udpc_hysteria_next_timeout_ms(
+    const struct udpc_hysteria_client *client)
+{
+    uint64_t expiry, now, delta_ms;
+    if (client == NULL || client->rt.conn == NULL ||
+        !client->rt.handshake_complete)
+        return 0;
+    expiry = ngtcp2_conn_get_expiry(client->rt.conn);
+    if (expiry == UINT64_MAX)
+        return 10;
+    now = monotonic_ns();
+    if (expiry <= now)
+        return 0;
+    delta_ms = (expiry - now + NGTCP2_MILLISECONDS - 1u) /
+               NGTCP2_MILLISECONDS;
+    return delta_ms > 10u ? 10 : (int)delta_ms;
 }
 
 int udpc_hysteria_poll(struct udpc_hysteria_client *client,
@@ -1906,6 +1928,8 @@ void udpc_hysteria_get_transport_stats(
     stats->quic_rx_packets = rt->rx_quic_packets;
     stats->datagrams_received = rt->datagrams_received;
     stats->datagrams_accepted = rt->datagrams_accepted;
+    stats->datagrams_tx_congestion_dropped =
+        rt->datagrams_tx_congestion_dropped;
     stats->datagram_callbacks = rt->datagram_callbacks;
     stats->datagrams_oversize_dropped = rt->datagrams_oversize_dropped;
     stats->datagrams_queue_dropped = rt->datagrams_queue_dropped;
@@ -2045,15 +2069,22 @@ static void discard_pending_datagrams_for_session(
     }
 }
 
+/*
+ * Submit one QUIC DATAGRAM without waiting for congestion control or peer I/O.
+ * Return 0=accepted, 1=dropped because ngtcp2 could not accept it, -1=fatal.
+ */
 static int send_one_quic_datagram(struct quic_runtime *rt,
                                   const uint8_t *wire, size_t wire_len,
-                                  uint64_t deadline_ns, uint64_t dgram_id,
+                                  uint64_t dgram_id,
                                   char *error, size_t error_cap)
 {
     uint8_t *packet;
     ngtcp2_vec vec;
-    unsigned int attempts = 0;
-    int rv = -1;
+    ngtcp2_pkt_info pi;
+    ngtcp2_ssize nwrite;
+    uint64_t now;
+    int accepted = 0;
+    int result = -1;
 
     packet = (uint8_t *)malloc(UDPC_QUIC_MAX_PACKET);
     if (packet == NULL) {
@@ -2062,54 +2093,38 @@ static int send_one_quic_datagram(struct quic_runtime *rt,
     }
     vec.base = (uint8_t *)wire;
     vec.len = wire_len;
+    memset(&pi, 0, sizeof(pi));
+    now = monotonic_ns();
 
-    while (attempts++ < 512u) {
-        ngtcp2_pkt_info pi;
-        ngtcp2_ssize nwrite;
-        int accepted = 0;
-        uint64_t now = monotonic_ns();
-
-        if (now >= deadline_ns) {
-            set_error(error, error_cap, "timeout queueing QUIC DATAGRAM");
-            break;
-        }
-        memset(&pi, 0, sizeof(pi));
-        nwrite = ngtcp2_conn_writev_datagram(
-            rt->conn, &rt->path, &pi, packet, UDPC_QUIC_MAX_PACKET,
-            &accepted, NGTCP2_WRITE_DATAGRAM_FLAG_NONE, dgram_id,
-            &vec, 1, now);
-        if (nwrite < 0) {
-            if (error && error_cap)
-                (void)snprintf(error, error_cap,
-                    "ngtcp2_conn_writev_datagram: %s", ngtcp2_strerror((int)nwrite));
-            break;
-        }
-        if (nwrite > 0) {
-            rt->last_quic_packet_len = (size_t)nwrite;
-            if (send_quic_packet(rt, packet, (size_t)nwrite, error, error_cap) != 0)
-                break;
-            rt->last_xplus_packet_len = (size_t)nwrite + UDPC_XPLUS_SALT_SIZE;
-            ngtcp2_conn_update_pkt_tx_time(rt->conn, now);
-        }
-        if (accepted != 0) {
-            rt->datagrams_accepted++;
-            rt->last_datagram_wire_len = wire_len;
-            /*
-             * The DATAGRAM may have been accepted into ngtcp2's queue while
-             * producing no packet yet. Flush queued output before returning.
-             */
-            if (flush_quic_packets(rt, error, error_cap) != 0)
-                break;
-            rv = 0;
-            break;
-        }
-        if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0)
-            break;
+    nwrite = ngtcp2_conn_writev_datagram(
+        rt->conn, &rt->path, &pi, packet, UDPC_QUIC_MAX_PACKET,
+        &accepted, NGTCP2_WRITE_DATAGRAM_FLAG_NONE, dgram_id,
+        &vec, 1, now);
+    if (nwrite < 0) {
+        if (error && error_cap)
+            (void)snprintf(error, error_cap,
+                "ngtcp2_conn_writev_datagram: %s", ngtcp2_strerror((int)nwrite));
+        goto done;
     }
-    if (attempts > 512u && rv != 0)
-        set_error(error, error_cap, "too many attempts queueing QUIC DATAGRAM");
+    if (nwrite > 0) {
+        rt->last_quic_packet_len = (size_t)nwrite;
+        if (send_quic_packet(rt, packet, (size_t)nwrite, error, error_cap) != 0)
+            goto done;
+        rt->last_xplus_packet_len = (size_t)nwrite + UDPC_XPLUS_SALT_SIZE;
+        ngtcp2_conn_update_pkt_tx_time(rt->conn, now);
+    }
+    if (accepted == 0) {
+        rt->datagrams_tx_congestion_dropped++;
+        result = 1;
+        goto done;
+    }
+
+    rt->datagrams_accepted++;
+    rt->last_datagram_wire_len = wire_len;
+    result = 0;
+done:
     free(packet);
-    return rv;
+    return result;
 }
 
 int udpc_hysteria_udp_session_send(
@@ -2124,7 +2139,6 @@ int udpc_hysteria_udp_session_send(
     struct udpc_udp_datagram *fragments = NULL;
     size_t host_len, max_wire_size, fragment_count = 0, i, sent_count = 0;
     uint8_t random_id[2];
-    uint64_t deadline_ns;
     int rv = -1;
 
     if (frames_queued != NULL) *frames_queued = 0;
@@ -2204,8 +2218,6 @@ int udpc_hysteria_udp_session_send(
     }
 
     rt->phase = "Hysteria UDP DATAGRAM send";
-    deadline_ns = monotonic_ns() +
-        (uint64_t)UDPC_DATAGRAM_OPERATION_TIMEOUT_MS * NGTCP2_MILLISECONDS;
     for (i = 0; i < fragment_count; i++) {
         size_t wire_cap = 14u + host_len + fragments[i].data_len;
         size_t wire_len = 0;
@@ -2219,12 +2231,22 @@ int udpc_hysteria_udp_session_send(
             set_error(error, error_cap, "encode Hysteria UDP DATAGRAM frame");
             goto done;
         }
-        if (send_one_quic_datagram(rt, wire, wire_len, deadline_ns,
-                                   ++rt->next_datagram_id, error, error_cap) != 0) {
+        {
+            int send_rv = send_one_quic_datagram(
+                rt, wire, wire_len, ++rt->next_datagram_id, error, error_cap);
             free(wire);
-            goto done;
+            if (send_rv < 0)
+                goto done;
+            if (send_rv > 0) {
+                /* A fragmented datagram cannot be reassembled if one fragment
+                 * is rejected. Discard the remainder rather than blocking. */
+                rt->datagrams_tx_congestion_dropped +=
+                    (uint64_t)(fragment_count - i - 1u);
+                rv = 0;
+                if (error != NULL && error_cap > 0) error[0] = '\0';
+                goto done;
+            }
         }
-        free(wire);
         sent_count++;
         if (frames_queued != NULL) *frames_queued = sent_count;
     }
@@ -2390,7 +2412,6 @@ static int tcp_consume_rx(struct udpc_hysteria_tcp_stream *stream, size_t len,
                           char *error, size_t error_cap)
 {
     struct quic_runtime *rt = stream->rt;
-    int rv;
     if (len > stream->rx_len) {
         set_error(error, error_cap, "Hysteria TCP receive consume exceeds buffered data");
         return -1;
@@ -2414,7 +2435,11 @@ static int tcp_consume_rx(struct udpc_hysteria_tcp_stream *stream, size_t len,
         return -1;
     }
     ngtcp2_conn_extend_max_offset(rt->conn, len);
-    return flush_quic_packets(rt, error, error_cap);
+    /* Batch receive-credit updates; the SOCKS loop performs one QUIC flush
+     * after its bounded per-peer RX drain. */
+    (void)error;
+    (void)error_cap;
+    return 0;
 }
 
 static int tcp_write_stream_data(struct udpc_hysteria_tcp_stream *stream,
