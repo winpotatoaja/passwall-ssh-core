@@ -23,7 +23,13 @@ are from the BenQ OpenWrt test VM. They are not a physical MT7621 pass.
 - GnuTLS TLS 1.3, mandatory ALPN h3, Auto-SNI input, normal certificate
   validation, and explicit Allow Insecure behavior.
 - ngtcp2 QUIC v1 client, UDP port hopping, XPlus packet wrapping, timers,
-  QUIC stream receive handling, and 12-second keepalive.
+  configurable QUIC idle timeout, and keepalive based on the negotiated
+  client/server idle timeout.
+- Configurable TCP receive flow control with independent per-stream and
+  connection-level limits. The HTTP Custom native defaults are 16 MiB per
+  stream / 40 MiB per connection; application buffers grow on demand.
+- Optional Path MTU Discovery disable switch; when enabled, QUIC transmit
+  packets use a conservative 1200-byte UDP payload ceiling.
 - Native ClientHello on the first bidirectional stream with separate username
   and password fields, followed by the second UDP association stream.
 - Outbound Hysteria UDP DATAGRAM frames using the negotiated peer
@@ -33,8 +39,40 @@ are from the BenQ OpenWrt test VM. They are not a physical MT7621 pass.
 - Live DNS probes through the UDP association to 1.1.1.1:53, including a fragmented 1,187-byte TXT response and `google.com A` comparisons without EDNS and with EDNS but no options.
 - A public UDP echo diagnostic comparing the Go reference with C using deterministic printable-ASCII payloads.
 - A configurable Hysteria UDP wire-size cap for controlled fragmentation tests; zero retains the conservative default cap.
-- Native Hysteria TCP forwarding on independent QUIC bidirectional streams, with bounded receive buffering, ACK-owned send buffers, and a write-side FIN API.
-- Native no-auth SOCKS5 TCP CONNECT and UDP ASSOCIATE frontend, sharing one QUIC session and event loop.
+- Native Hysteria TCP forwarding on independent QUIC bidirectional streams,
+  with bounded receive buffering and ACK-owned send buffers.
+- Nonblocking TCP upload queue with per-stream and connection-wide backpressure.
+  QUIC STREAM output advances one packet at a time in round-robin order so a
+  stream blocked by peer flow control does not hold the shared SOCKS5 loop.
+- Asynchronous TCP half-close; FIN is emitted after queued stream data has
+  been accepted by ngtcp2.
+- Native no-auth SOCKS5 TCP CONNECT and multi-UDP-ASSOCIATE frontend, sharing one QUIC connection and event loop.
+- Up to 64 active local UDP associations, each backed by a dedicated Hysteria UDP
+  request stream and server-issued SessionID. Incoming QUIC DATAGRAM frames are
+  demultiplexed by SessionID; closing one SOCKS5 control connection closes only
+  its matching Hysteria UDP stream.
+- Bounded shared QUIC DATAGRAM receive queue with per-session fragment
+  reassembly, unknown-session filtering, and queued-datagram cleanup when a
+  local association closes.
+
+### Non-blocking SOCKS5 TCP CONNECT and UDP ASSOCIATE
+
+TCP CONNECT starts a Hysteria bidirectional stream asynchronously. UDP
+ASSOCIATE now follows the same event-loop model: its local relay is prepared,
+then stream-credit acquisition, request transmission, and SessionID response
+processing advance across normal QUIC poll iterations. The SOCKS5 success
+reply is queued only after the Hysteria server accepts the UDP association.
+Timeouts, stream-credit exhaustion, and server rejection return a failure
+reply and release the pending association without parking the event loop.
+
+The QUIC connection remains owned by the single event loop. TCP CONNECT keeps
+its initial request buffer alive until QUIC acknowledges it; UDP ASSOCIATE
+retains its session state until the association response is accepted. The
+local TCP stream and UDP association limits are 64, subject to the stream
+credit granted by the remote peer.
+
+Optional diagnostics for stream-open failures and local capacity rejection
+are emitted only when the process environment contains `UDPC_DEBUG=1`.
 
 ## Build and test
 
@@ -44,12 +82,16 @@ From this directory:
     make test
     make -f quic.mk test-quic
     make -f quic-runtime.mk build-quic-handshake test-quic-transport
-    make -f quic-runtime.mk build-hysteria-connect build-hello-dump build-hysteria-dns build-hysteria-tcp-echo build-hysteria-socks5 build-hysteria-socks5-check
+    make -f quic-runtime.mk build-hysteria-connect build-hello-dump build-hysteria-dns build-hysteria-udp-echo build-raw-udp-echo-server build-hysteria-tcp-echo build-hysteria-socks5 build-hysteria-socks5-check
     make -f quic-runtime.mk test-hysteria-client test-hysteria-datagram test-socks5
 
 For the live DNS probe, set HC_UDP_SERVER, HC_UDP_PORTS, HC_UDP_USERNAME,
 HC_UDP_PASSWORD, HC_UDP_ALLOW_INSECURE=true, optional HC_UDP_SNI,
-HC_UDP_SEND_BPS, and HC_UDP_RECV_BPS. Then run:
+HC_UDP_SEND_BPS, and HC_UDP_RECV_BPS. The standalone SOCKS5 runtime config
+also accepts receive_window_mib (1-16, default 16),
+connection_receive_window_mib (1-64, default 40; must be >= the stream
+window), udp_idle_timeout_sec (30-300, default 30), and disable_pmtud
+(true/false, default false). Then run:
 
     .build/udpc-hysteria-dns
 
@@ -60,6 +102,16 @@ must return a matching DNS transaction ID and RCODE. The probe does not print
 credentials. The receive API returns owned host/data buffers; callers must
 release them with udpc_udp_datagram_free().
 
+For the native C UDP echo size sweep, set the same connection variables and
+build/run:
+
+    make -f quic-runtime.mk build-hysteria-udp-echo
+    .build/udpc-hysteria-udp-echo
+
+The C probe checks 64, 128, 256, 384, 512, 700, and 900-byte payloads against
+the public echo endpoint. It uses a 500-byte diagnostic fragment cap and
+validates both the fragment count and the returned payload.
+
 Do not use EDNS Padding on the plain UDP/53 DNS test path. RFC 7830 section 6
 says DNS EDNS Padding MUST NOT be used when the DNS transport is not encrypted.
 The earlier 1,000-byte and 1,300-byte padding probes were sent to a plaintext
@@ -69,11 +121,20 @@ https://www.rfc-editor.org/rfc/rfc7830.html.
 
 ## SOCKS5 behavior and validation scope
 
-The C SOCKS5 frontend supports no-auth TCP CONNECT and one active UDP ASSOCIATE
-per QUIC client. TCP peers use separate Hysteria bidirectional streams, while
-UDP packets use QUIC DATAGRAM. The local UDP relay binds to the TCP connection's
-local interface and accepts only a client source IP matching the SOCKS5 control
-peer. SOCKS5 UDP fragmentation (FRAG != 0) is rejected.
+The C SOCKS5 frontend supports no-auth TCP CONNECT and up to 64 concurrent UDP
+ASSOCIATE sessions per QUIC client. Each local association has its own UDP
+relay socket, TCP control connection, Hysteria bidirectional request stream,
+and server-issued SessionID. All associations share the same authenticated QUIC
+connection; inbound QUIC DATAGRAM frames are routed by SessionID so simultaneous
+DNS, STUN/WebRTC, and other UDP flows cannot consume one another's replies.
+Closing one SOCKS5 control connection closes only its corresponding Hysteria
+UDP stream and purges queued datagrams for that SessionID. The local UDP relay
+binds to the TCP connection's local interface and accepts only the first UDP
+client source port from the control peer's IP. SOCKS5 UDP fragmentation
+(FRAG != 0) is rejected. The native live UDP integration test opens two
+associations simultaneously, verifies concurrent DNS and STUN replies in
+reverse receive order, then closes one association and confirms the other
+continues to work.
 
 The Go reference implementation has separate live DNS, NTP, and STUN coverage.
 The native C implementation has live TCP forwarding, SOCKS5 CONNECT, UDP
@@ -112,9 +173,9 @@ replace physical-router validation. No Passwall integration is made here.
 The tested x86_64 build includes the following changes:
 
 - Client-advertised receive window for locally initiated bidirectional TCP
-  streams: 1 MiB.
-- Connection-level receive window: 4 MiB.
-- Application receive-buffer limits matched to 1 MiB per stream and 4 MiB total.
+  streams: 16 MiB.
+- Connection-level receive window: 40 MiB.
+- Application receive-buffer limits matched to 16 MiB per stream and 40 MiB total.
 - ngtcp2 receive-window auto-tuning remains disabled for this fixed-window test.
 - TCP stream receive buffering uses a read offset and compacts only when required.
 - When a SOCKS client aborts a download, unread bytes already transferred into
@@ -125,7 +186,7 @@ The tested x86_64 build includes the following changes:
 
 ### OpenWrt x86_64 runtime evidence
 
-Testing was performed on OpenWrt 25.12.5 x86_64 using FastSSH Account A and
+Testing was performed on OpenWrt 25.12.5 x86_64 using UDP Custom account A and
 the same 10 MiB download endpoint:
 
 - Single-stream throughput reached approximately 1.27 MB/s (about 10.2 Mbps).
@@ -139,7 +200,7 @@ the same 10 MiB download endpoint:
   buffer, zero pending SOCKS bytes, and matching received/read/abandoned byte
   accounting.
 
-These are runtime results for the tested x86_64 device and FastSSH endpoint.
+These are runtime results for the tested x86_64 device and UDP Custom server.
 They do not establish physical MT7621 performance or compatibility. JantitVPN
 Account B also showed substantially lower throughput to the same mirror during
 a separate test; that result is treated as an endpoint/path performance
@@ -147,9 +208,11 @@ difference, not evidence of a C build or protocol failure.
 
 ## Remaining work
 
-- Outbound client-to-server Hysteria fragmentation is live-verified for a
-900-byte UDP Echo payload forced into two fragments. NTP/STUN interoperability
-is covered by the Go reference, not yet fully validated through native C.
+- Outbound client-to-server Hysteria fragmentation is live-verified through
+1,024-byte UDP Echo payloads forced into three fragments. The 950-, 1,000-,
+and 1,024-byte cases all returned the exact payload in live testing. Native C
+tests above 1,024 bytes are prepared for a separately controlled raw UDP echo
+receiver; NTP/STUN interoperability remains outside this C-only validation.
 - C TCP forwarding and native SOCKS5 TCP CONNECT/UDP ASSOCIATE have live CI
 coverage. IPv6 local UDP relay and broader multi-peer concurrency remain to be
 validated.
@@ -161,27 +224,84 @@ or physical-router runtime validation.
 Do not treat this standalone project as integrated into Passwall.
 
 
-## Public UDP Echo fragmentation diagnostic
+## Native C UDP Echo fragmentation diagnostic
 
-The manual C protocol workflow also uses the Nordic Developer Academy public UDP echo service:
+The native C diagnostic targets the public Nordic Developer Academy UDP echo
+service:
 
     udp-echo.nordicsemi.academy:2444
 
-The service is third-party infrastructure, not a project-owned server. Its published
+This is third-party infrastructure, not a project-owned server. Its published
 server implementation reads at most 1,024 bytes per received UDP datagram and
-decodes the message as UTF-8 before echoing it with a timestamp and a
-`Message: ` prefix. Therefore these probes use printable ASCII only and a
-900-byte maximum request payload. They validate the echoed suffix rather than
-expecting the entire response to equal the original request.
+decodes the message as UTF-8 before returning a timestamp and a
+`Message: ` prefix. The diagnostic therefore uses deterministic printable
+ASCII payloads and validates the echoed suffix, not the entire response.
 
-The Go reference sends 64-byte and 900-byte payloads using its normal packet
-budget. The C diagnostic sends the same deterministic payloads, but caps each
-Hysteria UDP wire fragment at 500 bytes. This intentionally forces the 900-byte
-C request into two Hysteria fragments while the 64-byte C request stays
-unfragmented. A response containing the exact 900-byte payload is evidence
-that the server accepted and reassembled the two-fragment C message before
-forwarding it to the echo service.
+The C-only public-endpoint size sweep sends payloads of 64, 128, 256, 384,
+512, 700, 900, 950, 1,000, and 1,024 bytes. The diagnostic sets a 500-byte
+Hysteria UDP wire-fragment cap, covering one-, two-, and three-fragment
+datagrams. For each size, the client checks the expected fragment count and
+verifies that the echo response contains the complete original payload.
+The 1,024-byte case exercises the public receiver's documented maximum
+receive size and requires three outbound Hysteria fragments. All ten sizes
+passed the live native C sweep in GitHub Actions run 6 on 2026-12-03.
 
-This third-party test has no server-side packet capture or logs available to
-us. A timeout is inconclusive if the public service or the route to it is
-unavailable; it is not, by itself, proof of a C fragmentation defect.
+Payloads larger than 1,024 bytes are intentionally excluded from this public
+endpoint test because of the server's receive limit. A 1,343-byte test requires
+a separately controlled UDP echo receiver; it must not be inferred from a
+DNS/EDNS Padding result.
+
+This third-party service provides no server-side packet capture or logs. A
+timeout is inconclusive if the service or route is unavailable; it is not, by
+itself, proof of a C fragmentation defect.
+
+
+Important variable distinction:
+
+- `HC_UDP_SNI` is the TLS Server Name Indication sent to the Hysteria server.
+  This is the value configured in the LuCI **SNI** field.
+- `HC_UDP_ECHO_HOST` is only the destination host for the diagnostic UDP
+  echo packet. It defaults to `udp-echo.nordicsemi.academy`; it is not a TLS
+  SNI value and is not a LuCI setting. No VPS or custom echo host is needed
+  for the standard public-endpoint sweep up to 1,024 bytes.
+- The workflow separately tests manual SNI values `example.com`,
+  `www.google.com`, and `www.cloudflare.com` with Allow Insecure enabled.
+  These are diagnostic values, not recommended production SNI settings.
+
+## Controlled raw UDP echo receiver for payloads above 1,024 bytes
+
+The public Nordic echo service cannot validate payloads larger than its
+1,024-byte receive buffer. For larger tests, the repository now includes a
+small native C raw UDP echo receiver. It returns the received bytes unchanged
+and **requires an IPv4 source allowlist**; it refuses to start without
+`UDPC_ECHO_ALLOWED_SOURCE`, so it is not an unrestricted public reflector.
+
+Build it on a Linux VPS that can receive UDP from the Hysteria server:
+
+    cc -O2 -std=c11 -Wall -Wextra -Wpedantic -Werror \
+      "cmd/udpc-raw-udp-echo-server/main.c" \
+      -o udpc-raw-udp-echo-server
+
+Run it with the Hysteria server's public egress address allowed:
+
+    UDPC_ECHO_BIND_ADDR=0.0.0.0 \
+    UDPC_ECHO_ALLOWED_SOURCE=23.158.72.132 \
+    UDPC_ECHO_PORT=2444 \
+      ./udpc-raw-udp-echo-server
+
+Allow inbound UDP port 2444 in the VPS firewall only from the Hysteria
+server's actual egress IP. The allowed address may need adjustment if the
+Hysteria server uses a different outbound/NAT address. The receiver logs
+payload lengths and peer addresses, not packet contents.
+
+To enable the extended live test in this repository, add these optional
+Actions repository secrets:
+
+- `HC_UDP_ECHO_HOST`: public IPv4 address or hostname of the controlled receiver
+- `HC_UDP_ECHO_PORT`: receiver UDP port (optional; defaults to 2444)
+
+The workflow always runs the public 64–1,024-byte sweep. When
+`HC_UDP_ECHO_HOST` is configured, it additionally runs raw echo checks for
+64, 512, 900, 1,024, 1,343, 1,500, and 2,048-byte payloads. The final three
+sizes exercise three-, four-, and five-fragment messages without the public
+service's receive-buffer limitation.

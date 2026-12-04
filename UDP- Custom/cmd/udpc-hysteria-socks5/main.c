@@ -21,6 +21,10 @@ struct app_config {
     int allow_insecure;
     uint64_t send_bps;
     uint64_t recv_bps;
+    unsigned int receive_window_mib;
+    unsigned int connection_receive_window_mib;
+    unsigned int udp_idle_timeout_sec;
+    int disable_pmtud;
 };
 
 static volatile sig_atomic_t stopped = 0;
@@ -95,8 +99,12 @@ static int load_config(const char *path, struct app_config *config,
     (void)snprintf(config->ports, sizeof(config->ports), "%s", "1-65535");
     (void)snprintf(config->socks5_listen, sizeof(config->socks5_listen),
                    "%s", "127.0.0.1:1080");
-    config->send_bps = 10000000;
-    config->recv_bps = 10000000;
+    config->send_bps = 6250000;
+    config->recv_bps = 1250000;
+    config->receive_window_mib = 16;
+    config->connection_receive_window_mib = 40;
+    config->udp_idle_timeout_sec = 30;
+    config->disable_pmtud = 0;
 
     file = fopen(path, "r");
     if (!file) {
@@ -181,6 +189,48 @@ static int load_config(const char *path, struct app_config *config,
                                    line_number);
                 goto done;
             }
+        } else if (strcmp(key, "receive_window_mib") == 0) {
+            uint64_t parsed;
+            if (parse_u64(value, &parsed) != 0 || parsed < 1 || parsed > 16) {
+                if (error && error_cap)
+                    (void)snprintf(error, error_cap,
+                                   "config line %lu: receive_window_mib must be 1-16",
+                                   line_number);
+                goto done;
+            }
+            config->receive_window_mib = (unsigned int)parsed;
+        } else if (strcmp(key, "connection_receive_window_mib") == 0) {
+            uint64_t parsed;
+            if (parse_u64(value, &parsed) != 0 || parsed < 1 || parsed > 64) {
+                if (error && error_cap)
+                    (void)snprintf(error, error_cap,
+                                   "config line %lu: connection_receive_window_mib must be 1-64",
+                                   line_number);
+                goto done;
+            }
+            config->connection_receive_window_mib = (unsigned int)parsed;
+        } else if (strcmp(key, "udp_idle_timeout_sec") == 0) {
+            uint64_t parsed;
+            if (parse_u64(value, &parsed) != 0 || parsed < 30 || parsed > 300) {
+                if (error && error_cap)
+                    (void)snprintf(error, error_cap,
+                                   "config line %lu: udp_idle_timeout_sec must be 30-300",
+                                   line_number);
+                goto done;
+            }
+            config->udp_idle_timeout_sec = (unsigned int)parsed;
+        } else if (strcmp(key, "disable_pmtud") == 0) {
+            if (strcmp(value, "true") == 0 || strcmp(value, "1") == 0)
+                config->disable_pmtud = 1;
+            else if (strcmp(value, "false") == 0 || strcmp(value, "0") == 0)
+                config->disable_pmtud = 0;
+            else {
+                if (error && error_cap)
+                    (void)snprintf(error, error_cap,
+                                   "config line %lu: disable_pmtud must be true or false",
+                                   line_number);
+                goto done;
+            }
         } else {
             if (error && error_cap)
                 (void)snprintf(error, error_cap,
@@ -198,6 +248,13 @@ static int load_config(const char *path, struct app_config *config,
     if (ferror(file)) {
         if (error && error_cap)
             (void)snprintf(error, error_cap, "error reading config %s", path);
+        goto done;
+    }
+
+    if (config->connection_receive_window_mib < config->receive_window_mib) {
+        if (error && error_cap)
+            (void)snprintf(error, error_cap,
+                "connection_receive_window_mib must be at least receive_window_mib");
         goto done;
     }
 
@@ -316,10 +373,16 @@ int main(int argc, char **argv)
     client_config.transport.allow_insecure =
         strcmp(getenv("HC_UDP_ALLOW_INSECURE"), "true") == 0;
     client_config.transport.timeout_ms = 10000;
+    client_config.transport.stop_flag = &stopped;
     client_config.username = getenv("HC_UDP_USERNAME");
     client_config.password = getenv("HC_UDP_PASSWORD");
     client_config.send_bps = config.send_bps;
     client_config.recv_bps = config.recv_bps;
+    client_config.receive_window_mib = config.receive_window_mib;
+    client_config.connection_receive_window_mib =
+        config.connection_receive_window_mib;
+    client_config.udp_idle_timeout_sec = config.udp_idle_timeout_sec;
+    client_config.disable_pmtud = config.disable_pmtud;
 
     memset(&signal_action, 0, sizeof(signal_action));
     signal_action.sa_handler = on_signal;
@@ -329,11 +392,16 @@ int main(int argc, char **argv)
 
     if (udpc_hysteria_connect(&client_config, &client, &result,
                               error, sizeof(error)) != 0) {
-        fprintf(stderr, "ERROR: FastSSH connect: %s\n", error);
+        if (stopped) return 0;
+        fprintf(stderr, "ERROR: UDP Custom connect: %s\n", error);
         return 1;
     }
+    if (stopped) {
+        udpc_hysteria_close(client);
+        return 0;
+    }
 
-    printf("Connected to FastSSH UDP Custom; session_id=%u\n",
+    printf("Connected to UDP Custom; session_id=%u\n",
            result.session_id);
     printf("Hysteria bandwidth (bytes/s): client TX=%llu, RX=%llu; server TX=%llu, RX=%llu\n",
            (unsigned long long)result.client_send_bps,

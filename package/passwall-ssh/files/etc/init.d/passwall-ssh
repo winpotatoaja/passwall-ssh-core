@@ -8,6 +8,8 @@ STATE_FILE="/tmp/etc/passwall-ssh.state"
 ENV_FILE="/usr/share/passwall-ssh/passwall-ssh.env"
 PAYLOAD_FILE="/usr/share/passwall-ssh/passwall-ssh.payload"
 CORE_PID_FILE="/var/run/passwall-ssh-core.pid"
+UDPCUSTOM_PID_FILE="/var/run/passwall-ssh-udpcustom/udp-custom.pid"
+UDPCUSTOM_SUPERVISOR_PID="/var/run/passwall-ssh-udpcustom-supervisor.pid"
 HOSTKEY_PIN_FILE="/tmp/etc/passwall-ssh.hostkey"
 WATCHDOG_PID_FILE="/var/run/passwall-ssh-watchdog.pid"
 ROUTE_START_PID_FILE="/var/run/passwall-ssh-route-start.pid"
@@ -81,13 +83,38 @@ stop_slowdns_supervisor() {
 }
 
 stop_udpcustom() {
-    [ -x "$UDPCUSTOM_SCRIPT" ] || return 0
-    sh "$UDPCUSTOM_SCRIPT" stop >/dev/null 2>&1 || true
+    UDPCUSTOM_CLEANED=0
+    if [ -f "$UDPCUSTOM_SUPERVISOR_PID" ]; then
+        local pid=""
+        local tries=0
+        pid="$(cat "$UDPCUSTOM_SUPERVISOR_PID" 2>/dev/null)"
+        case "$pid" in
+            ""|*[!0-9]*) ;;
+            *)
+                kill -TERM "$pid" >/dev/null 2>&1 || true
+                while kill -0 "$pid" 2>/dev/null && [ "$tries" -lt 15 ]; do
+                    sleep 1
+                    tries=$((tries+1))
+                done
+                if kill -0 "$pid" 2>/dev/null; then
+                    kill -KILL "$pid" >/dev/null 2>&1 || true
+                fi
+                ;;
+        esac
+        rm -f "$UDPCUSTOM_SUPERVISOR_PID"
+        UDPCUSTOM_CLEANED=1
+    fi
+
+    if [ -f "$UDPCUSTOM_PID_FILE" ]; then
+        if [ -f "$UDPCUSTOM_SCRIPT" ]; then
+            sh "$UDPCUSTOM_SCRIPT" stop >/dev/null 2>&1 || true
+        fi
+        stop_pid_file "$UDPCUSTOM_PID_FILE"
+        UDPCUSTOM_CLEANED=1
+    fi
 }
 
 stop_legacy_processes() {
-    # Upgrade cleanup is intentionally restricted to the old Passwall-SSH
-    # command lines; never kill unrelated SSH, stunnel, or netcat processes.
     for pid in $(ps w | awk '
         /[p]asswall-ssh-http[.]lua/ ||
         /[p]asswall-ssh-client[.]sh/ ||
@@ -106,6 +133,7 @@ _stop() {
     local FORCE_CLEANUP="$1"
     echo "STOPPING" > "$STATE_FILE"
 
+    UDPCUSTOM_CLEANED=0
     stop_slowdns_supervisor
     stop_udpcustom
     stop_pid_file "$WATCHDOG_PID_FILE"
@@ -123,16 +151,18 @@ _stop() {
         mv /tmp/state/passwall-ssh/current_conn /usr/share/passwall-ssh/last_conn 2>/dev/null || true
     fi
 
-    # A user-requested stop must run the normal routing/DNS cleanup even
-    # when SSH authentication failed before TUN and DNSProxy were launched.
-    if [ "$FORCE_CLEANUP" = "1" ] ||
+    # Skip redundant cleanup if UDP Custom supervisor already ran passwall-ssh.sh stop.
+    if { [ "$FORCE_CLEANUP" = "1" ] && [ "$UDPCUSTOM_CLEANED" != "1" ]; } ||
        [ "$ROUTE_START_ACTIVE" = "1" ] ||
        [ -f /var/run/passwall-ssh-tun2socks.pid ] ||
-       [ -f /var/run/pw_dnsproxy.pid ]; then
+       [ -f /var/run/pw_dnsproxy.pid ] ||
+       [ -f "$UDPCUSTOM_PID_FILE" ] ||
+       ip link show tun0 >/dev/null 2>&1; then
         sh /usr/share/passwall-ssh/passwall-ssh.sh stop >/dev/null 2>&1 || true
     fi
 
     stop_pid_file "$CORE_PID_FILE"
+    stop_pid_file "$UDPCUSTOM_PID_FILE"
     for pid in $(pidof passwall-ssh-core 2>/dev/null); do
         kill -TERM "$pid" >/dev/null 2>&1 || true
     done
@@ -149,7 +179,7 @@ _start() {
     if [ "$MODE" = "slowdns" ]; then
         ENABLE="$(uci -q get passwall-ssh-slowdns.SlowDNS.enabled 2>/dev/null)"
     elif [ "$MODE" = "udpcustom" ]; then
-        ENABLE="$(uci -q get passwall-ssh-udpcustom.UDP-Custom.enabled 2>/dev/null)"
+        ENABLE="$(uci -q get passwall-ssh-udpcustom.udp_custom.enabled 2>/dev/null)"
     else
         ENABLE="$(uci -q get passwall-ssh.main.enabled 2>/dev/null)"
     fi
@@ -178,8 +208,25 @@ _start() {
     fi
 
     if [ "$MODE" = "udpcustom" ]; then
-        if ! sh "$UDPCUSTOM_SCRIPT" start; then
+        UPS_IP="$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}')"
+        UPS_IF="$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')"
+        echo "<font color=\"#00FF00\">[$(date '+%Y-%m-%d %H:%M:%S')] ── Starting Service ──</font>" >> "$LOG"
+        write_log "Using Mode : UDP Custom"
+        write_log "Upstream Interface: $UPS_IF ($UPS_IP)"
+
+        if [ ! -f "$UDPCUSTOM_SCRIPT" ] || ! sh "$UDPCUSTOM_SCRIPT" validate; then
             write_log "UDP Custom failed to start. Check /etc/config/passwall-ssh-udpcustom."
+            echo "ERROR" > "$STATE_FILE"
+            return 1
+        fi
+
+        sh "$UDPCUSTOM_SCRIPT" supervise &
+        UC_SUP_PID=$!
+        echo "$UC_SUP_PID" > "$UDPCUSTOM_SUPERVISOR_PID"
+        sleep 1
+        if ! kill -0 "$UC_SUP_PID" 2>/dev/null; then
+            rm -f "$UDPCUSTOM_SUPERVISOR_PID"
+            write_log "FAILED: UDP Custom supervisor exited during startup."
             echo "ERROR" > "$STATE_FILE"
             return 1
         fi
@@ -240,8 +287,6 @@ stop() {
     release_lock
 }
 
-# Standard rc.common restart remains the watchdog entry point. Preserve the
-# TOFU pin and retry counter only for an automatic watchdog recovery.
 restart() {
     acquire_lock
     if [ ! -f /tmp/etc/passwall-ssh.is_retry ]; then
@@ -264,7 +309,7 @@ boot() {
     if [ "$MODE" = "slowdns" ]; then
         ENABLE="$(uci -q get passwall-ssh-slowdns.SlowDNS.enabled 2>/dev/null)"
     elif [ "$MODE" = "udpcustom" ]; then
-        ENABLE="$(uci -q get passwall-ssh-udpcustom.UDP-Custom.enabled 2>/dev/null)"
+        ENABLE="$(uci -q get passwall-ssh-udpcustom.udp_custom.enabled 2>/dev/null)"
     else
         ENABLE="$(uci -q get passwall-ssh.main.enabled 2>/dev/null)"
     fi

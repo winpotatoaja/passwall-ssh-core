@@ -1,60 +1,47 @@
-name: Integrate UDP Custom core — OpenWrt 25 x86_64
+name: Build standalone UDP Custom r6 — OpenWrt 25 x86_64
 
 on:
   push:
     branches:
-      - main
+      - feat/udp-custom-multi-associate
+      - fix/udp-custom-nonblocking-event-loop
     paths:
       - ".github/workflows/udp-custom-openwrt25-x86_64-integration.yml"
+      - "UDP- Custom/**"
+      - "package/passwall-ssh/files/etc/config/passwall-ssh-udpcustom"
+      - "package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh"
+      - "package/passwall-ssh/files/usr/lib/lua/luci/model/cbi/passwall-ssh/main.lua"
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: udp-custom-openwrt25-x86_64-integration
-  cancel-in-progress: false
+  group: udp-custom-standalone-openwrt25-x86_64
+  cancel-in-progress: true
 
 jobs:
-  extract-and-build:
+  build-udp-custom:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
-      - name: Checkout selected integration branch
+      - name: Checkout UDP Custom source
         uses: actions/checkout@v4
         with:
           ref: ${{ github.ref_name }}
           fetch-depth: 1
 
-      - name: Install validation and build tools
+      - name: Install OpenWrt SDK host dependencies
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential clang flex bison gawk gettext git \
+            build-essential clang cmake flex bison gawk gettext git pkg-config \
             libncurses-dev libssl-dev python3 rsync unzip wget zstd \
-            curl ca-certificates binutils file jq lua5.1
+            curl ca-certificates binutils file
 
-      - name: Validate shell and Lua syntax
-        shell: bash
-        run: |
-          set -euo pipefail
-          sh -n package/passwall-ssh/files/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh
-          sh -n package/passwall-ssh/files/etc/init.d/passwall-ssh
-          luac5.1 -p package/passwall-ssh/files/usr/lib/lua/luci/model/cbi/passwall-ssh/main.lua
-          echo "PASS: UDP Custom runner, init script, and LuCI Lua syntax."
-
-      - name: Download the already-built UDP Custom artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: udp-custom-flow-window-openwrt-25.12.5-x86_64
-          path: /tmp/udp-custom-artifact
-          github-token: ${{ github.token }}
-          repository: ${{ github.repository }}
-          run-id: 46966750178
-
-      - name: Download matching OpenWrt 25.12.5 x86_64 SDK
+      - name: Download and verify OpenWrt 25.12.5 x86_64 SDK
         shell: bash
         run: |
           set -euo pipefail
@@ -71,181 +58,55 @@ jobs:
           test -n "$SDK_DIR"
           mv "$SDK_DIR" sdk
           test -x sdk/staging_dir/host/bin/apk
+          echo "PASS: verified OpenWrt 25.12.5 x86_64 SDK."
 
-      - name: Parse the APK v3 artifact and copy its runtime files
+      - name: Cross-build standalone udp-custom APK
+        shell: bash
+        env:
+          OPENWRT_SDK_ROOT: ${{ github.workspace }}/sdk
+          JOBS: "4"
+        run: |
+          set -euo pipefail
+          sh "UDP- Custom/scripts/openwrt25-x86_64/build.sh"
+          APK_PATH="$(find "UDP- Custom/.build/openwrt25-x86_64" -maxdepth 1 -type f -name 'udp-custom-0.1.0-r6.apk' -print -quit)"
+          test -s "$APK_PATH"
+          file "$APK_PATH"
+          sha256sum "$APK_PATH"
+          echo "PASS: standalone udp-custom r6 APK built."
+
+      - name: Verify standalone package and stage artifact
         shell: bash
         run: |
           set -euo pipefail
-          ARTIFACT_APK="/tmp/udp-custom-artifact/udp-custom-0.1.0-r1.apk"
-          test -s "$ARTIFACT_APK"
+          OUT_DIR="$GITHUB_WORKSPACE/UDP- Custom/.build/openwrt25-x86_64"
+          APK_PATH="$(find "$OUT_DIR" -maxdepth 1 -type f -name 'udp-custom-0.1.0-r6.apk' -print -quit)"
+          test -s "$APK_PATH"
+          readelf -h "$OUT_DIR/udp-custom" | grep -q 'Machine:.*X86-64'
+          grep -q 'libngtcp2.so.16' "$OUT_DIR/dynamic-dependencies.txt"
+          grep -q 'libngtcp2_crypto_gnutls.so.8' "$OUT_DIR/dynamic-dependencies.txt"
 
-          EXTRACT_DIR="/tmp/udp-custom-apk"
-          TAR_FILE="/tmp/udp-custom-apk.tar"
-          RUNTIME_DIR="$GITHUB_WORKSPACE/CORE/openwrt/25.12.5/x86_64/usr"
-          mkdir -p "$EXTRACT_DIR" "$RUNTIME_DIR/bin" "$RUNTIME_DIR/lib"
-
-          ADUMPK_COMMIT="8b2502314b06a41f497c4340639f923a1b670911"
-          ADUMPK_BLOB="bb46321f5dd77148868a17c1e183bcfbceaad34e"
-          curl -fL --retry 3 --connect-timeout 20 \
-            "https://raw.githubusercontent.com/7Ji/adumpk/$ADUMPK_COMMIT/adumpk.py" \
-            -o /tmp/adumpk.py
-          ACTUAL_BLOB="$(git hash-object /tmp/adumpk.py)"
-          test "$ACTUAL_BLOB" = "$ADUMPK_BLOB"
-
-          # OpenWrt 25.12 APK v3 uses the ADB container format (ADBd), not tar.
-          # adumpk converts the package's actual file payload into a rootfs tar.
-          python3 /tmp/adumpk.py --log fatal --tar "$TAR_FILE" "$ARTIFACT_APK"
-          test -s "$TAR_FILE"
-          tar --no-same-owner -xf "$TAR_FILE" -C "$EXTRACT_DIR"
-
-          echo "APK payload files:"
-          find "$EXTRACT_DIR" -maxdepth 6 -print | sort
-          test -x "$EXTRACT_DIR/usr/bin/udp-custom"
-
-          cp "$EXTRACT_DIR/usr/bin/udp-custom" "$RUNTIME_DIR/bin/udp-custom"
-          chmod 0755 "$RUNTIME_DIR/bin/udp-custom"
-
-          mapfile -t NGTCP2_FILES < <(
-            find "$EXTRACT_DIR/usr/lib" \( -type f -o -type l \) \
-              -name 'libngtcp2*.so*' -print
-          )
-          if [[ "${#NGTCP2_FILES[@]}" -eq 0 ]]; then
-            echo "::error::APK v3 payload has no libngtcp2 runtime files under usr/lib."
-            find "$EXTRACT_DIR/usr/lib" -maxdepth 3 -print | sort
-            false
-          fi
-
-          for library in "${NGTCP2_FILES[@]}"; do
-            cp -a "$library" "$RUNTIME_DIR/lib/"
-          done
-
-          test -e "$RUNTIME_DIR/lib/libngtcp2.so.16"
-          test -e "$RUNTIME_DIR/lib/libngtcp2_crypto_gnutls.so.8"
-          readelf -h "$RUNTIME_DIR/bin/udp-custom" | grep -Fq 'Advanced Micro Devices X86-64'
-          readelf -d "$RUNTIME_DIR/bin/udp-custom" | grep -Fq 'libngtcp2_crypto_gnutls.so.8'
-          readelf -d "$RUNTIME_DIR/bin/udp-custom" | grep -Fq 'libngtcp2.so.16'
-
+          DIST="$GITHUB_WORKSPACE/dist"
+          mkdir -p "$DIST"
+          cp "$APK_PATH" "$DIST/"
+          cp "$OUT_DIR/BUILD_INFO.txt" "$DIST/"
+          cp "$OUT_DIR/package-file-info.txt" "$DIST/"
           (
-            cd CORE
-            TMP_SUMS="$(mktemp)"
-            awk '!($2 ~ /^openwrt\/25[.]12[.]5\/x86_64\/usr\/(bin\/udp-custom|lib\/libngtcp2.*[.]so.*)$/)' \
-              SHA256SUMS > "$TMP_SUMS"
-            mv "$TMP_SUMS" SHA256SUMS
-            sha256sum openwrt/25.12.5/x86_64/usr/bin/udp-custom \
-              openwrt/25.12.5/x86_64/usr/lib/libngtcp2*.so* >> SHA256SUMS
-            sha256sum -c SHA256SUMS
-          )
-
-      - name: Prepare complete OpenWrt 25 x86_64 package tree
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo "CHECK 1: locate prebuilt x86_64 runtime"
-          RUNTIME_DIR="$GITHUB_WORKSPACE/CORE/openwrt/25.12.5/x86_64"
-          test -x "$RUNTIME_DIR/usr/bin/passwall-ssh-core"
-          test -s "$RUNTIME_DIR/usr/lib/passwall-ssh/libssh2.so.1"
-          test -x "$RUNTIME_DIR/usr/bin/udp-custom"
-          test -s "$RUNTIME_DIR/usr/lib/libngtcp2.so.16"
-          test -s "$RUNTIME_DIR/usr/lib/libngtcp2_crypto_gnutls.so.8"
-
-          echo "CHECK 2: copy runtime into package files"
-          mkdir -p package/passwall-ssh/files/usr/bin package/passwall-ssh/files/usr/lib
-          cp -a "$RUNTIME_DIR/usr/." package/passwall-ssh/files/usr/
-          test -x package/passwall-ssh/files/usr/bin/udp-custom
-          test -s package/passwall-ssh/files/usr/lib/libngtcp2.so.16
-
-          echo "CHECK 3: synchronize application version"
-          APP_VERSION="$(tr -d '[:space:]' < VERSION)"
-          test -n "$APP_VERSION"
-          sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=$APP_VERSION/" package/passwall-ssh/Makefile
-          test -f package/passwall-ssh/Makefile
-          mkdir -p package/passwall-ssh/files/usr/share/passwall-ssh
-          printf '%s\n' "$APP_VERSION" > package/passwall-ssh/files/usr/share/passwall-ssh/version
-          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
-
-          echo "CHECK 4: install package source into clean SDK package directory"
-          mkdir -p sdk/package
-          rm -rf sdk/package/passwall-ssh
-          mkdir -p sdk/package/passwall-ssh
-          cp -a package/passwall-ssh/. sdk/package/passwall-ssh/
-          test -x sdk/package/passwall-ssh/files/usr/bin/udp-custom
-          test -s sdk/package/passwall-ssh/files/usr/lib/libngtcp2.so.16
-          echo "PASS: complete x86_64 runtime copied into SDK package tree."
-      - name: Configure and compile Passwall-SSH APK
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd sdk
-          cat >> .config <<'SDK_PACKAGE_CONFIG'
-          CONFIG_PACKAGE_passwall-ssh=y
-          SDK_PACKAGE_CONFIG
-          make defconfig
-
-          TARGET_STAGING_DIR="$(find staging_dir -mindepth 1 -maxdepth 1 -type d -name 'target-*' -print -quit)"
-          test -n "$TARGET_STAGING_DIR"
-          PKGINFO_DIR="$TARGET_STAGING_DIR/pkginfo"
-          mkdir -p "$PKGINFO_DIR"
-          printf '%s\n' libcrypto.so.3 libssl.so.3 > "$PKGINFO_DIR/libopenssl.provides"
-          printf '%s\n' libz.so.1 > "$PKGINFO_DIR/zlib.provides"
-
-          make package/passwall-ssh/compile -j"$(nproc)" V=s
-          echo "PASS: OpenWrt 25 x86_64 Passwall-SSH package compile completed."
-
-      - name: Verify APK payload and stage release artifact
-        shell: bash
-        run: |
-          set -euo pipefail
-          PACKAGE="$(find sdk/bin/packages -type f -name 'passwall-ssh*.apk' -print -quit)"
-          test -n "$PACKAGE"
-          VERIFY="$GITHUB_WORKSPACE/verify-udp-custom-package"
-          TAR_FILE="$GITHUB_WORKSPACE/verify-udp-custom-package.tar"
-          mkdir -p "$VERIFY"
-
-          # Parse APK v3/ADB with the same pinned parser used for the input core package.
-          python3 /tmp/adumpk.py --log fatal --tar "$TAR_FILE" "$PACKAGE"
-          tar --no-same-owner -xf "$TAR_FILE" -C "$VERIFY"
-
-          for member in \
-            "$VERIFY/usr/bin/udp-custom" \
-            "$VERIFY/usr/bin/passwall-ssh-core" \
-            "$VERIFY/usr/bin/dnstt-client" \
-            "$VERIFY/usr/bin/badvpn-tun2socks" \
-            "$VERIFY/usr/lib/libngtcp2.so.16" \
-            "$VERIFY/usr/lib/libngtcp2_crypto_gnutls.so.8" \
-            "$VERIFY/usr/lib/passwall-ssh/libssh2.so.1" \
-            "$VERIFY/etc/config/passwall-ssh-udpcustom" \
-            "$VERIFY/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh"; do
-            test -e "$member" || test -L "$member"
-          done
-          test -x "$VERIFY/usr/bin/udp-custom"
-          test -x "$VERIFY/usr/share/passwall-ssh/passwall-ssh-udpcustom.sh"
-
-          mkdir -p "$GITHUB_WORKSPACE/release"
-          cp "$PACKAGE" "$GITHUB_WORKSPACE/release/"
-          (
-            cd "$GITHUB_WORKSPACE/release"
+            cd "$DIST"
             sha256sum *.apk > SHA256SUMS
           )
-          ls -lh "$GITHUB_WORKSPACE/release"
-      - name: Commit the x86_64 UDP Custom runtime to this branch
-        shell: bash
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add CORE/openwrt/25.12.5/x86_64/usr/bin/udp-custom \
-            CORE/openwrt/25.12.5/x86_64/usr/lib/libngtcp2*.so* CORE/SHA256SUMS
-          if git diff --cached --quiet; then
-            echo "UDP Custom runtime already committed."
-          else
-            git commit -m "Bundle prebuilt UDP Custom runtime for OpenWrt 25 x86_64"
-            git push origin "HEAD:${GITHUB_REF_NAME}"
-          fi
+          echo "Standalone UDP Custom package:"
+          ls -lh "$DIST"
+          test "$(find "$DIST" -maxdepth 1 -type f -name 'udp-custom-*.apk' | wc -l)" -eq 1
+          test "$(find "$DIST" -maxdepth 1 -type f -name 'passwall-ssh*.apk' | wc -l)" -eq 0
 
-      - name: Upload OpenWrt 25 x86_64 package artifact
+      - name: Upload standalone UDP Custom APK
         uses: actions/upload-artifact@v4
         with:
-          name: passwall-ssh-7.0.1-openwrt25-x86_64-udp-custom
-          path: release/*
+          name: udp-custom-0.1.0-r6-openwrt25-x86_64
+          path: |
+            dist/udp-custom-*.apk
+            dist/SHA256SUMS
+            dist/BUILD_INFO.txt
+            dist/package-file-info.txt
           if-no-files-found: error
           retention-days: 30

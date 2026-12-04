@@ -41,6 +41,14 @@ static void make_echo_payload(uint8_t *payload, size_t length)
         memcpy(payload, prefix, sizeof(prefix) - 1u);
 }
 
+static int valid_raw_echo_response(const struct udpc_udp_datagram *response,
+                                   const uint8_t *expected, size_t expected_len)
+{
+    return response != NULL && response->data != NULL &&
+           response->data_len == expected_len &&
+           memcmp(response->data, expected, expected_len) == 0;
+}
+
 static int valid_echo_response(const struct udpc_udp_datagram *response,
                                const uint8_t *expected, size_t expected_len)
 {
@@ -67,16 +75,33 @@ static int valid_echo_response(const struct udpc_udp_datagram *response,
 
 int main(void)
 {
-    static const size_t lengths[] = {64u, 900u};
+    /*
+     * Stay at or below the public echo service's 1,024-byte receive limit
+     * while sweeping single-, two-, and three-fragment C UDP payloads.
+     */
+    static const size_t public_lengths[] = {
+        64u, 128u, 256u, 384u, 512u, 700u, 900u, 950u, 1000u, 1024u
+    };
+    static const size_t raw_lengths[] = {
+        64u, 512u, 900u, 1024u, 1343u, 1500u, 2048u
+    };
+    const char *configured_echo_host = getenv("HC_UDP_ECHO_HOST");
     const char *echo_host = env_or_default(
         "HC_UDP_ECHO_HOST", "udp-echo.nordicsemi.academy");
-    const uint16_t echo_port = 2444u;
+    const int raw_echo =
+        strcmp(env_or_default("HC_UDP_ECHO_RAW", "false"), "true") == 0;
+    uint64_t echo_port_value = 2444u;
+    uint16_t echo_port;
+    const size_t *lengths = raw_echo ? raw_lengths : public_lengths;
+    const size_t length_count = raw_echo
+        ? sizeof(raw_lengths) / sizeof(raw_lengths[0])
+        : sizeof(public_lengths) / sizeof(public_lengths[0]);
     struct udpc_hysteria_config config;
     struct udpc_hysteria_client *client = NULL;
     struct udpc_hysteria_result connect_result;
     struct udpc_udp_datagram response;
     char error[512];
-    uint8_t payload[900];
+    uint8_t payload[2048];
     size_t i;
     int success = 0;
 
@@ -90,7 +115,18 @@ int main(void)
     config.transport.timeout_ms = 10000u;
     config.username = env_or_default("HC_UDP_USERNAME", "");
     config.password = env_or_default("HC_UDP_PASSWORD", "");
-    config.max_udp_datagram_wire_size = 500u; /* Force a 900-byte request into 2 fragments. */
+    config.max_udp_datagram_wire_size = 500u;
+    if (raw_echo && (configured_echo_host == NULL ||
+                     configured_echo_host[0] == '\0')) {
+        fprintf(stderr, "FAIL: HC_UDP_ECHO_HOST is required when HC_UDP_ECHO_RAW=true\n");
+        return 2;
+    }
+    if (read_u64_env("HC_UDP_ECHO_PORT", 2444u, &echo_port_value) != 0 ||
+        echo_port_value == 0 || echo_port_value > UINT16_MAX) {
+        fprintf(stderr, "FAIL: HC_UDP_ECHO_PORT must be between 1 and 65535\n");
+        return 2;
+    }
+    echo_port = (uint16_t)echo_port_value;
 
     if (read_u64_env("HC_UDP_SEND_BPS", 10000000u, &config.send_bps) != 0 ||
         read_u64_env("HC_UDP_RECV_BPS", 10000000u, &config.recv_bps) != 0) {
@@ -101,15 +137,22 @@ int main(void)
         fprintf(stderr, "FAIL: HC_UDP_ECHO_HOST is empty\n");
         return 2;
     }
+    if (strlen(echo_host) + 14u >= 500u) {
+        fprintf(stderr, "FAIL: HC_UDP_ECHO_HOST is too long for the 500-byte diagnostic fragment cap\n");
+        return 2;
+    }
     if (udpc_hysteria_connect(&config, &client, &connect_result,
                               error, sizeof(error)) != 0) {
         fprintf(stderr, "FAIL: Hysteria UDP echo client connect: %s\n", error);
         return 1;
     }
 
-    for (i = 0; i < sizeof(lengths) / sizeof(lengths[0]); i++) {
+    for (i = 0; i < length_count; i++) {
         size_t frames = 0;
-        size_t expected_frames = lengths[i] == 900u ? 2u : 1u;
+        const size_t wire_header_len = 14u + strlen(echo_host);
+        const size_t fragment_payload_cap = 500u - wire_header_len;
+        size_t expected_frames =
+            (lengths[i] + fragment_payload_cap - 1u) / fragment_payload_cap;
 
         make_echo_payload(payload, lengths[i]);
         if (udpc_hysteria_send_udp(client, echo_host, echo_port,
@@ -132,16 +175,19 @@ int main(void)
             goto done;
         }
         if (response.port != echo_port ||
-            !valid_echo_response(&response, payload, lengths[i])) {
+            !(raw_echo
+                ? valid_raw_echo_response(&response, payload, lengths[i])
+                : valid_echo_response(&response, payload, lengths[i]))) {
             fprintf(stderr,
                 "FAIL: %zu-byte UDP echo response did not contain the exact payload "
                 "(reply_bytes=%zu reply_port=%u)\n",
                 lengths[i], response.data_len, response.port);
             goto done;
         }
-        printf("PASS: C UDP echo; payload_bytes=%zu fragments=%zu "
+        printf("PASS: C UDP echo; mode=%s payload_bytes=%zu fragments=%zu "
                "response_bytes=%zu endpoint=%.*s:%u session_id=%u\n",
-               lengths[i], frames, response.data_len,
+               raw_echo ? "raw" : "formatted", lengths[i], frames,
+               response.data_len,
                (int)response.host_len, response.host, response.port,
                connect_result.session_id);
         udpc_udp_datagram_free(&response);
