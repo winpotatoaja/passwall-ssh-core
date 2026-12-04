@@ -279,7 +279,7 @@ jobs:
                       f"echo === CURL_PART_{part}_LOG ===; cat /tmp/curl-trial-{trial}-part-{part}.log"
                       for part in range(1, 5)
                   ]
-                  command = "\n".join([
+                  command = "; ".join([
                       "set +e",
                       *curl_parts,
                       *wait_parts,
