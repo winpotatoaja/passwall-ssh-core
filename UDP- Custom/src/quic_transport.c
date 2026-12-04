@@ -561,6 +561,7 @@ static int quic_stream_close_cb(ngtcp2_conn *conn, uint32_t flags,
     if (stream != NULL) {
         stream->quic_closed = 1;
         stream->rx_fin = 1;
+        stream->tx_fin_packet_pending = 0;
         free_tcp_tx_chunks(stream);
         if (stream->user_closed) unlink_tcp_stream(rt, stream);
     }
@@ -1732,7 +1733,6 @@ static int wait_for_response(struct quic_runtime *rt,
     return 0;
 }
 
-
 static int udp_session_write_request_progress(
     struct udpc_hysteria_udp_session *session,
     char *error, size_t error_cap)
@@ -2264,7 +2264,6 @@ void udpc_hysteria_get_transport_stats(
     stats->tcp_stream_buffered_peak_bytes =
         (uint64_t)rt->tcp_stream_buffered_peak_bytes;
 }
-
 
 static struct udpc_pending_datagram *pop_pending_datagram_for_session(
     struct quic_runtime *rt, uint32_t session_id)
@@ -3799,7 +3798,9 @@ void udpc_hysteria_tcp_close(struct udpc_hysteria_tcp_stream *stream)
         if (remaining != NULL)
             unlink_tcp_stream(rt, remaining);
     }
-}int udpc_quic_handshake_run(const struct udpc_quic_handshake_config *config,
+}
+
+int udpc_quic_handshake_run(const struct udpc_quic_handshake_config *config,
                             struct udpc_quic_handshake_result *result,
                             char *error, size_t error_cap)
 {
