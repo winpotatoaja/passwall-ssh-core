@@ -116,7 +116,7 @@ jobs:
               "password=" + password,
               "socks5_listen=127.0.0.1:1080",
               "send_bps=1250000",
-              "recv_bps=2000000",
+              "recv_bps=2500000",
               "receive_window_mib=16",
               "connection_receive_window_mib=40",
               "udp_idle_timeout_sec=30",
@@ -356,7 +356,7 @@ jobs:
               summary = [
                   "UDP Custom r6 — OpenWrt 25.12.5 x86_64 under QEMU",
                   "Prebuilt APK artifact run: 47355890694",
-                  "Download cap: 16 Mbps; upload cap: 10 Mbps",
+                  "Download cap: 20 Mbps; upload cap: 10 Mbps",
                   "Test shape: two trials, each four concurrent curl SOCKS5 TCP transfers, 50,000,000 bytes total.",
                   "",
               ]
