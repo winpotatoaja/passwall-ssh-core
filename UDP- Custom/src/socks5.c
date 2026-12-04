@@ -608,7 +608,9 @@ static int s5_pending_io(
 
 static void s5_process_udp(struct s5_udp_assoc*ua){
     if(!ua->active||!ua->ready)return;
-    uint8_t wire[S5_UDP_BUF];for(;;){struct sockaddr_storage from;socklen_t fl=sizeof(from);struct udpc_socks5_udp_packet p;char err[256];ssize_t n=recvfrom(ua->relay_fd,wire,sizeof(wire),0,(struct sockaddr*)&from,&fl);
+    uint8_t wire[S5_UDP_BUF];
+    unsigned int budget = 32u;
+    while(budget-- > 0){struct sockaddr_storage from;socklen_t fl=sizeof(from);struct udpc_socks5_udp_packet p;char err[256];ssize_t n=recvfrom(ua->relay_fd,wire,sizeof(wire),0,(struct sockaddr*)&from,&fl);
         if (n < 0 && errno == EINTR) continue;
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
         if (n < 0) { s5_drop_udp(ua); return; }
@@ -638,7 +640,7 @@ static void s5_process_udp(struct s5_udp_assoc*ua){
 static void s5_flush_udp(struct s5_udp_assoc*ua){
     unsigned int i;
     if(!ua->active||!ua->ready||!ua->client_locked)return;
-    for(i=0;i<128;i++){
+    for(i=0;i<64;i++){
         struct udpc_udp_datagram d;
         uint8_t packet[S5_UDP_BUF+512];
         char host[256],err[256];
