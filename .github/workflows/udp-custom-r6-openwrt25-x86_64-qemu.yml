@@ -129,6 +129,48 @@ jobs:
           (workdir / "udp-custom.conf").write_text(config, encoding="utf-8")
           (workdir / "udp-custom.conf").chmod(0o600)
 
+          download_script = r"""#!/bin/ash
+          set +e
+          trial="$1"
+          outdir="/tmp/udpc-r6-trial-$trial"
+          mkdir -p "$outdir"
+
+          curl --socks5-hostname 127.0.0.1:1080 -fLsS --connect-timeout 20 --max-time 240 \
+            -o "$outdir/part-1.bin" "https://speed.cloudflare.com/__down?bytes=12500000&trial=$trial&part=1" \
+            >"$outdir/curl-1.log" 2>&1 &
+          p1=$!
+          curl --socks5-hostname 127.0.0.1:1080 -fLsS --connect-timeout 20 --max-time 240 \
+            -o "$outdir/part-2.bin" "https://speed.cloudflare.com/__down?bytes=12500000&trial=$trial&part=2" \
+            >"$outdir/curl-2.log" 2>&1 &
+          p2=$!
+          curl --socks5-hostname 127.0.0.1:1080 -fLsS --connect-timeout 20 --max-time 240 \
+            -o "$outdir/part-3.bin" "https://speed.cloudflare.com/__down?bytes=12500000&trial=$trial&part=3" \
+            >"$outdir/curl-3.log" 2>&1 &
+          p3=$!
+          curl --socks5-hostname 127.0.0.1:1080 -fLsS --connect-timeout 20 --max-time 240 \
+            -o "$outdir/part-4.bin" "https://speed.cloudflare.com/__down?bytes=12500000&trial=$trial&part=4" \
+            >"$outdir/curl-4.log" 2>&1 &
+          p4=$!
+
+          wait "$p1"; r1=$?
+          wait "$p2"; r2=$?
+          wait "$p3"; r3=$?
+          wait "$p4"; r4=$?
+
+          echo "CURL_STATUS_1=$r1"
+          echo "CURL_STATUS_2=$r2"
+          echo "CURL_STATUS_3=$r3"
+          echo "CURL_STATUS_4=$r4"
+          for n in 1 2 3 4; do
+            echo "=== CURL_PART_$n_LOG ==="
+            cat "$outdir/curl-$n.log"
+          done
+          total="$(wc -c "$outdir"/part-*.bin 2>/dev/null | awk '{sum += $1} END {print sum+0}')"
+          echo "TOTAL_BYTES=$total"
+          """
+          (workdir / "r6-download-test.sh").write_text(download_script, encoding="utf-8")
+          (workdir / "r6-download-test.sh").chmod(0o755)
+
           class QuietHandler(__import__("http.server").server.SimpleHTTPRequestHandler):
               def log_message(self, fmt, *args):
                   # Never log request headers or file contents.
@@ -215,6 +257,7 @@ jobs:
               # temporary HTTP server. Secrets are not placed in command arguments or logs.
               guest("wget -q -T 20 -O /tmp/udp-custom-r6.apk http://10.0.2.2:8765/udp-custom-0.1.0-r6.apk", 45)
               guest("wget -q -T 20 -O /etc/udp-custom.conf http://10.0.2.2:8765/udp-custom.conf && chmod 600 /etc/udp-custom.conf", 45)
+              guest("wget -q -T 20 -O /tmp/r6-download-test.sh http://10.0.2.2:8765/r6-download-test.sh && chmod 700 /tmp/r6-download-test.sh", 45)
 
               install = guest("apk update && apk add --no-cache curl && apk add --allow-untrusted --no-cache /tmp/udp-custom-r6.apk", 300)
               print("=== OPENWRT PACKAGE INSTALL ===")
@@ -243,58 +286,21 @@ jobs:
                   raise RuntimeError("Prebuilt r6 did not establish the Hysteria session and SOCKS5 listener.")
 
               # Four concurrent 12.5 MB HTTPS transfers = 50 MB per trial,
-              # all through the OpenWrt guest's SOCKS5 TCP CONNECT listener.
+              # executed by a guest-side script so no long shell command crosses the serial console.
               dns_diag = guest("nslookup speed.cloudflare.com 10.0.2.3; ip route", 30)
               print("=== GUEST DNS / ROUTING ===")
               print(dns_diag.strip())
 
               results = []
               for trial in (1, 2):
-                  directory = f"/tmp/udpc-r6-trial-{trial}"
-                  guest(f"mkdir -p {directory}", 20)
-                  curl_parts = []
-                  for part in range(1, 5):
-                      url = (
-                          "https://speed.cloudflare.com/__down"
-                          f"?bytes=12500000&trial={trial}&part={part}"
-                      )
-                      outfile = f"{directory}/part-{part}.bin"
-                      logfile = f"/tmp/curl-trial-{trial}-part-{part}.log"
-                      curl_parts.append(
-                          f"curl --socks5-hostname 127.0.0.1:1080 -fLsS "
-                          f"--connect-timeout 20 --max-time 240 "
-                          f"-o {outfile} '{url}' >{logfile} 2>&1 & p{part}=$!"
-                      )
-                  wait_parts = []
-                  for part in range(1, 5):
-                      wait_parts.extend([
-                          f"wait \"$p{part}\"",
-                          f"r{part}=$?",
-                      ])
-                  status_lines = [
-                      f"echo CURL_STATUS_{part}=$r{part}"
-                      for part in range(1, 5)
-                  ]
-                  logs = [
-                      f"echo === CURL_PART_{part}_LOG ===; cat /tmp/curl-trial-{trial}-part-{part}.log"
-                      for part in range(1, 5)
-                  ]
-                  command = "; ".join([
-                      "set +e",
-                      *curl_parts,
-                      *wait_parts,
-                      *status_lines,
-                      *logs,
-                      f"wc -c {directory}/part-*.bin | awk '{{sum += $1}} END {{print \"TOTAL_BYTES=\" sum}}'",
-                  ])
                   before = time.monotonic()
-                  output = guest(command, 300)
+                  output = guest(f"/bin/ash /tmp/r6-download-test.sh {trial}", 300)
                   elapsed = time.monotonic() - before
                   print(f"=== CURL TRIAL {trial} DETAIL ===")
                   print(output.strip()[-10000:])
                   match = re.search(r"TOTAL_BYTES=(\d+)", output)
                   statuses = {
-                      part: int(value)
+                      int(part): int(value)
                       for part, value in re.findall(r"CURL_STATUS_(\d)=(\d+)", output)
                   }
                   total = int(match.group(1)) if match else 0
@@ -309,7 +315,7 @@ jobs:
                   }
                   results.append(item)
                   print(f"TRIAL_{trial}: {item}")
-                  if rc != 0 or total != 50_000_000:
+                  if rc != 0 or total != 50_000_000 or len(statuses) != 4:
                       core_tail = guest("tail -n 120 /tmp/udp-custom.log", 20)
                       print("=== CORE LOG AT DOWNLOAD FAILURE ===")
                       print(core_tail.strip())
