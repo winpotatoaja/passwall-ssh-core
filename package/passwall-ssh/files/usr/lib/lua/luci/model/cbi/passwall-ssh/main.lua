@@ -44,6 +44,7 @@ if not raw_udp_conf then
         "\toption receive_window_mib '2'",
         "\toption udp_idle_timeout_sec '30'",
         "\toption disable_pmtud '0'",
+        "\toption debug_log '0'",
         ""
     }, "\n"))
 elseif raw_udp_conf:find("UDP%-Custom") then
@@ -190,10 +191,12 @@ m.on_before_save = function(self)
         local enabled_val = udpcustom_uci:get("passwall-ssh-udpcustom", "udp_custom", "enabled") or "0"
         local insecure_val = udpcustom_uci:get("passwall-ssh-udpcustom", "udp_custom", "allow_insecure") or "0"
         local pmtud_val = udpcustom_uci:get("passwall-ssh-udpcustom", "udp_custom", "disable_pmtud") or "0"
+        local debug_log_val = udpcustom_uci:get("passwall-ssh-udpcustom", "udp_custom", "debug_log") or "0"
         if form_submitted then
             enabled_val = luci.http.formvalue("udpcustom_enabled") == "1" and "1" or "0"
             insecure_val = luci.http.formvalue("udpcustom_allow_insecure") == "1" and "1" or "0"
             pmtud_val = luci.http.formvalue("udpcustom_disable_pmtud") == "1" and "1" or "0"
+            debug_log_val = luci.http.formvalue("udpcustom_debug_log") == "1" and "1" or "0"
         end
 
         local password = luci.http.formvalue("udpcustom_password")
@@ -218,7 +221,8 @@ m.on_before_save = function(self)
                 udp_form_value("udpcustom_receive_window_mib", "receive_window_mib", "2"), "2", 1, 4),
             udp_idle_timeout_sec = sanitize_int(
                 udp_form_value("udpcustom_udp_idle_timeout_sec", "udp_idle_timeout_sec", "30"), "30", 30, 300),
-            disable_pmtud = pmtud_val
+            disable_pmtud = pmtud_val,
+            debug_log = debug_log_val
         }
 
         if not self.uci:get("passwall-ssh-udpcustom", "udp_custom") then
@@ -391,6 +395,7 @@ header_ui.cfgvalue = function()
     local udp_enabled = udpcustom_uci:get("passwall-ssh-udpcustom", "udp_custom", "enabled") or "0"
     local udp_insecure = udpcustom_uci:get("passwall-ssh-udpcustom", "udp_custom", "allow_insecure") or "0"
     local udp_disable_pmtud = udpcustom_uci:get("passwall-ssh-udpcustom", "udp_custom", "disable_pmtud") or "0"
+    local udp_debug_log = udpcustom_uci:get("passwall-ssh-udpcustom", "udp_custom", "debug_log") or "0"
     local udp_send_mb = slowdns_html_escape(format_mb_per_sec(
         udpcustom_uci:get("passwall-ssh-udpcustom", "udp_custom", "send_bps"), "6250000"))
     local udp_recv_mb = slowdns_html_escape(format_mb_per_sec(
@@ -1106,6 +1111,16 @@ header_ui.cfgvalue = function()
                                 id="udpcustom_disable_pmtud" name="udpcustom_disable_pmtud" value="1"]=] ..
                                 (udp_disable_pmtud == "1" and ' checked="checked"' or "") .. [=[ />
                             <div class="cbi-value-description">Disable Path MTU Discovery on the QUIC UDP socket (enable only if packets stall due to MTU issues).</div>
+                        </div>
+                    </div>
+
+                    <div class="cbi-value">
+                        <label class="cbi-value-title" for="udpcustom_debug_log">Debug Logging</label>
+                        <div class="cbi-value-field">
+                            <input type="checkbox" class="cbi-input-checkbox"
+                                id="udpcustom_debug_log" name="udpcustom_debug_log" value="1"]=] ..
+                                (udp_debug_log == "1" and ' checked="checked"' or "") .. [=[ />
+                            <div class="cbi-value-description">Show detailed UDP Custom diagnostic output in the LuCI Log tab. Keep disabled during normal use.</div>
                         </div>
                     </div>
                 </div>

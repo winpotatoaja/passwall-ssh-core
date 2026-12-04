@@ -22,3 +22,7 @@ config udpcustom 'udp_custom'
 
 # Disable QUIC Path MTU Discovery (true/false).
 	option disable_pmtud '0'
+
+# Write detailed UDP Custom diagnostics to the LuCI Log tab.
+# Disabled by default.
+	option debug_log '0'

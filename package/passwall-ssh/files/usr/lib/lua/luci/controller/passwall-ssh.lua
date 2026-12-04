@@ -490,18 +490,50 @@ function action_check_conn()
     luci.http.write("Failed")
 end
 
+local function escape_log_line(value)
+    value = tostring(value or "")
+    value = value:gsub("&", "&amp;")
+    value = value:gsub("<", "&lt;")
+    value = value:gsub(">", "&gt;")
+    return value
+end
+
 function action_get_log()
     local logfile = "/tmp/etc/passwall-ssh.log"
     local f = io.open(logfile, "r")
+    local data = ""
     if f then
-        local data = f:read("*all")
+        data = f:read("*all") or ""
         f:close()
-        luci.http.prepare_content("text/plain")
-        luci.http.write(data)
-    else
-        luci.http.prepare_content("text/plain")
-        luci.http.write("Loading...")
     end
+
+    local uci = require("luci.model.uci").cursor()
+    local debug_log = uci:get("passwall-ssh-udpcustom", "udp_custom", "debug_log") or "0"
+    if debug_log == "1" then
+        local corelog = io.open("/var/run/passwall-ssh-udpcustom/udp-custom.log", "r")
+        if corelog then
+            local lines = {}
+            for line in corelog:lines() do
+                lines[#lines + 1] = line
+                if #lines > 100 then
+                    table.remove(lines, 1)
+                end
+            end
+            corelog:close()
+
+            if #lines > 0 then
+                local escaped_lines = {}
+                for i = 1, #lines do
+                    escaped_lines[i] = escape_log_line(lines[i])
+                end
+                data = data .. "\nUDP Custom core output (last 100 lines):\n"
+                    .. table.concat(escaped_lines, "\n")
+            end
+        end
+    end
+
+    luci.http.prepare_content("text/plain")
+    luci.http.write(data ~= "" and data or "Loading...")
 end
 
 function action_check_ip()
@@ -525,6 +557,7 @@ end
 function action_clear_log()
     local sys = require "luci.sys"
     sys.exec("mkdir -p /tmp/etc && : > /tmp/etc/passwall-ssh.log")
+    sys.exec(": > /var/run/passwall-ssh-udpcustom/udp-custom.log 2>/dev/null")
     luci.http.prepare_content("text/plain")
     luci.http.write("OK")
 end

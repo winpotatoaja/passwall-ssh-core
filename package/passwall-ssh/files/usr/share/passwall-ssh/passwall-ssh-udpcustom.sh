@@ -28,6 +28,7 @@ USERNAME=""
 PASSWORD=""
 SEND_BPS=""
 RECV_BPS=""
+DEBUG_LOG="0"
 
 mkdir -p "$RUN_DIR" /tmp/etc
 umask 077
@@ -240,6 +241,7 @@ write_runtime_config() {
     PASSWORD=$(uci_value password)
     SEND_BPS=$(uci_value send_bps)
     RECV_BPS=$(uci_value recv_bps)
+    DEBUG_LOG=$(uci_value debug_log)
     RECEIVE_WINDOW_MIB=$(uci_value receive_window_mib)
     UDP_IDLE_TIMEOUT_SEC=$(uci_value udp_idle_timeout_sec)
     DISABLE_PMTUD=$(uci_value disable_pmtud)
@@ -248,6 +250,7 @@ write_runtime_config() {
     [ -n "$ALLOW_INSECURE" ] || ALLOW_INSECURE="0"
     [ -n "$SEND_BPS" ] || SEND_BPS="6250000"
     [ -n "$RECV_BPS" ] || RECV_BPS="1250000"
+    [ -n "$DEBUG_LOG" ] || DEBUG_LOG="0"
     [ -n "$RECEIVE_WINDOW_MIB" ] || RECEIVE_WINDOW_MIB="2"
     [ -n "$UDP_IDLE_TIMEOUT_SEC" ] || UDP_IDLE_TIMEOUT_SEC="30"
     [ -n "$DISABLE_PMTUD" ] || DISABLE_PMTUD="0"
@@ -323,6 +326,15 @@ write_runtime_config() {
             ;;
     esac
 
+    case "$DEBUG_LOG" in
+        1|true|TRUE|yes|YES) DEBUG_LOG="1" ;;
+        0|false|FALSE|no|NO|"") DEBUG_LOG="0" ;;
+        *)
+            log_error "Debug Logging must be enabled or disabled."
+            return 1
+            ;;
+    esac
+
     {
         printf 'server=%s\n' "$SERVER"
         printf 'ports=%s\n' "$PORTS"
@@ -363,7 +375,12 @@ start_core_and_routing() {
 
     : > "$CORE_LOG"
     log "Starting UDP Custom core ($SERVER:$PORTS)..."
-    "$UDP_BIN" -c "$CONFIG_FILE" >> "$CORE_LOG" 2>&1 </dev/null &
+    if [ "$DEBUG_LOG" = "1" ]; then
+        UDPC_DEBUG=1 "$UDP_BIN" -c "$CONFIG_FILE" >> "$CORE_LOG" 2>&1 </dev/null &
+    else
+        unset UDPC_DEBUG
+        "$UDP_BIN" -c "$CONFIG_FILE" >> "$CORE_LOG" 2>&1 </dev/null &
+    fi
     _pid=$!
     printf '%s\n' "$_pid" > "$PID_FILE"
     chmod 600 "$PID_FILE"
