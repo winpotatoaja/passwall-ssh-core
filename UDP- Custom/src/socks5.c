@@ -42,10 +42,13 @@ struct s5_tcp_peer {
     uint64_t pending_since_ns;
 };
 struct s5_udp_assoc {
-    int active, control_fd, relay_fd, client_locked;
-    struct sockaddr_storage control_peer, client_addr;
-    socklen_t control_peer_len, client_addr_len;
+    int active, opening, ready, reply_close;
+    int control_fd, relay_fd, client_locked;
+    struct sockaddr_storage control_peer, client_addr, bound_addr;
+    socklen_t control_peer_len, client_addr_len, bound_addr_len;
     struct udpc_hysteria_udp_session *session;
+    uint8_t reply[22];
+    size_t reply_len, reply_off;
     uint64_t outbound_packets, inbound_packets;
 };
 struct s5_io_stats {
@@ -250,17 +253,74 @@ static int s5_make_udp(int control,int*relay,struct sockaddr_storage*bound,sockl
     if(bind(fd,(struct sockaddr*)&local,local.ss_family==AF_INET?sizeof(struct sockaddr_in):sizeof(struct sockaddr_in6))||getsockname(fd,(struct sockaddr*)bound,bound_len)||s5_nonblock(fd)){close(fd);return-1;}
     *relay=fd;return 0;
 }
-static int s5_udp_reply(int fd,const struct sockaddr_storage*bound){
-    uint8_t p[22];size_t n;p[0]=S5_VER;p[1]=S5_OK;p[2]=0;
-    if(bound->ss_family==AF_INET){const struct sockaddr_in*a=(const struct sockaddr_in*)bound;p[3]=S5_IPV4;memcpy(p+4,&a->sin_addr,4);memcpy(p+8,&a->sin_port,2);n=10;}
-    else if(bound->ss_family==AF_INET6){const struct sockaddr_in6*a=(const struct sockaddr_in6*)bound;p[3]=S5_IPV6;memcpy(p+4,&a->sin6_addr,16);memcpy(p+20,&a->sin6_port,2);n=22;}else return-1;
-    return s5_writen(fd,p,n);
+static int s5_queue_udp_reply(struct s5_udp_assoc *ua, uint8_t code)
+{
+    static const uint8_t fail_reply[10] = {
+        S5_VER, S5_FAIL, 0, S5_IPV4, 0, 0, 0, 0, 0, 0
+    };
+
+    if (ua == NULL) return -1;
+    if (code != S5_OK) {
+        memcpy(ua->reply, fail_reply, sizeof(fail_reply));
+        ua->reply_len = sizeof(fail_reply);
+        ua->reply_close = 1;
+    } else if (ua->bound_addr.ss_family == AF_INET) {
+        const struct sockaddr_in *a =
+            (const struct sockaddr_in *)&ua->bound_addr;
+        ua->reply[0] = S5_VER;
+        ua->reply[1] = S5_OK;
+        ua->reply[2] = 0;
+        ua->reply[3] = S5_IPV4;
+        memcpy(ua->reply + 4, &a->sin_addr, 4);
+        memcpy(ua->reply + 8, &a->sin_port, 2);
+        ua->reply_len = 10u;
+        ua->reply_close = 0;
+    } else if (ua->bound_addr.ss_family == AF_INET6) {
+        const struct sockaddr_in6 *a =
+            (const struct sockaddr_in6 *)&ua->bound_addr;
+        ua->reply[0] = S5_VER;
+        ua->reply[1] = S5_OK;
+        ua->reply[2] = 0;
+        ua->reply[3] = S5_IPV6;
+        memcpy(ua->reply + 4, &a->sin6_addr, 16);
+        memcpy(ua->reply + 20, &a->sin6_port, 2);
+        ua->reply_len = 22u;
+        ua->reply_close = 0;
+    } else {
+        return -1;
+    }
+    ua->reply_off = 0;
+    return 0;
+}
+
+static void s5_log_udp_established(const struct s5_udp_assoc *ua)
+{
+    if (ua == NULL || ua->session == NULL) return;
+    if (ua->bound_addr.ss_family == AF_INET) {
+        const struct sockaddr_in *a =
+            (const struct sockaddr_in *)&ua->bound_addr;
+        char ip[INET_ADDRSTRLEN];
+        if (inet_ntop(AF_INET, &a->sin_addr, ip, sizeof(ip)))
+            fprintf(stderr,
+                    "[SOCKS5-UDP] association established: relay=%s:%u session_id=%u\n",
+                    ip, (unsigned int)ntohs(a->sin_port),
+                    udpc_hysteria_udp_session_id(ua->session));
+    } else if (ua->bound_addr.ss_family == AF_INET6) {
+        const struct sockaddr_in6 *a =
+            (const struct sockaddr_in6 *)&ua->bound_addr;
+        char ip[INET6_ADDRSTRLEN];
+        if (inet_ntop(AF_INET6, &a->sin6_addr, ip, sizeof(ip)))
+            fprintf(stderr,
+                    "[SOCKS5-UDP] association established: relay=[%s]:%u\n",
+                    ip, (unsigned int)ntohs(a->sin6_port));
+    }
 }
 static void s5_drop_peer(struct s5_tcp_peer*p){if(!p||!p->active)return;if(p->fd>=0)close(p->fd);udpc_hysteria_tcp_close(p->stream);memset(p,0,sizeof(*p));p->fd=-1;}
 static void s5_drop_udp(struct s5_udp_assoc*a){
     if(!a||!a->active)return;
-    fprintf(stderr,"[SOCKS5-UDP] association closed: outbound_datagrams=%llu inbound_datagrams=%llu\n",
-        (unsigned long long)a->outbound_packets,(unsigned long long)a->inbound_packets);
+    if (a->ready)
+        fprintf(stderr,"[SOCKS5-UDP] association closed: outbound_datagrams=%llu inbound_datagrams=%llu\n",
+            (unsigned long long)a->outbound_packets,(unsigned long long)a->inbound_packets);
     if(a->session!=NULL)udpc_hysteria_udp_session_close(a->session);
     if(a->relay_fd>=0)close(a->relay_fd);
     if(a->control_fd>=0)close(a->control_fd);
@@ -323,7 +383,10 @@ static int s5_accept_socks(struct udpc_hysteria_client*client,int fd,struct s5_t
             goto fail;
         }
         if(ua==NULL){
-            fprintf(stderr,"[SOCKS5-UDP] rejected request: local UDP association limit reached\n");
+            if(s5_debug_enabled())
+                fprintf(stderr,"[UDPC-DEBUG] UDP ASSOCIATE rejected: local association capacity reached (%u/%u)\n",
+                        (unsigned int)S5_MAX_UDP_ASSOC,
+                        (unsigned int)S5_MAX_UDP_ASSOC);
             (void)s5_reply(fd,S5_FAIL);
             goto fail;
         }
@@ -338,54 +401,47 @@ static int s5_accept_socks(struct udpc_hysteria_client*client,int fd,struct s5_t
         }
         if(getpeername(fd,(struct sockaddr*)&peer,&peer_len)!=0){
             saved_errno=errno;
-            fprintf(stderr,"[SOCKS5-UDP] failed to read TCP control peer: %s\n",strerror(saved_errno));
+            fprintf(stderr,"[SOCKS5-UDP] failed to read TCP control peer: %s\n",
+                    strerror(saved_errno));
+            (void)s5_reply(fd,S5_FAIL);
+            close(relay);
+            goto fail;
+        }
+        if(udpc_hysteria_udp_session_open_start(
+                client,&session,error,cap)!=0){
+            if(s5_debug_enabled())
+                fprintf(stderr,"[UDPC-DEBUG] Hysteria UDP association open start failed: %s\n",
+                        error&&cap&&error[0]?error:"unknown error");
             (void)s5_reply(fd,S5_FAIL);
             close(relay);
             goto fail;
         }
         if(s5_nonblock(fd)!=0){
             saved_errno=errno;
-            fprintf(stderr,"[SOCKS5-UDP] failed to set control socket nonblocking: %s\n",strerror(saved_errno));
-            (void)s5_reply(fd,S5_FAIL);
-            close(relay);
-            goto fail;
-        }
-        if(udpc_hysteria_udp_session_open(client,&session,error,cap)!=0){
-            fprintf(stderr,"[SOCKS5-UDP] failed to open Hysteria UDP session: %s\n",
-                    error&&cap?error:"unknown error");
-            (void)s5_reply(fd,S5_FAIL);
-            close(relay);
-            goto fail;
-        }
-        if(s5_udp_reply(fd,&bound)!=0){
-            saved_errno=errno;
-            fprintf(stderr,"[SOCKS5-UDP] failed to send UDP ASSOCIATE success reply: %s\n",strerror(saved_errno));
             udpc_hysteria_udp_session_close(session);
+            (void)s5_reply(fd,S5_FAIL);
             close(relay);
+            errno=saved_errno;
             goto fail;
         }
+
         memset(ua,0,sizeof(*ua));
-        ua->active=1;ua->control_fd=fd;ua->relay_fd=relay;ua->session=session;
-        memcpy(&ua->control_peer,&peer,peer_len);ua->control_peer_len=peer_len;
-        if(bound.ss_family==AF_INET){
-            const struct sockaddr_in*a=(const struct sockaddr_in*)&bound;
-            char ip[INET_ADDRSTRLEN];
-            if(inet_ntop(AF_INET,&a->sin_addr,ip,sizeof(ip)))
-                fprintf(stderr,"[SOCKS5-UDP] association established: relay=%s:%u session_id=%u\n",
-                        ip,(unsigned int)ntohs(a->sin_port),udpc_hysteria_udp_session_id(session));
-        }else if(bound.ss_family==AF_INET6){
-            const struct sockaddr_in6*a=(const struct sockaddr_in6*)&bound;
-            char ip[INET6_ADDRSTRLEN];
-            if(inet_ntop(AF_INET6,&a->sin6_addr,ip,sizeof(ip)))
-                fprintf(stderr,"[SOCKS5-UDP] association established: relay=[%s]:%u\n",
-                        ip,(unsigned int)ntohs(a->sin6_port));
-        }
+        ua->active=1;
+        ua->opening=1;
+        ua->control_fd=fd;
+        ua->relay_fd=relay;
+        ua->session=session;
+        memcpy(&ua->control_peer,&peer,peer_len);
+        ua->control_peer_len=peer_len;
+        memcpy(&ua->bound_addr,&bound,bound_len);
+        ua->bound_addr_len=bound_len;
         return 2;
     }
     (void)s5_reply(fd,S5_CMD_UNSUPPORTED);
 fail:close(fd);return 0;
 }
 static void s5_process_udp(struct s5_udp_assoc*ua){
+    if(!ua->active||!ua->ready)return;
     uint8_t wire[S5_UDP_BUF];for(;;){struct sockaddr_storage from;socklen_t fl=sizeof(from);struct udpc_socks5_udp_packet p;char err[256];ssize_t n=recvfrom(ua->relay_fd,wire,sizeof(wire),0,(struct sockaddr*)&from,&fl);
         if (n < 0 && errno == EINTR) continue;
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
@@ -406,7 +462,7 @@ static void s5_process_udp(struct s5_udp_assoc*ua){
 }
 static void s5_flush_udp(struct s5_udp_assoc*ua){
     unsigned int i;
-    if(!ua->active||!ua->client_locked)return;
+    if(!ua->active||!ua->ready||!ua->client_locked)return;
     for(i=0;i<128;i++){
         struct udpc_udp_datagram d;
         uint8_t packet[S5_UDP_BUF+512];
@@ -476,8 +532,12 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
         /* Wake immediately when QUIC UDP packets arrive; do not wait for the 10 ms tick. */
         fds[nf]=(struct pollfd){quic_fd,POLLIN,0};map[nf].kind=5;map[nf].idx=0;nf++;
         for(i=0;i<S5_MAX_UDP_ASSOC;i++)if(uas[i].active){
-            fds[nf]=(struct pollfd){uas[i].control_fd,POLLIN,0};map[nf].kind=2;map[nf].idx=i;nf++;
-            fds[nf]=(struct pollfd){uas[i].relay_fd,POLLIN,0};map[nf].kind=3;map[nf].idx=i;nf++;
+            short control_events=POLLIN;
+            if(uas[i].reply_len>uas[i].reply_off)control_events|=POLLOUT;
+            fds[nf]=(struct pollfd){uas[i].control_fd,control_events,0};map[nf].kind=2;map[nf].idx=i;nf++;
+            if(uas[i].ready){
+                fds[nf]=(struct pollfd){uas[i].relay_fd,POLLIN,0};map[nf].kind=3;map[nf].idx=i;nf++;
+            }
         }
         for(i=0;i<S5_MAX_TCP;i++)if(peers[i].active){
             short ev=0;
@@ -502,14 +562,45 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
                 if(fd>=0)(void)s5_accept_socks(client,fd,peers,uas,error,cap);
             }
             else if(map[k].kind==2&&map[k].idx<S5_MAX_UDP_ASSOC&&
-                    uas[map[k].idx].active&&
-                    (fds[k].revents&(POLLIN|POLLHUP|POLLERR))){
+                    uas[map[k].idx].active){
                 struct s5_udp_assoc *ua=&uas[map[k].idx];
-                uint8_t d[64];ssize_t n=recv(ua->control_fd,d,sizeof(d),0);
-                if(n<=0)s5_drop_udp(ua);
+                if(fds[k].revents&(POLLERR|POLLHUP|POLLNVAL)){
+                    s5_drop_udp(ua);
+                    continue;
+                }
+                if(ua->reply_len>ua->reply_off&&
+                   (fds[k].revents&POLLOUT)){
+                    ssize_t n=send(ua->control_fd,
+                                   ua->reply+ua->reply_off,
+                                   ua->reply_len-ua->reply_off,
+                                   MSG_NOSIGNAL);
+                    if(n>0)ua->reply_off+=(size_t)n;
+                    else if(n<0&&errno!=EINTR&&errno!=EAGAIN&&errno!=EWOULDBLOCK){
+                        s5_drop_udp(ua);
+                        continue;
+                    }
+                    if(ua->active&&ua->reply_off==ua->reply_len){
+                        int close_after=ua->reply_close;
+                        ua->reply_len=0;
+                        ua->reply_off=0;
+                        ua->reply_close=0;
+                        if(close_after){
+                            s5_drop_udp(ua);
+                            continue;
+                        }
+                        ua->ready=1;
+                        s5_log_udp_established(ua);
+                    }
+                }
+                if(ua->active&&(fds[k].revents&POLLIN)){
+                    uint8_t d[64];
+                    ssize_t n=recv(ua->control_fd,d,sizeof(d),0);
+                    if(n<=0)s5_drop_udp(ua);
+                }
             }
             else if(map[k].kind==3&&map[k].idx<S5_MAX_UDP_ASSOC&&
-                    uas[map[k].idx].active&&(fds[k].revents&POLLIN))
+                    uas[map[k].idx].active&&uas[map[k].idx].ready&&
+                    (fds[k].revents&POLLIN))
                 s5_process_udp(&uas[map[k].idx]);
             else if(map[k].kind==5&&(fds[k].revents&(POLLIN|POLLERR|POLLHUP))){/* QUIC is drained by udpc_hysteria_poll below. */}
             else if(map[k].kind==4){struct s5_tcp_peer*p=&peers[map[k].idx];if(!p->active)continue;
@@ -579,7 +670,31 @@ int udpc_socks5_serve(struct udpc_hysteria_client*client,const char*address,vola
             }
         }
         for(i=0;i<S5_MAX_UDP_ASSOC;i++)
-            if(uas[i].active)s5_flush_udp(&uas[i]);
+            if(uas[i].active&&uas[i].opening){
+                struct s5_udp_assoc *ua=&uas[i];
+                int open_rv=udpc_hysteria_udp_session_open_progress(
+                    ua->session,error,cap);
+                if(open_rv<0){
+                    if(s5_debug_enabled())
+                        fprintf(stderr,"[UDPC-DEBUG] Hysteria UDP association open failed: %s\n",
+                                error&&cap&&error[0]?error:"unknown error");
+                    udpc_hysteria_udp_session_close(ua->session);
+                    ua->session=NULL;
+                    ua->opening=0;
+                    if(s5_queue_udp_reply(ua,S5_FAIL)!=0)
+                        s5_drop_udp(ua);
+                }else if(open_rv>0){
+                    ua->opening=0;
+                    if(s5_queue_udp_reply(ua,S5_OK)!=0){
+                        udpc_hysteria_udp_session_close(ua->session);
+                        ua->session=NULL;
+                        if(s5_queue_udp_reply(ua,S5_FAIL)!=0)
+                            s5_drop_udp(ua);
+                    }
+                }
+            }
+        for(i=0;i<S5_MAX_UDP_ASSOC;i++)
+            if(uas[i].active&&uas[i].ready)s5_flush_udp(&uas[i]);
         for(i=0;i<S5_MAX_TCP;i++)if(peers[i].active){struct s5_tcp_peer*p=&peers[i];
             if(p->opening||p->reply_len>p->reply_off||p->stream==NULL)continue;
             if(p->pending_len==p->pending_off){size_t got=0;int eof=0;if(udpc_hysteria_tcp_read_available(p->stream,p->pending,sizeof(p->pending),&got,&eof,error,cap)){s5_drop_peer(p);continue;}p->pending_off=0;p->pending_len=got;

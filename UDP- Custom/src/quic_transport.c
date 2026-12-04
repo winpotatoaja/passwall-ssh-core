@@ -98,6 +98,9 @@ struct udpc_hysteria_udp_session {
     struct quic_runtime *rt;
     int64_t stream_id;
     uint32_t session_id;
+    size_t request_offset;
+    uint64_t open_deadline_ns;
+    int opening;
     uint8_t *response_data;
     size_t response_len;
     size_t response_cap;
@@ -356,7 +359,8 @@ static struct udpc_hysteria_udp_session *find_udp_session(
     struct udpc_hysteria_udp_session *session;
     for (session = rt ? rt->udp_sessions : NULL;
          session != NULL; session = session->next)
-        if (session->stream_id == stream_id) return session;
+        if (session->stream_id >= 0 && session->stream_id == stream_id)
+            return session;
     return NULL;
 }
 
@@ -368,7 +372,7 @@ static struct udpc_hysteria_udp_session *find_udp_session_id(
     for (session = rt ? rt->udp_sessions : NULL;
          session != NULL; session = session->next)
         if (session != exclude && !session->user_closed &&
-            session->session_id == session_id)
+            !session->opening && session->session_id == session_id)
             return session;
     return NULL;
 }
@@ -1396,70 +1400,81 @@ static int wait_for_response(struct quic_runtime *rt,
 }
 
 
-static int udp_session_wait_response(
-    struct udpc_hysteria_udp_session *session, uint64_t deadline_ns,
-    struct udpc_udp_association_response *association,
+static int udp_session_write_request_progress(
+    struct udpc_hysteria_udp_session *session,
     char *error, size_t error_cap)
 {
-    size_t needed;
+    struct quic_runtime *rt = session->rt;
+    uint8_t *packet;
+    ngtcp2_pkt_info pi;
+    ngtcp2_ssize accepted = -1;
+    ngtcp2_ssize nwrite;
+    uint64_t now;
+    size_t remaining = sizeof(udpc_udp_association_request_bytes) -
+                       session->request_offset;
 
-    while (session->response_len < 7u) {
-        if (session->stream_closed) {
-            set_error(error, error_cap,
-                      "UDP Custom closed the UDP association stream before its response");
-            return -1;
-        }
-        if (monotonic_ns() >= deadline_ns) {
-            set_error(error, error_cap,
-                      "timeout waiting for Hysteria UDP association response");
-            return -1;
-        }
-        if (pump_quic_event(session->rt, deadline_ns, error, error_cap) != 0)
-            return -1;
-    }
-
-    needed = 7u + (size_t)read_be16(session->response_data + 5u);
-    if (needed > UDPC_UDP_SESSION_RESPONSE_MAX) {
-        set_error(error, error_cap,
-                  "Hysteria UDP association response exceeds buffer");
+    if (remaining == 0) return 1;
+    packet = (uint8_t *)malloc(UDPC_QUIC_MAX_PACKET);
+    if (packet == NULL) {
+        set_error(error, error_cap, "allocate UDP association request packet");
         return -1;
     }
-    while (session->response_len < needed) {
-        if (session->stream_closed) {
-            set_error(error, error_cap,
-                      "UDP Custom closed the UDP association response early");
-            return -1;
-        }
-        if (monotonic_ns() >= deadline_ns) {
-            set_error(error, error_cap,
-                      "timeout waiting for Hysteria UDP association response payload");
-            return -1;
-        }
-        if (pump_quic_event(session->rt, deadline_ns, error, error_cap) != 0)
-            return -1;
-    }
 
-    if (udpc_decode_udp_association_response(session->response_data, needed,
-                                             association) != 0) {
-        set_error(error, error_cap, "decode Hysteria UDP association response");
+    now = monotonic_ns();
+    memset(&pi, 0, sizeof(pi));
+    nwrite = ngtcp2_conn_write_stream(
+        rt->conn, &rt->path, &pi, packet, UDPC_QUIC_MAX_PACKET, &accepted,
+        0, session->stream_id,
+        udpc_udp_association_request_bytes + session->request_offset,
+        remaining, now);
+
+    if (nwrite == NGTCP2_ERR_STREAM_DATA_BLOCKED ||
+        nwrite == NGTCP2_ERR_STREAM_ID_BLOCKED) {
+        free(packet);
+        if (flush_quic_packets(rt, error, error_cap) != 0) return -1;
+        return 0;
+    }
+    if (nwrite < 0) {
+        if (error != NULL && error_cap > 0)
+            (void)snprintf(error, error_cap,
+                "write Hysteria UDP association request: %s",
+                ngtcp2_strerror((int)nwrite));
+        free(packet);
         return -1;
     }
-    session->response_received = 1;
-    return 0;
+
+    if (accepted > 0) {
+        if ((uint64_t)accepted > remaining) {
+            set_error(error, error_cap,
+                      "ngtcp2 accepted too many UDP association request bytes");
+            free(packet);
+            return -1;
+        }
+        session->request_offset += (size_t)accepted;
+        rt->udp_tx_accepted += (uint64_t)accepted;
+    }
+    if (nwrite > 0) {
+        if (send_quic_packet(rt, packet, (size_t)nwrite,
+                             error, error_cap) != 0) {
+            free(packet);
+            return -1;
+        }
+        ngtcp2_conn_update_pkt_tx_time(rt->conn, now);
+    }
+    free(packet);
+
+    if (flush_quic_packets(rt, error, error_cap) != 0) return -1;
+    return session->request_offset ==
+        sizeof(udpc_udp_association_request_bytes) ? 1 : 0;
 }
 
-int udpc_hysteria_udp_session_open(
+int udpc_hysteria_udp_session_open_start(
     struct udpc_hysteria_client *client,
     struct udpc_hysteria_udp_session **session_out,
     char *error, size_t error_cap)
 {
     struct quic_runtime *rt;
-    struct udpc_hysteria_udp_session *session = NULL;
-    struct udpc_udp_association_response association;
-    uint64_t deadline_ns;
-    int64_t stream_id = -1;
-    unsigned int attempts = 0;
-    int rv;
+    struct udpc_hysteria_udp_session *session;
 
     if (session_out != NULL) *session_out = NULL;
     if (client == NULL || session_out == NULL) {
@@ -1482,72 +1497,160 @@ int udpc_hysteria_udp_session_open(
         return -1;
     }
     session->rt = rt;
-
-    deadline_ns = monotonic_ns() +
+    session->stream_id = -1;
+    session->opening = 1;
+    session->open_deadline_ns = monotonic_ns() +
         (uint64_t)UDPC_QUIC_DEFAULT_TIMEOUT_MS * NGTCP2_MILLISECONDS;
-    rt->phase = "Hysteria UDP association open";
-    for (;;) {
-        rv = ngtcp2_conn_open_bidi_stream(rt->conn, &stream_id, NULL);
-        if (rv == 0) break;
-        if (rv != NGTCP2_ERR_STREAM_ID_BLOCKED || ++attempts > 512u ||
-            monotonic_ns() >= deadline_ns) {
-            if (error && error_cap)
-                (void)snprintf(error, error_cap,
-                    "open Hysteria UDP association stream: %s", ngtcp2_strerror(rv));
-            free_udp_session(session);
-            return -1;
-        }
-        if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0) {
-            free_udp_session(session);
-            return -1;
-        }
-    }
-
-    session->stream_id = stream_id;
     session->next = rt->udp_sessions;
     rt->udp_sessions = session;
     rt->udp_session_count++;
+    rt->phase = "Hysteria UDP association open";
+    *session_out = session;
+    if (error != NULL && error_cap > 0) error[0] = '\0';
+    return 0;
+}
 
-    if (write_stream_request(rt, stream_id,
-            udpc_udp_association_request_bytes,
-            sizeof(udpc_udp_association_request_bytes),
-            deadline_ns, error, error_cap) != 0) {
-        udpc_hysteria_udp_session_close(session);
+int udpc_hysteria_udp_session_open_progress(
+    struct udpc_hysteria_udp_session *session,
+    char *error, size_t error_cap)
+{
+    struct quic_runtime *rt;
+    struct udpc_udp_association_response association;
+    uint64_t now;
+    size_t needed;
+    int64_t stream_id = -1;
+    int rv;
+
+    if (session == NULL || session->rt == NULL || session->user_closed) {
+        set_error(error, error_cap, "invalid or closed Hysteria UDP session open");
         return -1;
     }
-    if (udp_session_wait_response(session, deadline_ns, &association,
-                                  error, error_cap) != 0) {
-        udpc_hysteria_udp_session_close(session);
+    if (!session->opening) return session->response_received ? 1 : -1;
+    rt = session->rt;
+    if (rt->conn == NULL || !rt->handshake_complete) {
+        set_error(error, error_cap, "Hysteria QUIC connection is not ready");
+        return -1;
+    }
+    if (error != NULL && error_cap > 0) error[0] = '\0';
+    now = monotonic_ns();
+    if (now >= session->open_deadline_ns) {
+        set_error(error, error_cap,
+                  "timeout waiting for Hysteria UDP association response");
+        return -1;
+    }
+
+    rt->phase = "Hysteria UDP association open";
+    if (session->stream_id < 0) {
+        rv = ngtcp2_conn_open_bidi_stream(rt->conn, &stream_id, NULL);
+        if (rv == NGTCP2_ERR_STREAM_ID_BLOCKED) {
+            if (flush_quic_packets(rt, error, error_cap) != 0) return -1;
+            return 0;
+        }
+        if (rv != 0) {
+            if (error != NULL && error_cap > 0)
+                (void)snprintf(error, error_cap,
+                    "open Hysteria UDP association stream: %s",
+                    ngtcp2_strerror(rv));
+            return -1;
+        }
+        session->stream_id = stream_id;
+    }
+
+    if (session->request_offset <
+        sizeof(udpc_udp_association_request_bytes)) {
+        rv = udp_session_write_request_progress(session, error, error_cap);
+        if (rv <= 0) return rv;
+    }
+
+    if (session->stream_closed && session->response_len < 7u) {
+        set_error(error, error_cap,
+                  session->stream_reset
+                    ? "UDP Custom reset the UDP association stream before its response"
+                    : "UDP Custom closed the UDP association stream before its response");
+        return -1;
+    }
+    if (session->response_len < 7u) return 0;
+
+    needed = 7u + (size_t)read_be16(session->response_data + 5u);
+    if (needed > UDPC_UDP_SESSION_RESPONSE_MAX) {
+        set_error(error, error_cap,
+                  "Hysteria UDP association response exceeds buffer");
+        return -1;
+    }
+    if (session->response_len < needed) {
+        if (session->stream_closed) {
+            set_error(error, error_cap,
+                      "UDP Custom closed the UDP association response early");
+            return -1;
+        }
+        return 0;
+    }
+
+    if (udpc_decode_udp_association_response(session->response_data, needed,
+                                             &association) != 0) {
+        set_error(error, error_cap,
+                  "decode Hysteria UDP association response");
         return -1;
     }
     if (!association.accepted) {
-        if (error && error_cap)
+        if (error != NULL && error_cap > 0)
             (void)snprintf(error, error_cap,
                 "UDP Custom rejected UDP association: %.*s",
                 (int)association.message_len,
                 association.message_len
                     ? (const char *)association.message : "");
-        udpc_hysteria_udp_session_close(session);
         return -1;
     }
     if (find_udp_session_id(rt, association.session_id, session) != NULL) {
         set_error(error, error_cap,
                   "Hysteria server reused an active UDP Session ID");
-        udpc_hysteria_udp_session_close(session);
         return -1;
     }
 
     session->session_id = association.session_id;
     session->defragger = udpc_defragger_new();
     if (session->defragger == NULL) {
-        set_error(error, error_cap, "allocate Hysteria UDP session reassembler");
-        udpc_hysteria_udp_session_close(session);
+        set_error(error, error_cap,
+                  "allocate Hysteria UDP session reassembler");
         return -1;
     }
+    session->response_received = 1;
+    session->opening = 0;
     rt->phase = "Hysteria UDP association";
+    if (error != NULL && error_cap > 0) error[0] = '\0';
+    return 1;
+}
+
+int udpc_hysteria_udp_session_open(
+    struct udpc_hysteria_client *client,
+    struct udpc_hysteria_udp_session **session_out,
+    char *error, size_t error_cap)
+{
+    struct udpc_hysteria_udp_session *session = NULL;
+    int rv;
+
+    if (session_out != NULL) *session_out = NULL;
+    if (udpc_hysteria_udp_session_open_start(
+            client, &session, error, error_cap) != 0)
+        return -1;
     *session_out = session;
-    if (error && error_cap) error[0] = '\0';
-    return 0;
+
+    for (;;) {
+        rv = udpc_hysteria_udp_session_open_progress(
+            session, error, error_cap);
+        if (rv > 0) return 0;
+        if (rv < 0) {
+            udpc_hysteria_udp_session_close(session);
+            *session_out = NULL;
+            return -1;
+        }
+        if (pump_quic_event(session->rt, session->open_deadline_ns,
+                            error, error_cap) != 0) {
+            udpc_hysteria_udp_session_close(session);
+            *session_out = NULL;
+            return -1;
+        }
+    }
 }
 
 int udpc_hysteria_connect(const struct udpc_hysteria_config *config,
@@ -1718,7 +1821,8 @@ void udpc_hysteria_udp_session_close(
     session->user_closed = 1;
     stream_id = session->stream_id;
 
-    if (rt != NULL && rt->conn != NULL && !session->stream_closed) {
+    if (rt != NULL && rt->conn != NULL &&
+        stream_id >= 0 && !session->stream_closed) {
         (void)ngtcp2_conn_shutdown_stream(
             rt->conn, 0, stream_id, UDPC_UDP_SESSION_CLOSE_ERROR);
         (void)flush_quic_packets(rt, NULL, 0);

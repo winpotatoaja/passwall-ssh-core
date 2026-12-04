@@ -107,7 +107,16 @@ int udpc_hysteria_connect(const struct udpc_hysteria_config *config,
                           char *error, size_t error_cap);
 void udpc_hysteria_close(struct udpc_hysteria_client *client);
 uint32_t udpc_hysteria_session_id(const struct udpc_hysteria_client *client);
-/* Open an additional UDP association stream on the existing QUIC connection. */
+/* Start an additional UDP association without waiting for peer I/O. */
+int udpc_hysteria_udp_session_open_start(
+    struct udpc_hysteria_client *client,
+    struct udpc_hysteria_udp_session **session_out,
+    char *error, size_t error_cap);
+/* Advance open: 1=ready, 0=pending, -1=failed. */
+int udpc_hysteria_udp_session_open_progress(
+    struct udpc_hysteria_udp_session *session,
+    char *error, size_t error_cap);
+/* Blocking compatibility wrapper for tests and standalone callers. */
 int udpc_hysteria_udp_session_open(
     struct udpc_hysteria_client *client,
     struct udpc_hysteria_udp_session **session_out,
