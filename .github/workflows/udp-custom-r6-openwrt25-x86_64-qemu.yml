@@ -1,0 +1,324 @@
+name: UDP Custom r6 runtime — OpenWrt 25 x86_64 QEMU
+
+on:
+  push:
+    branches:
+      - fix/udp-custom-nonblocking-event-loop
+    paths:
+      - ".github/workflows/udp-custom-r6-openwrt25-x86_64-qemu.yml"
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: udp-custom-r6-openwrt25-x86_64-qemu
+  cancel-in-progress: false
+
+jobs:
+  qemu-runtime-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout r6 source metadata
+        uses: actions/checkout@v4
+        with:
+          ref: fix/udp-custom-nonblocking-event-loop
+          fetch-depth: 1
+
+      - name: Download the existing r6 OpenWrt 25 x86_64 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: udp-custom-0.1.0-r6-openwrt25-x86_64
+          path: /tmp/r6-artifact
+          github-token: \${{ github.token }}
+          repository: \${{ github.repository }}
+          run-id: 47355890694
+
+      - name: Verify the existing r6 artifact (no build)
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="$(find /tmp/r6-artifact -type f -name 'udp-custom-0.1.0-r6.apk' -print -quit)"
+          test -n "$APK"
+          test -s "$APK"
+          echo "Using prebuilt artifact:"
+          ls -lh "$APK"
+          sha256sum "$APK"
+
+      - name: Install QEMU and Python serial-console support
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-x86 python3-pexpect curl ca-certificates gzip
+
+      - name: Download and verify the official OpenWrt 25.12.5 x86_64 image
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="https://downloads.openwrt.org/releases/25.12.5/targets/x86/64"
+          IMAGE_NAME="openwrt-25.12.5-x86-64-generic-ext4-combined.img.gz"
+          LINE="$(curl -fsSL --retry 3 "$BASE/sha256sums" | grep -F "$IMAGE_NAME" | head -n 1)"
+          test -n "$LINE"
+          EXPECTED="$(printf '%s\n' "$LINE" | awk '{print $1}')"
+          curl -fL --retry 3 --connect-timeout 20 --max-time 900 \
+            "$BASE/$IMAGE_NAME" -o /tmp/openwrt-25.12.5-x86_64.img.gz
+          echo "$EXPECTED  /tmp/openwrt-25.12.5-x86_64.img.gz" | sha256sum -c -
+          gzip -dc /tmp/openwrt-25.12.5-x86_64.img.gz > /tmp/openwrt-25.12.5-x86_64.img
+          test -s /tmp/openwrt-25.12.5-x86_64.img
+          ls -lh /tmp/openwrt-25.12.5-x86_64.img
+
+      - name: Boot OpenWrt 25 x86_64 in QEMU and test prebuilt r6
+        shell: bash
+        env:
+          HC_UDP_SERVER: "23.158.72.132"
+          HC_UDP_PORTS: \${{ secrets.HC_UDP_PORTS }}
+          HC_UDP_SNI: \${{ secrets.HC_UDP_SNI }}
+          HC_UDP_USERNAME: \${{ secrets.HC_UDP_USERNAME }}
+          HC_UDP_PASSWORD: \${{ secrets.HC_UDP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$HC_UDP_USERNAME"
+          test -n "$HC_UDP_PASSWORD"
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+          import shutil
+          import subprocess
+          import sys
+          import tempfile
+          import time
+
+          import pexpect
+
+          workspace = pathlib.Path(os.environ["GITHUB_WORKSPACE"])
+          artifact = pathlib.Path("/tmp/r6-artifact/udp-custom-0.1.0-r6.apk")
+          if not artifact.is_file():
+              candidates = list(pathlib.Path("/tmp/r6-artifact").rglob("udp-custom-0.1.0-r6.apk"))
+              if not candidates:
+                  raise RuntimeError("Prebuilt r6 APK is missing; refusing to build a replacement.")
+              artifact = candidates[0]
+
+          username = os.environ["HC_UDP_USERNAME"]
+          password = os.environ["HC_UDP_PASSWORD"]
+          if not username or not password:
+              raise RuntimeError("Required repository Actions secrets are missing.")
+
+          config = "\n".join([
+              "server=" + os.environ.get("HC_UDP_SERVER", "23.158.72.132"),
+              "ports=" + (os.environ.get("HC_UDP_PORTS") or "1-65535"),
+              "sni=" + (os.environ.get("HC_UDP_SNI") or ""),
+              "allow_insecure=true",
+              "username=" + username,
+              "password=" + password,
+              "socks5_listen=127.0.0.1:1080",
+              "send_bps=1250000",
+              "recv_bps=1750000",
+              "receive_window_mib=16",
+              "connection_receive_window_mib=40",
+              "udp_idle_timeout_sec=30",
+              "disable_pmtud=false",
+              "",
+          ])
+
+          workdir = pathlib.Path(tempfile.mkdtemp(prefix="udpc-r6-qemu-"))
+          shutil.copy2(artifact, workdir / "udp-custom-0.1.0-r6.apk")
+          (workdir / "udp-custom.conf").write_text(config, encoding="utf-8")
+          (workdir / "udp-custom.conf").chmod(0o600)
+
+          class QuietHandler(__import__("http.server").server.SimpleHTTPRequestHandler):
+              def log_message(self, fmt, *args):
+                  # Never log request headers or file contents.
+                  print("QEMU guest fetched test input: " + self.path.split("?")[0])
+
+          import functools
+          import http.server
+          handler = functools.partial(QuietHandler, directory=str(workdir))
+          http_server = http.server.ThreadingHTTPServer(("0.0.0.0", 8765), handler)
+          import threading
+          threading.Thread(target=http_server.serve_forever, daemon=True).start()
+
+          qemu = [
+              "qemu-system-x86_64",
+              "-machine", "pc,accel=tcg",
+              "-cpu", "max",
+              "-m", "1024",
+              "-smp", "2",
+              "-display", "none",
+              "-monitor", "none",
+              "-serial", "stdio",
+              "-drive", "file=/tmp/openwrt-25.12.5-x86_64.img,format=raw,if=virtio,cache=unsafe",
+              "-netdev", "user,id=net0,host=10.0.2.2,dns=10.0.2.3",
+              "-device", "e1000,netdev=net0",
+              "-no-reboot",
+          ]
+
+          child = pexpect.spawn(qemu[0], qemu[1:], encoding="utf-8", timeout=180, maxread=1024 * 1024)
+          prompt = r"root@OpenWrt:[^\r\n]*#\s*"
+
+          def wait_prompt(timeout=180):
+              child.expect(prompt, timeout=timeout)
+
+          def guest(command, timeout=120):
+              child.sendline(command)
+              wait_prompt(timeout)
+              return child.before
+
+          try:
+              idx = child.expect([
+                  r"Please press Enter to activate this console",
+                  prompt,
+                  r"login:\s*$",
+              ], timeout=240)
+              if idx == 0:
+                  child.sendline("")
+                  idx2 = child.expect([prompt, r"login:\s*$"], timeout=90)
+                  if idx2 == 1:
+                      child.sendline("root")
+                      idx3 = child.expect([prompt, r"Password:"], timeout=45)
+                      if idx3 == 1:
+                          child.sendline("")
+                          wait_prompt(30)
+              elif idx == 2:
+                  child.sendline("root")
+                  idx3 = child.expect([prompt, r"Password:"], timeout=45)
+                  if idx3 == 1:
+                      child.sendline("")
+                      wait_prompt(30)
+
+              release = guest("cat /etc/openwrt_release; uname -r; apk --version", 30)
+              print("=== QEMU GUEST ===")
+              print(release.strip())
+
+              # Switch the emulated LAN interface to QEMU's user-mode DHCP.
+              guest(
+                  "uci set network.lan.device='eth0'; "
+                  "uci set network.lan.proto='dhcp'; "
+                  "uci commit network; "
+                  "/etc/init.d/network restart >/tmp/network-restart.log 2>&1; sleep 5",
+                  60,
+              )
+              net = guest("ip -4 addr show dev eth0; ip route; ping -c 1 -W 5 10.0.2.2", 30)
+              print("=== QEMU NETWORK ===")
+              print(net.strip())
+              if "10.0.2." not in net or "1 packets received" not in net:
+                  raise RuntimeError("OpenWrt guest did not obtain QEMU user-mode network connectivity.")
+
+              # Fetch the prebuilt r6 APK and private test config from the runner's
+              # temporary HTTP server. Secrets are not placed in command arguments or logs.
+              guest("wget -q -T 20 -O /tmp/udp-custom-r6.apk http://10.0.2.2:8765/udp-custom-0.1.0-r6.apk", 45)
+              guest("wget -q -T 20 -O /etc/udp-custom.conf http://10.0.2.2:8765/udp-custom.conf && chmod 600 /etc/udp-custom.conf", 45)
+
+              install = guest("apk update && apk add --no-cache aria2 && apk add --allow-untrusted --no-cache /tmp/udp-custom-r6.apk", 300)
+              print("=== OPENWRT PACKAGE INSTALL ===")
+              print(install.strip()[-5000:])
+              guest("/usr/bin/udp-custom --help", 20)
+
+              start = guest(
+                  "UDPC_DEBUG=1 /usr/bin/udp-custom -c /etc/udp-custom.conf >/tmp/udp-custom.log 2>&1 &",
+                  15,
+              )
+              time.sleep(12)
+              readiness = guest(
+                  "grep -E 'Connected to UDP Custom|Hysteria bandwidth|Server TX allowance|SOCKS5 listening|ERROR:' /tmp/udp-custom.log || true",
+                  20,
+              )
+              print("=== UDP CUSTOM R6 STARTUP ===")
+              print(readiness.strip())
+              if "SOCKS5 listening on 127.0.0.1:1080" not in readiness:
+                  tail = guest("tail -n 80 /tmp/udp-custom.log", 20)
+                  print(tail)
+                  raise RuntimeError("Prebuilt r6 did not establish the Hysteria session and SOCKS5 listener.")
+
+              # Four simultaneous 12.5 MB HTTPS transfers = 50 MB total and
+              # four independent SOCKS5 TCP streams, approximating the IDM test.
+              def input_text(tag):
+                  rows = []
+                  for part in range(1, 5):
+                      url = f"https://speed.cloudflare.com/__down?bytes=12500000&trial={tag}&part={part}"
+                      rows.append(url + "\n  out=part-" + str(part) + ".bin")
+                  return "\n".join(rows) + "\n"
+
+              results = []
+              for trial in (1, 2):
+                  directory = f"/tmp/udpc-r6-trial-{trial}"
+                  guest(
+                      f"mkdir -p {directory}; cat > /tmp/udpc-r6-input-{trial}.txt <<'UDPC_INPUT'\n"
+                      + input_text(trial)
+                      + "UDPC_INPUT",
+                      30,
+                  )
+                  command = (
+                      "aria2c --all-proxy=socks5://127.0.0.1:1080 "
+                      "--max-concurrent-downloads=4 --max-connection-per-server=1 "
+                      "--split=1 --continue=false --allow-overwrite=true "
+                      "--auto-file-renaming=false --file-allocation=none "
+                      "--summary-interval=0 --console-log-level=notice "
+                      f"--dir={directory} --input-file=/tmp/udpc-r6-input-{trial}.txt "
+                      f">/tmp/aria2-trial-{trial}.log 2>&1; rc=$?; "
+                      f"cat /tmp/aria2-trial-{trial}.log; echo ARIA2_STATUS=$rc; "
+                      f"awk '{{sum += $1}} END {{print \"TOTAL_BYTES=\" sum}}' "
+                      f"< <(wc -c {directory}/part-*.bin)"
+                  )
+                  before = time.monotonic()
+                  output = guest(command, 300)
+                  elapsed = time.monotonic() - before
+                  match = re.search(r"TOTAL_BYTES=(\d+)", output)
+                  status = re.search(r"ARIA2_STATUS=(\d+)", output)
+                  total = int(match.group(1)) if match else 0
+                  rc = int(status.group(1)) if status else 999
+                  mbps = (total * 8 / elapsed / 1_000_000) if elapsed > 0 else 0.0
+                  item = {
+                      "trial": trial,
+                      "bytes": total,
+                      "seconds": round(elapsed, 2),
+                      "goodput_mbps": round(mbps, 3),
+                      "aria2_status": rc,
+                  }
+                  results.append(item)
+                  print(f"TRIAL_{trial}: {item}")
+                  if rc != 0 or total != 50_000_000:
+                      raise RuntimeError(f"Trial {trial} did not download exactly 50,000,000 bytes.")
+
+              # Stop the core cleanly and collect its diagnostics. No config file
+              # contents are printed or uploaded.
+              log = guest(
+                  "sleep 3; pidof udp-custom >/tmp/udpc-pid; "
+                  "kill -TERM $(cat /tmp/udpc-pid) 2>/dev/null || true; "
+                  "sleep 2; tail -n 160 /tmp/udp-custom.log",
+                  30,
+              )
+              print("=== UDP CUSTOM R6 CORE LOG (TAIL) ===")
+              print(log.strip())
+
+              summary = [
+                  "UDP Custom r6 — OpenWrt 25.12.5 x86_64 under QEMU",
+                  "Prebuilt APK artifact run: 47355890694",
+                  "Download cap: 14 Mbps; upload cap: 10 Mbps",
+                  "Test shape: two trials, each four concurrent SOCKS5 TCP transfers, 50,000,000 bytes total.",
+                  "",
+              ]
+              for item in results:
+                  summary.append(
+                      f"Trial {item['trial']}: {item['bytes']} bytes in {item['seconds']} s; "
+                      f"goodput {item['goodput_mbps']} Mbps; aria2 status {item['aria2_status']}."
+                  )
+              summary.extend(["", "Core diagnostics:", log.strip(), ""])
+              (workspace / "qemu-r6-results.txt").write_text("\n".join(summary), encoding="utf-8")
+          finally:
+              child.close(force=True)
+              http_server.shutdown()
+              shutil.rmtree(workdir, ignore_errors=True)
+          PY
+
+      - name: Upload QEMU runtime test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: udp-custom-r6-openwrt25-x86_64-qemu-results
+          path: qemu-r6-results.txt
+          if-no-files-found: warn
+          retention-days: 14
