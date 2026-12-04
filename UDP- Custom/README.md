@@ -25,9 +25,9 @@ are from the BenQ OpenWrt test VM. They are not a physical MT7621 pass.
 - ngtcp2 QUIC v1 client, UDP port hopping, XPlus packet wrapping, timers,
   configurable QUIC idle timeout, and keepalive based on the negotiated
   client/server idle timeout.
-- Configurable TCP receive flow control: 1-4 MiB per stream, with the
-  connection-level window automatically set to four times the per-stream
-  value (default 2 MiB per stream / 8 MiB per connection).
+- Configurable TCP receive flow control with independent per-stream and
+  connection-level limits. The HTTP Custom native defaults are 16 MiB per
+  stream / 40 MiB per connection; application buffers grow on demand.
 - Optional Path MTU Discovery disable switch; when enabled, QUIC transmit
   packets use a conservative 1200-byte UDP payload ceiling.
 - Native ClientHello on the first bidirectional stream with separate username
@@ -39,7 +39,13 @@ are from the BenQ OpenWrt test VM. They are not a physical MT7621 pass.
 - Live DNS probes through the UDP association to 1.1.1.1:53, including a fragmented 1,187-byte TXT response and `google.com A` comparisons without EDNS and with EDNS but no options.
 - A public UDP echo diagnostic comparing the Go reference with C using deterministic printable-ASCII payloads.
 - A configurable Hysteria UDP wire-size cap for controlled fragmentation tests; zero retains the conservative default cap.
-- Native Hysteria TCP forwarding on independent QUIC bidirectional streams, with bounded receive buffering, ACK-owned send buffers, and a write-side FIN API.
+- Native Hysteria TCP forwarding on independent QUIC bidirectional streams,
+  with bounded receive buffering and ACK-owned send buffers.
+- Nonblocking TCP upload queue with per-stream and connection-wide backpressure.
+  QUIC STREAM output advances one packet at a time in round-robin order so a
+  stream blocked by peer flow control does not hold the shared SOCKS5 loop.
+- Asynchronous TCP half-close; FIN is emitted after queued stream data has
+  been accepted by ngtcp2.
 - Native no-auth SOCKS5 TCP CONNECT and multi-UDP-ASSOCIATE frontend, sharing one QUIC connection and event loop.
 - Up to 64 active local UDP associations, each backed by a dedicated Hysteria UDP
   request stream and server-issued SessionID. Incoming QUIC DATAGRAM frames are
@@ -82,8 +88,10 @@ From this directory:
 For the live DNS probe, set HC_UDP_SERVER, HC_UDP_PORTS, HC_UDP_USERNAME,
 HC_UDP_PASSWORD, HC_UDP_ALLOW_INSECURE=true, optional HC_UDP_SNI,
 HC_UDP_SEND_BPS, and HC_UDP_RECV_BPS. The standalone SOCKS5 runtime config
-also accepts receive_window_mib (1-4, default 2), udp_idle_timeout_sec
-(30-300, default 30), and disable_pmtud (true/false, default false). Then run:
+also accepts receive_window_mib (1-16, default 16),
+connection_receive_window_mib (1-64, default 40; must be >= the stream
+window), udp_idle_timeout_sec (30-300, default 30), and disable_pmtud
+(true/false, default false). Then run:
 
     .build/udpc-hysteria-dns
 
@@ -165,9 +173,9 @@ replace physical-router validation. No Passwall integration is made here.
 The tested x86_64 build includes the following changes:
 
 - Client-advertised receive window for locally initiated bidirectional TCP
-  streams: 1 MiB.
-- Connection-level receive window: 4 MiB.
-- Application receive-buffer limits matched to 1 MiB per stream and 4 MiB total.
+  streams: 16 MiB.
+- Connection-level receive window: 40 MiB.
+- Application receive-buffer limits matched to 16 MiB per stream and 40 MiB total.
 - ngtcp2 receive-window auto-tuning remains disabled for this fixed-window test.
 - TCP stream receive buffering uses a read offset and compacts only when required.
 - When a SOCKS client aborts a download, unread bytes already transferred into

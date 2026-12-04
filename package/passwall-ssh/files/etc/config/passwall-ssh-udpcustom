@@ -12,10 +12,11 @@ config udpcustom 'udp_custom'
 	option send_bps '6250000'
 	option recv_bps '1250000'
 
-# TCP receive flow control: 1-4 MiB per stream.
-# The connection receive window is automatically 4x the stream value.
-# Default: 2 MiB per stream = 8 MiB per connection.
-	option receive_window_mib '2'
+# TCP receive flow control based on HTTP Custom native defaults.
+# Per-stream receive window: 1-16 MiB; connection window: 1-64 MiB.
+# Default: 16 MiB per stream / 40 MiB per connection.
+	option receive_window_mib '16'
+	option connection_receive_window_mib '40'
 
 # UDP association idle timeout: 30-300 seconds.
 	option udp_idle_timeout_sec '30'

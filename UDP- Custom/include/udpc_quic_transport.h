@@ -84,8 +84,10 @@ struct udpc_hysteria_config {
     uint64_t recv_bps;
     /* Optional Hysteria UDP wire-size cap; 0 uses the conservative default. */
     size_t max_udp_datagram_wire_size;
-    /* TCP receive flow-control window per stream, MiB; 0 selects 2 MiB. */
+    /* TCP receive flow-control window per stream, MiB; 0 selects 16 MiB. */
     unsigned int receive_window_mib;
+    /* TCP connection-level receive window in MiB; 0 selects 40 MiB. */
+    unsigned int connection_receive_window_mib;
     /* Local QUIC idle timeout in seconds; 0 selects 30 seconds. */
     unsigned int udp_idle_timeout_sec;
     /* Disable QUIC path MTU discovery and use a conservative 1200-byte TX cap. */
@@ -177,7 +179,23 @@ int udpc_hysteria_tcp_open(struct udpc_hysteria_client *client,
                            const char *host, uint16_t port,
                            struct udpc_hysteria_tcp_stream **stream_out,
                            char *error, size_t error_cap);
-/* Write application bytes; send buffers remain alive until QUIC ACKs them. */
+/* Available bounded application send-queue capacity; zero means backpressure. */
+size_t udpc_hysteria_tcp_write_capacity(
+    const struct udpc_hysteria_tcp_stream *stream);
+/* Queue application bytes without pumping QUIC or waiting for flow control. */
+int udpc_hysteria_tcp_write_queue(
+    struct udpc_hysteria_tcp_stream *stream,
+    const uint8_t *data, size_t data_len,
+    char *error, size_t error_cap);
+/* Advance at most one QUIC STREAM packet: 1=progress, 0=blocked/idle, -1=error. */
+int udpc_hysteria_tcp_write_progress(
+    struct udpc_hysteria_tcp_stream *stream,
+    char *error, size_t error_cap);
+/* Request asynchronous FIN; write_progress transmits it after queued data. */
+int udpc_hysteria_tcp_close_write_start(
+    struct udpc_hysteria_tcp_stream *stream,
+    char *error, size_t error_cap);
+/* Blocking compatibility write; send buffers remain alive until QUIC ACKs them. */
 int udpc_hysteria_tcp_write(struct udpc_hysteria_tcp_stream *stream,
                             const uint8_t *data, size_t data_len,
                             char *error, size_t error_cap);

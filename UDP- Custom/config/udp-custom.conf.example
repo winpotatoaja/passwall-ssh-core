@@ -18,8 +18,10 @@ socks5_listen=127.0.0.1:1080
 send_bps=6250000
 recv_bps=1250000
 
-# TCP receive flow control: 1-4 MiB per stream; connection window is 4x.
-receive_window_mib=2
+# TCP receive flow control based on HTTP Custom native defaults:
+# 16 MiB per stream and 40 MiB across the QUIC connection.
+receive_window_mib=16
+connection_receive_window_mib=40
 
 # Local QUIC idle timeout: 30-300 seconds.
 udp_idle_timeout_sec=30

@@ -22,6 +22,7 @@ struct app_config {
     uint64_t send_bps;
     uint64_t recv_bps;
     unsigned int receive_window_mib;
+    unsigned int connection_receive_window_mib;
     unsigned int udp_idle_timeout_sec;
     int disable_pmtud;
 };
@@ -100,7 +101,8 @@ static int load_config(const char *path, struct app_config *config,
                    "%s", "127.0.0.1:1080");
     config->send_bps = 6250000;
     config->recv_bps = 1250000;
-    config->receive_window_mib = 2;
+    config->receive_window_mib = 16;
+    config->connection_receive_window_mib = 40;
     config->udp_idle_timeout_sec = 30;
     config->disable_pmtud = 0;
 
@@ -197,6 +199,16 @@ static int load_config(const char *path, struct app_config *config,
                 goto done;
             }
             config->receive_window_mib = (unsigned int)parsed;
+        } else if (strcmp(key, "connection_receive_window_mib") == 0) {
+            uint64_t parsed;
+            if (parse_u64(value, &parsed) != 0 || parsed < 1 || parsed > 64) {
+                if (error && error_cap)
+                    (void)snprintf(error, error_cap,
+                                   "config line %lu: connection_receive_window_mib must be 1-64",
+                                   line_number);
+                goto done;
+            }
+            config->connection_receive_window_mib = (unsigned int)parsed;
         } else if (strcmp(key, "udp_idle_timeout_sec") == 0) {
             uint64_t parsed;
             if (parse_u64(value, &parsed) != 0 || parsed < 30 || parsed > 300) {
@@ -236,6 +248,13 @@ static int load_config(const char *path, struct app_config *config,
     if (ferror(file)) {
         if (error && error_cap)
             (void)snprintf(error, error_cap, "error reading config %s", path);
+        goto done;
+    }
+
+    if (config->connection_receive_window_mib < config->receive_window_mib) {
+        if (error && error_cap)
+            (void)snprintf(error, error_cap,
+                "connection_receive_window_mib must be at least receive_window_mib");
         goto done;
     }
 
@@ -359,6 +378,8 @@ int main(int argc, char **argv)
     client_config.send_bps = config.send_bps;
     client_config.recv_bps = config.recv_bps;
     client_config.receive_window_mib = config.receive_window_mib;
+    client_config.connection_receive_window_mib =
+        config.connection_receive_window_mib;
     client_config.udp_idle_timeout_sec = config.udp_idle_timeout_sec;
     client_config.disable_pmtud = config.disable_pmtud;
 

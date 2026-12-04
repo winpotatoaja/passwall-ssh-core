@@ -243,6 +243,7 @@ write_runtime_config() {
     RECV_BPS=$(uci_value recv_bps)
     DEBUG_LOG=$(uci_value debug_log)
     RECEIVE_WINDOW_MIB=$(uci_value receive_window_mib)
+    CONNECTION_RECEIVE_WINDOW_MIB=$(uci_value connection_receive_window_mib)
     UDP_IDLE_TIMEOUT_SEC=$(uci_value udp_idle_timeout_sec)
     DISABLE_PMTUD=$(uci_value disable_pmtud)
 
@@ -251,7 +252,8 @@ write_runtime_config() {
     [ -n "$SEND_BPS" ] || SEND_BPS="6250000"
     [ -n "$RECV_BPS" ] || RECV_BPS="1250000"
     [ -n "$DEBUG_LOG" ] || DEBUG_LOG="0"
-    [ -n "$RECEIVE_WINDOW_MIB" ] || RECEIVE_WINDOW_MIB="2"
+    [ -n "$RECEIVE_WINDOW_MIB" ] || RECEIVE_WINDOW_MIB="16"
+    [ -n "$CONNECTION_RECEIVE_WINDOW_MIB" ] || CONNECTION_RECEIVE_WINDOW_MIB="40"
     [ -n "$UDP_IDLE_TIMEOUT_SEC" ] || UDP_IDLE_TIMEOUT_SEC="30"
     [ -n "$DISABLE_PMTUD" ] || DISABLE_PMTUD="0"
 
@@ -308,8 +310,16 @@ write_runtime_config() {
         log_error "Receive limit must be a non-negative integer."
         return 1
     }
-    valid_uint_range "$RECEIVE_WINDOW_MIB" 1 4 || {
-        log_error "Receive window must be between 1 and 4 MiB per stream."
+    valid_uint_range "$RECEIVE_WINDOW_MIB" 1 16 || {
+        log_error "Receive window must be between 1 and 16 MiB per stream."
+        return 1
+    }
+    valid_uint_range "$CONNECTION_RECEIVE_WINDOW_MIB" 1 64 || {
+        log_error "Connection receive window must be between 1 and 64 MiB."
+        return 1
+    }
+    [ "$CONNECTION_RECEIVE_WINDOW_MIB" -ge "$RECEIVE_WINDOW_MIB" ] || {
+        log_error "Connection receive window must be at least the per-stream window."
         return 1
     }
     valid_uint_range "$UDP_IDLE_TIMEOUT_SEC" 30 300 || {
@@ -346,6 +356,7 @@ write_runtime_config() {
         printf 'send_bps=%s\n' "$SEND_BPS"
         printf 'recv_bps=%s\n' "$RECV_BPS"
         printf 'receive_window_mib=%s\n' "$RECEIVE_WINDOW_MIB"
+        printf 'connection_receive_window_mib=%s\n' "$CONNECTION_RECEIVE_WINDOW_MIB"
         printf 'udp_idle_timeout_sec=%s\n' "$UDP_IDLE_TIMEOUT_SEC"
         printf 'disable_pmtud=%s\n' "$DISABLE_PMTUD"
     } > "$CONFIG_FILE.tmp"
