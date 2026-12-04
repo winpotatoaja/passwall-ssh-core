@@ -1098,7 +1098,7 @@ header_ui.cfgvalue = function()
                     </div>
 
                     <div class="cbi-value">
-                        <label class="cbi-value-title" for="udpcustom_receive_window_mib">QUIC Stream Receive Window (MiB) :</label>
+                        <label class="cbi-value-title" for="udpcustom_receive_window_mib">Stream Receive Window (MiB) :</label>
                         <div class="cbi-value-field">
                             <input type="text" inputmode="numeric" pattern="[0-9]*" class="cbi-input-text"
                                 id="udpcustom_receive_window_mib" name="udpcustom_receive_window_mib"
@@ -1108,7 +1108,7 @@ header_ui.cfgvalue = function()
                     </div>
 
                     <div class="cbi-value">
-                        <label class="cbi-value-title" for="udpcustom_connection_receive_window_mib">QUIC Connection Receive Window (MiB) :</label>
+                        <label class="cbi-value-title" for="udpcustom_connection_receive_window_mib">Connection Receive Window (MiB) :</label>
                         <div class="cbi-value-field">
                             <input type="text" inputmode="numeric" pattern="[0-9]*" class="cbi-input-text"
                                 id="udpcustom_connection_receive_window_mib" name="udpcustom_connection_receive_window_mib"
