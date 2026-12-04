@@ -311,7 +311,7 @@ jobs:
                   }
                   http_codes = {
                       int(part): int(value)
-                      for part, value in re.findall(r"CURL_HTTP_(\\d)=(\\d+)", output)
+                      for part, value in re.findall(r"CURL_HTTP_(\d)=(\d+)", output)
                   }
                   total = int(match.group(1)) if match else 0
                   rc = max(statuses.values(), default=999)
