@@ -14,12 +14,15 @@ password=
 # Local SOCKS5 endpoint. Keep loopback unless LAN access is intentionally needed.
 socks5_listen=127.0.0.1:1080
 
-# Bandwidth limits in bytes per second: 6250000 = 50 Mbps.
-send_bps=6250000
-recv_bps=1250000
+# Bandwidth limits in bytes per second.
+# send_bps is client upload; recv_bps is client download.
+# Defaults: 20 Mbps upload (2500000 B/s), 15 Mbps download (1875000 B/s).
+send_bps=2500000
+recv_bps=1875000
 
-# TCP receive flow control based on HTTP Custom native defaults:
-# 16 MiB per stream and 40 MiB across the QUIC connection.
+# QUIC receive-flow-control windows.
+# Stream window applies to each QUIC stream; connection window is shared by all streams.
+# Defaults: 16 MiB per stream and 40 MiB per QUIC connection.
 receive_window_mib=16
 connection_receive_window_mib=40
 
