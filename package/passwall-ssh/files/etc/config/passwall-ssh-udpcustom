@@ -8,13 +8,15 @@ config udpcustom 'udp_custom'
 	option password ''
 
 # Bandwidth limits in bytes per second.
-# 6250000 = 50 Mbps; 1250000 = 10 Mbps.
-	option send_bps '6250000'
-	option recv_bps '1250000'
+# send_bps is client upload; recv_bps is client download.
+# Defaults: 20 Mbps upload (2500000 B/s), 15 Mbps download (1875000 B/s).
+	option send_bps '2500000'
+	option recv_bps '1875000'
 
-# TCP receive flow control based on HTTP Custom native defaults.
-# Per-stream receive window: 1-16 MiB; connection window: 1-64 MiB.
-# Default: 16 MiB per stream / 40 MiB per connection.
+# QUIC receive-flow-control windows.
+# Per-stream window: 1-16 MiB; connection-wide window: 1-64 MiB.
+# The connection-wide window must be at least the per-stream window.
+# Defaults: 16 MiB per stream / 40 MiB per QUIC connection.
 	option receive_window_mib '16'
 	option connection_receive_window_mib '40'
 
