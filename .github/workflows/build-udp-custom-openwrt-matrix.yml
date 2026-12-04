@@ -182,10 +182,10 @@ jobs:
         run: |
           set -euo pipefail
           BASE="https://downloads.openwrt.org/releases/${OPENWRT_VERSION}/targets/${OPENWRT_TARGET}/${OPENWRT_SUBTARGET}"
-          SDK_LINE="$(curl -fsSL --retry 3 "$BASE/sha256sums" | awk '!found && /openwrt-sdk-.*Linux-x86_64\\.tar\\.zst$/ { found=1; print }')"
+          SDK_LINE="$(curl -fsSL --retry 3 "$BASE/sha256sums" | awk '!found && /openwrt-sdk-.*Linux-x86_64\.tar\.zst$/ { found=1; print }')"
           test -n "$SDK_LINE"
-          SDK_SHA256="$(printf '%s\\n' "$SDK_LINE" | awk '{print $1}')"
-          SDK_FILE="$(printf '%s\\n' "$SDK_LINE" | awk '{sub(/^\\*/, "", $2); print $2}')"
+          SDK_SHA256="$(printf '%s\n' "$SDK_LINE" | awk '{print $1}')"
+          SDK_FILE="$(printf '%s\n' "$SDK_LINE" | awk '{sub(/^\*/, "", $2); print $2}')"
           curl -fL --retry 3 --connect-timeout 20 --max-time 1200 "$BASE/$SDK_FILE" -o /tmp/openwrt-sdk.tar.zst
           echo "$SDK_SHA256  /tmp/openwrt-sdk.tar.zst" | sha256sum -c -
           tar --zstd -xf /tmp/openwrt-sdk.tar.zst
@@ -270,9 +270,9 @@ jobs:
           done
 
           cd CORE
-          awk '$2 !~ /^openwrt\\/(24[.]10[.]8|25[.]12[.]5)\\/[^/]+\\/usr\\/(bin\\/udp-custom|lib\\/libngtcp2.*)$/ { print }' SHA256SUMS > SHA256SUMS.tmp
+          awk '$2 !~ /^openwrt\/(24[.]10[.]8|25[.]12[.]5)\/[^/]+\/usr\/(bin\/udp-custom|lib\/libngtcp2.*)$/ { print }' SHA256SUMS > SHA256SUMS.tmp
           mv SHA256SUMS.tmp SHA256SUMS
-          find openwrt \\( -type f -o -type l \\) -print | \
+          find openwrt \( -type f -o -type l \) -print | \
             grep -E '^openwrt/(24[.]10[.]8|25[.]12[.]5)/[^/]+/usr/(bin/udp-custom|lib/libngtcp2.*)$' | \
             sort | xargs -r sha256sum >> SHA256SUMS
           sha256sum -c SHA256SUMS
