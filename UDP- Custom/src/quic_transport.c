@@ -5,6 +5,7 @@
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <gnutls/crypto.h>
 #include <netdb.h>
 #include <poll.h>
@@ -27,14 +28,24 @@
 /* Receive limit is separate: keep inbound queue bounded but do not cap it at TX MTU. */
 #define UDPC_QUIC_RX_DATAGRAM_LIMIT (64u * 1024u)
 #define UDPC_QUIC_CONNECTION_ID_LEN 18u
+#define UDPC_QUIC_OUTBOUND_QUEUE_CAP 32u
+#define UDPC_QUIC_OUTBOUND_RETRY_MS 5u
 
 struct udpc_pending_datagram {
     struct udpc_pending_datagram *next;
     uint8_t *data;
     size_t len;
+    uint32_t session_id;
+};
+
+struct udpc_quic_outbound_packet {
+    struct sockaddr_in destination;
+    size_t len;
+    uint8_t data[UDPC_QUIC_MAX_PACKET + UDPC_XPLUS_SALT_SIZE];
 };
 
 #define UDPC_MAX_TCP_STREAMS 64u
+#define UDPC_MAX_TCP_STREAM_NODES 256u
 #define UDPC_DEFAULT_TCP_STREAM_RX_WINDOW_MIB 16u
 #define UDPC_MIN_TCP_STREAM_RX_WINDOW_MIB 1u
 #define UDPC_MAX_TCP_STREAM_RX_WINDOW_MIB 16u
@@ -134,6 +145,11 @@ struct quic_runtime {
     ngtcp2_conn *conn;
     struct udpc_quic_tls tls;
     struct udpc_port_hopper hopper;
+    struct udpc_quic_outbound_packet outbound_queue[UDPC_QUIC_OUTBOUND_QUEUE_CAP];
+    size_t outbound_head;
+    size_t outbound_count;
+    int outbound_retry_timer;
+    const volatile sig_atomic_t *stop_flag;
     int handshake_complete;
     const char *phase;
     int64_t control_stream_id;
@@ -188,6 +204,7 @@ struct quic_runtime {
     int disable_pmtud;
     struct udpc_hysteria_tcp_stream *tcp_streams;
     size_t tcp_stream_count;
+    size_t tcp_active_stream_count;
     size_t tcp_stream_buffered_bytes;
     size_t tcp_stream_tx_queued_bytes;
     uint64_t tcp_stream_rx_bytes;
@@ -208,6 +225,11 @@ static uint64_t monotonic_ns(void)
     struct timespec ts;
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
     return (uint64_t)ts.tv_sec * NGTCP2_SECONDS + (uint64_t)ts.tv_nsec;
+}
+
+static int runtime_stopped(const struct quic_runtime *rt)
+{
+    return rt != NULL && rt->stop_flag != NULL && *rt->stop_flag != 0;
 }
 
 static unsigned int elapsed_ms(uint64_t start_ns)
@@ -253,6 +275,19 @@ static int create_udp_socket(struct quic_runtime *rt, char *error, size_t error_
         if (error && error_cap)
             (void)snprintf(error, error_cap, "create UDP socket: %s", strerror(errno));
         return -1;
+    }
+    {
+        int flags = fcntl(rt->fd, F_GETFL, 0);
+        if (flags < 0 || fcntl(rt->fd, F_SETFL, flags | O_NONBLOCK) != 0) {
+            int saved_errno = errno;
+            if (error && error_cap)
+                (void)snprintf(error, error_cap, "set UDP socket nonblocking: %s",
+                               strerror(saved_errno));
+            close(rt->fd);
+            rt->fd = -1;
+            errno = saved_errno;
+            return -1;
+        }
     }
     memset(&rt->local_addr, 0, sizeof(rt->local_addr));
     rt->local_addr.sin_family = AF_INET;
@@ -342,6 +377,7 @@ static int quic_recv_datagram_cb(ngtcp2_conn *conn, uint32_t flags,
     }
     memcpy(entry->data, data, datalen);
     entry->len = datalen;
+    entry->session_id = decoded.session_id;
     if (rt->datagram_tail != NULL)
         rt->datagram_tail->next = entry;
     else
@@ -888,6 +924,79 @@ static int source_port_is_configured(const struct udpc_port_hopper *hopper, int 
     return 0;
 }
 
+static int queue_quic_packet(struct quic_runtime *rt,
+                             const struct sockaddr_in *destination,
+                             const uint8_t *wrapped, size_t wrapped_len,
+                             char *error, size_t error_cap)
+{
+    size_t index;
+    struct udpc_quic_outbound_packet *entry;
+
+    if (rt->outbound_count >= UDPC_QUIC_OUTBOUND_QUEUE_CAP ||
+        wrapped_len > sizeof(rt->outbound_queue[0].data)) {
+        set_error(error, error_cap, "QUIC outbound packet queue is full");
+        return -1;
+    }
+    index = (rt->outbound_head + rt->outbound_count) %
+            UDPC_QUIC_OUTBOUND_QUEUE_CAP;
+    entry = &rt->outbound_queue[index];
+    entry->destination = *destination;
+    entry->len = wrapped_len;
+    memcpy(entry->data, wrapped, wrapped_len);
+    rt->outbound_count++;
+    if (error != NULL && error_cap > 0) error[0] = '\0';
+    return 1;
+}
+
+/* Retry exact, already-sealed datagrams; never re-enter ngtcp2 or XPlus. */
+static int flush_outbound_queue(struct quic_runtime *rt,
+                                char *error, size_t error_cap)
+{
+    while (rt->outbound_count > 0) {
+        struct udpc_quic_outbound_packet *entry =
+            &rt->outbound_queue[rt->outbound_head];
+        ssize_t sent;
+
+        do {
+            sent = sendto(rt->fd, entry->data, entry->len, MSG_DONTWAIT,
+                          (struct sockaddr *)&entry->destination,
+                          sizeof(entry->destination));
+        } while (sent < 0 && errno == EINTR);
+
+        if (sent < 0) {
+            int saved_errno = errno;
+            if (saved_errno == EAGAIN || saved_errno == EWOULDBLOCK) {
+                rt->outbound_retry_timer = 0;
+                return 0;
+            }
+            if (saved_errno == ENOBUFS) {
+                rt->outbound_retry_timer = 1;
+                return 0;
+            }
+            if (error && error_cap)
+                (void)snprintf(error, error_cap,
+                    "send queued QUIC UDP packet: %s", strerror(saved_errno));
+            errno = saved_errno;
+            return -1;
+        }
+        if ((size_t)sent != entry->len) {
+            set_error(error, error_cap, "short QUIC UDP datagram write");
+            return -1;
+        }
+
+        rt->tx_packets++;
+        if (rt->conn != NULL)
+            ngtcp2_conn_update_pkt_tx_time(rt->conn, monotonic_ns());
+        memset(entry, 0, sizeof(*entry));
+        rt->outbound_head =
+            (rt->outbound_head + 1u) % UDPC_QUIC_OUTBOUND_QUEUE_CAP;
+        rt->outbound_count--;
+        rt->outbound_retry_timer = 0;
+    }
+    return 0;
+}
+
+/* 0=sent now, 1=queued, -1=fatal. Hop and XPlus wrapping occur once. */
 static int send_quic_packet(struct quic_runtime *rt, const uint8_t *packet,
                             size_t packet_len, char *error, size_t error_cap)
 {
@@ -907,15 +1016,43 @@ static int send_quic_packet(struct quic_runtime *rt, const uint8_t *packet,
     }
     destination = rt->server_addr;
     destination.sin_port = htons(port);
-    sent = sendto(rt->fd, wrapped, wrapped_len, 0,
-                  (struct sockaddr *)&destination, sizeof(destination));
-    free(wrapped);
-    if (sent < 0 || (size_t)sent != wrapped_len) {
+
+    if (rt->outbound_count > 0) {
+        int queued = queue_quic_packet(rt, &destination, wrapped, wrapped_len,
+                                       error, error_cap);
+        free(wrapped);
+        return queued;
+    }
+
+    do {
+        sent = sendto(rt->fd, wrapped, wrapped_len, MSG_DONTWAIT,
+                      (struct sockaddr *)&destination, sizeof(destination));
+    } while (sent < 0 && errno == EINTR);
+    if (sent < 0) {
+        int saved_errno = errno;
+        if (saved_errno == EAGAIN || saved_errno == EWOULDBLOCK ||
+            saved_errno == ENOBUFS) {
+            int queued = queue_quic_packet(rt, &destination, wrapped,
+                                           wrapped_len, error, error_cap);
+            if (queued > 0)
+                rt->outbound_retry_timer = (saved_errno == ENOBUFS);
+            free(wrapped);
+            errno = saved_errno;
+            return queued;
+        }
         if (error && error_cap)
             (void)snprintf(error, error_cap, "send QUIC UDP packet: %s",
-                           sent < 0 ? strerror(errno) : "short UDP write");
+                           strerror(saved_errno));
+        free(wrapped);
+        errno = saved_errno;
         return -1;
     }
+    if ((size_t)sent != wrapped_len) {
+        free(wrapped);
+        set_error(error, error_cap, "short QUIC UDP datagram write");
+        return -1;
+    }
+    free(wrapped);
     rt->tx_packets++;
     return 0;
 }
@@ -923,37 +1060,33 @@ static int send_quic_packet(struct quic_runtime *rt, const uint8_t *packet,
 static int flush_quic_packets(struct quic_runtime *rt, char *error, size_t error_cap)
 {
     unsigned int i;
-    uint8_t *packet = (uint8_t *)malloc(UDPC_QUIC_MAX_PACKET);
-    if (packet == NULL) {
-        set_error(error, error_cap, "allocate QUIC packet buffer");
-        return -1;
-    }
+    uint8_t packet[UDPC_QUIC_MAX_PACKET];
+
+    if (flush_outbound_queue(rt, error, error_cap) != 0) return -1;
+    if (rt->outbound_count > 0) return 0;
+
     for (i = 0; i < 32; i++) {
         ngtcp2_pkt_info pi;
         ngtcp2_ssize nwrite;
         uint64_t now = monotonic_ns();
+        int send_rv;
 
         memset(&pi, 0, sizeof(pi));
         nwrite = ngtcp2_conn_write_pkt(rt->conn, &rt->path, &pi,
-                                      packet, UDPC_QUIC_MAX_PACKET, now);
-        if (nwrite == 0) {
-            free(packet);
-            return 0;
-        }
+                                      packet, sizeof(packet), now);
+        if (nwrite == 0) return 0;
         if (nwrite < 0) {
             if (error && error_cap)
                 (void)snprintf(error, error_cap, "ngtcp2_conn_write_pkt: %s",
                                ngtcp2_strerror((int)nwrite));
-            free(packet);
             return -1;
         }
-        if (send_quic_packet(rt, packet, (size_t)nwrite, error, error_cap) != 0) {
-            free(packet);
-            return -1;
-        }
+        send_rv = send_quic_packet(rt, packet, (size_t)nwrite,
+                                   error, error_cap);
+        if (send_rv < 0) return -1;
+        if (send_rv > 0) return 0;
         ngtcp2_conn_update_pkt_tx_time(rt->conn, now);
     }
-    free(packet);
     return 0;
 }
 
@@ -1096,6 +1229,10 @@ static int wait_for_quic_event(struct quic_runtime *rt, uint64_t deadline_ns)
     int timeout_ms = 1000;
     int rv;
 
+    if (runtime_stopped(rt)) {
+        errno = ECANCELED;
+        return -1;
+    }
     if (deadline_ns != UINT64_MAX) {
         if (deadline_ns <= now) timeout_ms = 0;
         else {
@@ -1104,14 +1241,33 @@ static int wait_for_quic_event(struct quic_runtime *rt, uint64_t deadline_ns)
             if (delta_ms < (uint64_t)timeout_ms) timeout_ms = (int)delta_ms;
         }
     }
+    if (rt->outbound_count > 0 && rt->outbound_retry_timer &&
+        timeout_ms > (int)UDPC_QUIC_OUTBOUND_RETRY_MS)
+        timeout_ms = (int)UDPC_QUIC_OUTBOUND_RETRY_MS;
+
     pfd.fd = rt->fd;
     pfd.events = POLLIN;
+    if (rt->outbound_count > 0 && !rt->outbound_retry_timer)
+        pfd.events |= POLLOUT;
     pfd.revents = 0;
-    do {
+    for (;;) {
         rv = poll(&pfd, 1, timeout_ms);
-    } while (rv < 0 && errno == EINTR);
-    if (rv < 0) return -1;
-    return (rv > 0 && (pfd.revents & POLLIN)) ? 1 : 0;
+        if (rv >= 0) break;
+        if (errno != EINTR) return -1;
+        if (runtime_stopped(rt)) {
+            errno = ECANCELED;
+            return -1;
+        }
+    }
+    if (runtime_stopped(rt)) {
+        errno = ECANCELED;
+        return -1;
+    }
+    if (rv > 0 && (pfd.revents & POLLNVAL)) {
+        errno = EBADF;
+        return -1;
+    }
+    return rv > 0 ? (int)pfd.revents : 0;
 }
 
 static void cleanup_runtime(struct quic_runtime *rt)
@@ -1146,7 +1302,12 @@ static void cleanup_runtime(struct quic_runtime *rt)
         free_tcp_stream(stream);
     }
     rt->tcp_stream_count = 0;
+    rt->tcp_active_stream_count = 0;
     rt->tcp_stream_buffered_bytes = 0;
+    memset(rt->outbound_queue, 0, sizeof(rt->outbound_queue));
+    rt->outbound_head = 0;
+    rt->outbound_count = 0;
+    rt->outbound_retry_timer = 0;
     rt->datagram_queue_count = 0;
     rt->datagram_queue_bytes = 0;
     udpc_quic_tls_destroy(&rt->tls);
@@ -1214,6 +1375,7 @@ static int prepare_runtime(struct quic_runtime *rt,
 
     memset(rt, 0, sizeof(*rt));
     rt->fd = -1;
+    rt->stop_flag = config->stop_flag;
     rt->max_tcp_stream_rx_bytes =
         (size_t)receive_window_mib * 1024u * 1024u;
     rt->max_tcp_total_rx_bytes =
@@ -1257,22 +1419,44 @@ static int prepare_runtime(struct quic_runtime *rt,
 static int pump_quic_event(struct quic_runtime *rt, uint64_t deadline_ns,
                            char *error, size_t error_cap)
 {
-    uint64_t expiry = ngtcp2_conn_get_expiry(rt->conn);
+    uint64_t expiry;
     uint64_t wait_until = deadline_ns;
     int ready;
 
+    if (runtime_stopped(rt)) {
+        set_error(error, error_cap, "QUIC startup cancelled by signal");
+        errno = ECANCELED;
+        return -1;
+    }
+    expiry = ngtcp2_conn_get_expiry(rt->conn);
     if (expiry < wait_until) wait_until = expiry;
+    if (rt->outbound_count > 0 && rt->outbound_retry_timer) {
+        uint64_t retry_deadline = monotonic_ns() +
+            (uint64_t)UDPC_QUIC_OUTBOUND_RETRY_MS * NGTCP2_MILLISECONDS;
+        if (retry_deadline < wait_until) wait_until = retry_deadline;
+    }
     if (wait_until <= monotonic_ns())
-        ready = 1; /* timeout_ms=0: drain the nonblocking socket directly */
+        ready = 0;
     else
         ready = wait_for_quic_event(rt, wait_until);
     if (ready < 0) {
-        if (error && error_cap)
+        if (runtime_stopped(rt))
+            set_error(error, error_cap, "QUIC startup cancelled by signal");
+        else if (error && error_cap)
             (void)snprintf(error, error_cap, "poll UDP socket: %s", strerror(errno));
         return -1;
     }
-    if (ready > 0 && drain_quic_packets(rt, error, error_cap) != 0)
+    /* Always drain nonblocking, including timer and POLLOUT wakeups. */
+    if (drain_quic_packets(rt, error, error_cap) != 0)
         return -1;
+    if (rt->outbound_count > 0 &&
+        flush_outbound_queue(rt, error, error_cap) != 0)
+        return -1;
+    if (runtime_stopped(rt)) {
+        set_error(error, error_cap, "QUIC startup cancelled by signal");
+        errno = ECANCELED;
+        return -1;
+    }
 
     /* Packet processing can arm or update QUIC timers. Use the latest expiry. */
     expiry = ngtcp2_conn_get_expiry(rt->conn);
@@ -1300,13 +1484,21 @@ int udpc_hysteria_next_timeout_ms(
         return 0;
     expiry = ngtcp2_conn_get_expiry(client->rt.conn);
     if (expiry == UINT64_MAX)
-        return 10;
-    now = monotonic_ns();
-    if (expiry <= now)
-        return 0;
-    delta_ms = (expiry - now + NGTCP2_MILLISECONDS - 1u) /
-               NGTCP2_MILLISECONDS;
-    return delta_ms > 10u ? 10 : (int)delta_ms;
+        delta_ms = 10u;
+    else {
+        now = monotonic_ns();
+        if (expiry <= now)
+            delta_ms = 0;
+        else
+            delta_ms = (expiry - now + NGTCP2_MILLISECONDS - 1u) /
+                       NGTCP2_MILLISECONDS;
+        if (delta_ms > 10u) delta_ms = 10u;
+    }
+    if (client->rt.outbound_count > 0 &&
+        client->rt.outbound_retry_timer &&
+        delta_ms > UDPC_QUIC_OUTBOUND_RETRY_MS)
+        delta_ms = UDPC_QUIC_OUTBOUND_RETRY_MS;
+    return (int)delta_ms;
 }
 
 int udpc_hysteria_poll(struct udpc_hysteria_client *client,
@@ -1324,14 +1516,45 @@ int udpc_hysteria_poll(struct udpc_hysteria_client *client,
     return 0;
 }
 
+int udpc_hysteria_wants_write(
+    const struct udpc_hysteria_client *client)
+{
+    return client != NULL && client->rt.outbound_count > 0 &&
+           !client->rt.outbound_retry_timer;
+}
+
+int udpc_hysteria_output_pending(
+    const struct udpc_hysteria_client *client)
+{
+    return client != NULL && client->rt.outbound_count > 0;
+}
+
+int udpc_hysteria_flush(struct udpc_hysteria_client *client,
+                        char *error, size_t error_cap)
+{
+    if (client == NULL || client->rt.conn == NULL ||
+        !client->rt.handshake_complete) {
+        set_error(error, error_cap, "Hysteria QUIC connection is not ready");
+        return -1;
+    }
+    if (flush_quic_packets(&client->rt, error, error_cap) != 0) return -1;
+    if (error != NULL && error_cap > 0) error[0] = '\0';
+    return 0;
+}
+
 static int wait_for_quic_handshake(struct quic_runtime *rt, uint64_t start_ns,
                                    unsigned int timeout_ms,
                                    char *error, size_t error_cap)
 {
-    while (!rt->handshake_complete && elapsed_ms(start_ns) < timeout_ms) {
+    while (!rt->handshake_complete && elapsed_ms(start_ns) < timeout_ms &&
+           !runtime_stopped(rt)) {
         uint64_t deadline_ns = start_ns + (uint64_t)timeout_ms * NGTCP2_MILLISECONDS;
         if (pump_quic_event(rt, deadline_ns, error, error_cap) != 0)
             return -1;
+    }
+    if (runtime_stopped(rt)) {
+        set_error(error, error_cap, "QUIC startup cancelled by signal");
+        return -1;
     }
     if (!rt->handshake_complete) {
         set_error(error, error_cap, "QUIC TLS handshake timed out");
@@ -3394,6 +3617,7 @@ int udpc_quic_handshake_run(const struct udpc_quic_handshake_config *config,
 
     memset(&rt, 0, sizeof(rt));
     rt.fd = -1;
+    rt.stop_flag = config != NULL ? config->stop_flag : NULL;
     if (result != NULL) memset(result, 0, sizeof(*result));
     if (config == NULL || config->server_host == NULL ||
         config->server_host[0] == '\0' || config->port_spec == NULL ||
@@ -3431,15 +3655,21 @@ int udpc_quic_handshake_run(const struct udpc_quic_handshake_config *config,
                           error, error_cap) != 0) goto done;
     if (flush_quic_packets(&rt, error, error_cap) != 0) goto done;
 
-    while (!rt.handshake_complete && elapsed_ms(start_ns) < timeout_ms) {
+    while (!rt.handshake_complete && elapsed_ms(start_ns) < timeout_ms &&
+           !runtime_stopped(&rt)) {
         uint64_t expiry = ngtcp2_conn_get_expiry(rt.conn);
         int ready = wait_for_quic_event(&rt, expiry);
         if (ready < 0) {
-            if (error && error_cap)
+            if (runtime_stopped(&rt))
+                set_error(error, error_cap, "QUIC startup cancelled by signal");
+            else if (error && error_cap)
                 (void)snprintf(error, error_cap, "poll UDP socket: %s", strerror(errno));
             goto done;
         }
-        if (ready > 0 && drain_quic_packets(&rt, error, error_cap) != 0)
+        if (drain_quic_packets(&rt, error, error_cap) != 0)
+            goto done;
+        if (rt.outbound_count > 0 &&
+            flush_outbound_queue(&rt, error, error_cap) != 0)
             goto done;
 
         expiry = ngtcp2_conn_get_expiry(rt.conn);
@@ -3455,6 +3685,10 @@ int udpc_quic_handshake_run(const struct udpc_quic_handshake_config *config,
         if (flush_quic_packets(&rt, error, error_cap) != 0) goto done;
     }
 
+    if (runtime_stopped(&rt)) {
+        set_error(error, error_cap, "QUIC startup cancelled by signal");
+        goto done;
+    }
     if (!rt.handshake_complete) {
         set_error(error, error_cap, "QUIC TLS handshake timed out");
         goto done;
