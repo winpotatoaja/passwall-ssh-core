@@ -31,8 +31,8 @@ jobs:
         with:
           name: udp-custom-0.1.0-r6-openwrt25-x86_64
           path: /tmp/r6-artifact
-          github-token: \${{ github.token }}
-          repository: \${{ github.repository }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
           run-id: 47355890694
 
       - name: Verify the existing r6 artifact (no build)
@@ -74,10 +74,10 @@ jobs:
         shell: bash
         env:
           HC_UDP_SERVER: "23.158.72.132"
-          HC_UDP_PORTS: \${{ secrets.HC_UDP_PORTS }}
-          HC_UDP_SNI: \${{ secrets.HC_UDP_SNI }}
-          HC_UDP_USERNAME: \${{ secrets.HC_UDP_USERNAME }}
-          HC_UDP_PASSWORD: \${{ secrets.HC_UDP_PASSWORD }}
+          HC_UDP_PORTS: ${{ secrets.HC_UDP_PORTS }}
+          HC_UDP_SNI: ${{ secrets.HC_UDP_SNI }}
+          HC_UDP_USERNAME: ${{ secrets.HC_UDP_USERNAME }}
+          HC_UDP_PASSWORD: ${{ secrets.HC_UDP_PASSWORD }}
         run: |
           set -euo pipefail
           test -n "$HC_UDP_USERNAME"
@@ -260,8 +260,7 @@ jobs:
                       f"--dir={directory} --input-file=/tmp/udpc-r6-input-{trial}.txt "
                       f">/tmp/aria2-trial-{trial}.log 2>&1; rc=$?; "
                       f"cat /tmp/aria2-trial-{trial}.log; echo ARIA2_STATUS=$rc; "
-                      f"awk '{{sum += $1}} END {{print \"TOTAL_BYTES=\" sum}}' "
-                      f"< <(wc -c {directory}/part-*.bin)"
+                      f"wc -c {directory}/part-*.bin | awk '{{sum += $1}} END {{print \"TOTAL_BYTES=\" sum}}'"
                   )
                   before = time.monotonic()
                   output = guest(command, 300)
