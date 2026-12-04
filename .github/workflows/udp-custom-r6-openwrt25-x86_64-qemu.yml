@@ -168,26 +168,31 @@ jobs:
               return child.before
 
           try:
-              idx = child.expect([
-                  r"Please press Enter to activate this console",
-                  prompt,
-                  r"login:\s*$",
-              ], timeout=240)
+              # OpenWrt x86 may wait on askfirst without printing its prompt to stdio.
+          # Send Enter periodically until the serial console exposes the root shell.
+          console_ready = False
+          boot_deadline = time.monotonic() + 210
+          while time.monotonic() < boot_deadline:
+              child.sendline("")
+              try:
+                  idx = child.expect([prompt, r"login:\\s*$"], timeout=6)
+              except pexpect.TIMEOUT:
+                  continue
               if idx == 0:
+                  console_ready = True
+                  break
+              child.sendline("root")
+              idx2 = child.expect([prompt, r"Password:"], timeout=30)
+              if idx2 == 1:
                   child.sendline("")
-                  idx2 = child.expect([prompt, r"login:\s*$"], timeout=90)
-                  if idx2 == 1:
-                      child.sendline("root")
-                      idx3 = child.expect([prompt, r"Password:"], timeout=45)
-                      if idx3 == 1:
-                          child.sendline("")
-                          wait_prompt(30)
-              elif idx == 2:
-                  child.sendline("root")
-                  idx3 = child.expect([prompt, r"Password:"], timeout=45)
-                  if idx3 == 1:
-                      child.sendline("")
-                      wait_prompt(30)
+                  wait_prompt(30)
+              console_ready = True
+              break
+          if not console_ready:
+              raise RuntimeError(
+                  "OpenWrt booted but serial shell did not open. Console tail: "
+                  + child.before[-4000:]
+              )
 
               release = guest("cat /etc/openwrt_release; uname -r; apk --version", 30)
               print("=== QEMU GUEST ===")
