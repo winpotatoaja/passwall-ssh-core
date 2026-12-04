@@ -133,23 +133,24 @@ jobs:
           set +e
           trial="$1"
           outdir="/tmp/udpc-r6-trial-$trial"
+          url="http://sgp.download.datapacket.com/100mb.bin"
           mkdir -p "$outdir"
 
           curl --socks5-hostname 127.0.0.1:1080 -fLsS --connect-timeout 20 --max-time 240 \
-            -o "$outdir/part-1.bin" "https://speed.cloudflare.com/__down?bytes=12500000&trial=$trial&part=1" \
-            >"$outdir/curl-1.log" 2>&1 &
+            --range 0-12499999 --max-filesize 12500000 -o "$outdir/part-1.bin" \
+            -w '%{http_code}' "$url" >"$outdir/http-1.txt" 2>"$outdir/curl-1.log" &
           p1=$!
           curl --socks5-hostname 127.0.0.1:1080 -fLsS --connect-timeout 20 --max-time 240 \
-            -o "$outdir/part-2.bin" "https://speed.cloudflare.com/__down?bytes=12500000&trial=$trial&part=2" \
-            >"$outdir/curl-2.log" 2>&1 &
+            --range 12500000-24999999 --max-filesize 12500000 -o "$outdir/part-2.bin" \
+            -w '%{http_code}' "$url" >"$outdir/http-2.txt" 2>"$outdir/curl-2.log" &
           p2=$!
           curl --socks5-hostname 127.0.0.1:1080 -fLsS --connect-timeout 20 --max-time 240 \
-            -o "$outdir/part-3.bin" "https://speed.cloudflare.com/__down?bytes=12500000&trial=$trial&part=3" \
-            >"$outdir/curl-3.log" 2>&1 &
+            --range 25000000-37499999 --max-filesize 12500000 -o "$outdir/part-3.bin" \
+            -w '%{http_code}' "$url" >"$outdir/http-3.txt" 2>"$outdir/curl-3.log" &
           p3=$!
           curl --socks5-hostname 127.0.0.1:1080 -fLsS --connect-timeout 20 --max-time 240 \
-            -o "$outdir/part-4.bin" "https://speed.cloudflare.com/__down?bytes=12500000&trial=$trial&part=4" \
-            >"$outdir/curl-4.log" 2>&1 &
+            --range 37500000-49999999 --max-filesize 12500000 -o "$outdir/part-4.bin" \
+            -w '%{http_code}' "$url" >"$outdir/http-4.txt" 2>"$outdir/curl-4.log" &
           p4=$!
 
           wait "$p1"; r1=$?
@@ -161,9 +162,14 @@ jobs:
           echo "CURL_STATUS_2=$r2"
           echo "CURL_STATUS_3=$r3"
           echo "CURL_STATUS_4=$r4"
+          echo "CURL_HTTP_1=$(cat "$outdir/http-1.txt")"
+          echo "CURL_HTTP_2=$(cat "$outdir/http-2.txt")"
+          echo "CURL_HTTP_3=$(cat "$outdir/http-3.txt")"
+          echo "CURL_HTTP_4=$(cat "$outdir/http-4.txt")"
           for n in 1 2 3 4; do
             echo "=== CURL_PART_$n_LOG ==="
             cat "$outdir/curl-$n.log"
+            echo "PART_BYTES_$n=$(wc -c < "$outdir/part-$n.bin" 2>/dev/null)"
           done
           total="$(wc -c "$outdir"/part-*.bin 2>/dev/null | awk '{sum += $1} END {print sum+0}')"
           echo "TOTAL_BYTES=$total"
