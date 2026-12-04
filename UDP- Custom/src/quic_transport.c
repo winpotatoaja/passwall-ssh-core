@@ -673,15 +673,7 @@ static int quic_recv_stream_data_cb(ngtcp2_conn *conn, uint32_t flags,
         if (tcp_stream == NULL) return 0;
         if (tcp_stream->user_closed) {
             if (datalen > 0) {
-                int credit_rv = ngtcp2_conn_extend_max_offset(
-                    conn, (uint64_t)datalen);
-                if (credit_rv != 0) {
-                    (void)snprintf(rt->callback_error,
-                        sizeof(rt->callback_error),
-                        "return abandoned Hysteria TCP receive credit: %s",
-                        ngtcp2_strerror(credit_rv));
-                    return NGTCP2_ERR_CALLBACK_FAILURE;
-                }
+                ngtcp2_conn_extend_max_offset(conn, (uint64_t)datalen);
                 rt->tcp_stream_abandoned_rx_bytes += (uint64_t)datalen;
             }
             if (flags & NGTCP2_STREAM_DATA_FLAG_FIN)
@@ -2720,14 +2712,7 @@ static int tcp_consume_rx(struct udpc_hysteria_tcp_stream *stream, size_t len,
                            ngtcp2_strerror(rv));
         return -1;
     }
-    rv = ngtcp2_conn_extend_max_offset(rt->conn, len);
-    if (rv != 0) {
-        if (error && error_cap)
-            (void)snprintf(error, error_cap,
-                           "extend Hysteria connection receive window: %s",
-                           ngtcp2_strerror(rv));
-        return -1;
-    }
+    ngtcp2_conn_extend_max_offset(rt->conn, len);
     /* Batch receive-credit updates; the SOCKS loop performs one QUIC flush
      * after its bounded per-peer RX drain. */
     (void)error;
@@ -3757,15 +3742,9 @@ void udpc_hysteria_tcp_close(struct udpc_hysteria_tcp_stream *stream)
      */
     if (rt != NULL) {
         if (abandoned_rx_bytes > 0) {
-            if (rt->conn != NULL) {
-                int credit_rv = ngtcp2_conn_extend_max_offset(
+            if (rt->conn != NULL)
+                ngtcp2_conn_extend_max_offset(
                     rt->conn, (uint64_t)abandoned_rx_bytes);
-                if (credit_rv != 0)
-                    (void)snprintf(rt->callback_error,
-                        sizeof(rt->callback_error),
-                        "return abandoned Hysteria TCP receive credit: %s",
-                        ngtcp2_strerror(credit_rv));
-            }
             rt->tcp_stream_abandoned_rx_bytes +=
                 (uint64_t)abandoned_rx_bytes;
         }

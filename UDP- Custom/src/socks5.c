@@ -241,6 +241,20 @@ static int s5_make_udp(int control,int*relay,struct sockaddr_storage*bound,sockl
     if(bind(fd,(struct sockaddr*)&local,local.ss_family==AF_INET?sizeof(struct sockaddr_in):sizeof(struct sockaddr_in6))||getsockname(fd,(struct sockaddr*)bound,bound_len)||s5_nonblock(fd)){close(fd);return-1;}
     *relay=fd;return 0;
 }
+static void s5_queue_peer_reply(struct s5_tcp_peer *peer,
+                                  uint8_t code, int close_after)
+{
+    if (peer == NULL) return;
+    peer->reply[0] = S5_VER;
+    peer->reply[1] = code;
+    peer->reply[2] = 0;
+    peer->reply[3] = S5_IPV4;
+    memset(peer->reply + 4, 0, 6);
+    peer->reply_len = 10u;
+    peer->reply_off = 0;
+    peer->reply_close = close_after;
+}
+
 static int s5_queue_udp_reply(struct s5_udp_assoc *ua, uint8_t code)
 {
     static const uint8_t fail_reply[10] = {
