@@ -309,6 +309,10 @@ jobs:
                       int(part): int(value)
                       for part, value in re.findall(r"CURL_STATUS_(\d)=(\d+)", output)
                   }
+                  http_codes = {
+                      int(part): int(value)
+                      for part, value in re.findall(r"CURL_HTTP_(\\d)=(\\d+)", output)
+                  }
                   total = int(match.group(1)) if match else 0
                   rc = max(statuses.values(), default=999)
                   mbps = (total * 8 / elapsed / 1_000_000) if elapsed > 0 else 0.0
@@ -318,16 +322,18 @@ jobs:
                       "seconds": round(elapsed, 2),
                       "goodput_mbps": round(mbps, 3),
                       "curl_statuses": statuses,
+                      "http_statuses": http_codes,
                   }
                   results.append(item)
                   print(f"TRIAL_{trial}: {item}")
-                  if rc != 0 or total != 50_000_000 or len(statuses) != 4:
+                  if (rc != 0 or total != 50_000_000 or len(statuses) != 4
+                          or len(http_codes) != 4 or any(code != 206 for code in http_codes.values())):
                       core_tail = guest("tail -n 120 /tmp/udp-custom.log", 20)
                       print("=== CORE LOG AT DOWNLOAD FAILURE ===")
                       print(core_tail.strip())
                       raise RuntimeError(
                           f"Trial {trial} did not download exactly 50,000,000 bytes; "
-                          f"curl statuses={statuses}, total_bytes={total}."
+                          f"curl statuses={statuses}, HTTP={http_codes}, total_bytes={total}."
                       )
 
               # Stop the core cleanly and collect its diagnostics. No config file
