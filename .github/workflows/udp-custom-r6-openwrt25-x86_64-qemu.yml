@@ -169,31 +169,30 @@ jobs:
 
           try:
               # OpenWrt x86 may wait on askfirst without printing its prompt to stdio.
-          # Send Enter periodically until the serial console exposes the root shell.
-          console_ready = False
-          boot_deadline = time.monotonic() + 210
-          while time.monotonic() < boot_deadline:
-              child.sendline("")
-              try:
-                  idx = child.expect([prompt, r"login:\\s*$"], timeout=6)
-              except pexpect.TIMEOUT:
-                  continue
-              if idx == 0:
+              # Send Enter periodically until the serial console exposes the root shell.
+              console_ready = False
+              boot_deadline = time.monotonic() + 210
+              while time.monotonic() < boot_deadline:
+                  child.sendline("")
+                  try:
+                      idx = child.expect([prompt, r"login:\s*$"], timeout=6)
+                  except pexpect.TIMEOUT:
+                      continue
+                  if idx == 0:
+                      console_ready = True
+                      break
+                  child.sendline("root")
+                  idx2 = child.expect([prompt, r"Password:"], timeout=30)
+                  if idx2 == 1:
+                      child.sendline("")
+                      wait_prompt(30)
                   console_ready = True
                   break
-              child.sendline("root")
-              idx2 = child.expect([prompt, r"Password:"], timeout=30)
-              if idx2 == 1:
-                  child.sendline("")
-                  wait_prompt(30)
-              console_ready = True
-              break
-          if not console_ready:
-              raise RuntimeError(
-                  "OpenWrt booted but serial shell did not open. Console tail: "
-                  + child.before[-4000:]
-              )
-
+              if not console_ready:
+                  raise RuntimeError(
+                      "OpenWrt booted but serial shell did not open. Console tail: "
+                      + child.before[-4000:]
+                  )
               release = guest("cat /etc/openwrt_release; uname -r; apk --version", 30)
               print("=== QEMU GUEST ===")
               print(release.strip())
