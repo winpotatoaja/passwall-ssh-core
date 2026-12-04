@@ -670,7 +670,15 @@ static int quic_recv_stream_data_cb(ngtcp2_conn *conn, uint32_t flags,
         if (tcp_stream == NULL) return 0;
         if (tcp_stream->user_closed) {
             if (datalen > 0) {
-                ngtcp2_conn_extend_max_offset(conn, (uint64_t)datalen);
+                int credit_rv = ngtcp2_conn_extend_max_offset(
+                    conn, (uint64_t)datalen);
+                if (credit_rv != 0) {
+                    (void)snprintf(rt->callback_error,
+                        sizeof(rt->callback_error),
+                        "return abandoned Hysteria TCP receive credit: %s",
+                        ngtcp2_strerror(credit_rv));
+                    return NGTCP2_ERR_CALLBACK_FAILURE;
+                }
                 rt->tcp_stream_abandoned_rx_bytes += (uint64_t)datalen;
             }
             if (flags & NGTCP2_STREAM_DATA_FLAG_FIN)
@@ -1360,6 +1368,10 @@ static int prepare_runtime(struct quic_runtime *rt,
         set_error(error, error_cap, "server host and UDP port specification are required");
         return -1;
     }
+    if (runtime_stopped(rt)) {
+        set_error(error, error_cap, "QUIC startup cancelled by signal");
+        return -1;
+    }
     if (receive_window_mib < UDPC_MIN_TCP_STREAM_RX_WINDOW_MIB ||
         receive_window_mib > UDPC_MAX_TCP_STREAM_RX_WINDOW_MIB) {
         set_error(error, error_cap, "Receive Window must be between 1 and 16 MiB");
@@ -1402,6 +1414,15 @@ static int prepare_runtime(struct quic_runtime *rt,
     }
     if (resolve_server_ipv4(config->server_host, &rt->server_addr, error, error_cap) != 0) {
         free(ports);
+        return -1;
+    }
+    /*
+     * getaddrinfo is synchronous and cannot be interrupted through stop_flag;
+     * observe SIGTERM as soon as DNS resolution returns.
+     */
+    if (runtime_stopped(rt)) {
+        free(ports);
+        set_error(error, error_cap, "QUIC startup cancelled by signal");
         return -1;
     }
     if (gnutls_rnd(GNUTLS_RND_NONCE, random_start, sizeof(random_start)) < 0) {
@@ -2688,7 +2709,14 @@ static int tcp_consume_rx(struct udpc_hysteria_tcp_stream *stream, size_t len,
                            ngtcp2_strerror(rv));
         return -1;
     }
-    ngtcp2_conn_extend_max_offset(rt->conn, len);
+    rv = ngtcp2_conn_extend_max_offset(rt->conn, len);
+    if (rv != 0) {
+        if (error && error_cap)
+            (void)snprintf(error, error_cap,
+                           "extend Hysteria connection receive window: %s",
+                           ngtcp2_strerror(rv));
+        return -1;
+    }
     /* Batch receive-credit updates; the SOCKS loop performs one QUIC flush
      * after its bounded per-peer RX drain. */
     (void)error;
@@ -3718,9 +3746,15 @@ void udpc_hysteria_tcp_close(struct udpc_hysteria_tcp_stream *stream)
      */
     if (rt != NULL) {
         if (abandoned_rx_bytes > 0) {
-            if (rt->conn != NULL)
-                ngtcp2_conn_extend_max_offset(rt->conn,
-                                              (uint64_t)abandoned_rx_bytes);
+            if (rt->conn != NULL) {
+                int credit_rv = ngtcp2_conn_extend_max_offset(
+                    rt->conn, (uint64_t)abandoned_rx_bytes);
+                if (credit_rv != 0)
+                    (void)snprintf(rt->callback_error,
+                        sizeof(rt->callback_error),
+                        "return abandoned Hysteria TCP receive credit: %s",
+                        ngtcp2_strerror(credit_rv));
+            }
             rt->tcp_stream_abandoned_rx_bytes +=
                 (uint64_t)abandoned_rx_bytes;
         }
@@ -3775,6 +3809,10 @@ void udpc_hysteria_tcp_close(struct udpc_hysteria_tcp_stream *stream)
     rt.fd = -1;
     rt.stop_flag = config != NULL ? config->stop_flag : NULL;
     if (result != NULL) memset(result, 0, sizeof(*result));
+    if (runtime_stopped(&rt)) {
+        set_error(error, error_cap, "QUIC startup cancelled by signal");
+        goto done;
+    }
     if (config == NULL || config->server_host == NULL ||
         config->server_host[0] == '\0' || config->port_spec == NULL ||
         config->port_spec[0] == '\0') {
@@ -3792,6 +3830,10 @@ void udpc_hysteria_tcp_close(struct udpc_hysteria_tcp_stream *stream)
     }
     if (resolve_server_ipv4(config->server_host, &rt.server_addr, error, error_cap) != 0)
         goto done;
+    if (runtime_stopped(&rt)) {
+        set_error(error, error_cap, "QUIC startup cancelled by signal");
+        goto done;
+    }
     if (gnutls_rnd(GNUTLS_RND_NONCE, random_start, sizeof(random_start)) < 0) {
         set_error(error, error_cap, "generate initial port hop index");
         goto done;
