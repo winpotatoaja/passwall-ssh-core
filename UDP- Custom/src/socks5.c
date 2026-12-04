@@ -616,13 +616,22 @@ static void s5_process_udp(struct s5_udp_assoc*ua){
         if(ua->client_locked){if(from.ss_family==AF_INET){const struct sockaddr_in*x=(const struct sockaddr_in*)&from,*y=(const struct sockaddr_in*)&ua->client_addr;if(x->sin_port!=y->sin_port)continue;}
             else if(from.ss_family==AF_INET6){const struct sockaddr_in6*x=(const struct sockaddr_in6*)&from,*y=(const struct sockaddr_in6*)&ua->client_addr;if(x->sin6_port!=y->sin6_port)continue;}}
         else{memcpy(&ua->client_addr,&from,fl);ua->client_addr_len=fl;ua->client_locked=1;}
-        if(udpc_hysteria_udp_session_send(ua->session,p.host,p.port,p.payload,p.payload_len,NULL,err,sizeof(err))){
-            fprintf(stderr,"[SOCKS5-UDP] Hysteria send failed for %s:%u: %s\n",p.host,(unsigned int)p.port,err);
-        }else{
-            ua->outbound_packets++;
-            if(ua->outbound_packets==1)
-                fprintf(stderr,"[SOCKS5-UDP] first client datagram accepted: destination=%s:%u payload_bytes=%zu\n",
-                        p.host,(unsigned int)p.port,p.payload_len);
+        {
+            size_t accepted_frames = 0;
+            if(udpc_hysteria_udp_session_send(ua->session,p.host,p.port,
+                    p.payload,p.payload_len,&accepted_frames,err,sizeof(err))){
+                fprintf(stderr,"[SOCKS5-UDP] Hysteria send failed for %s:%u: %s\n",
+                        p.host,(unsigned int)p.port,err);
+            }else if(accepted_frames == 0){
+                if(s5_debug_enabled())
+                    fprintf(stderr,"[UDPC-DEBUG] UDP datagram dropped by QUIC congestion control: %s:%u\n",
+                            p.host,(unsigned int)p.port);
+            }else{
+                ua->outbound_packets++;
+                if(ua->outbound_packets==1)
+                    fprintf(stderr,"[SOCKS5-UDP] first client datagram accepted: destination=%s:%u payload_bytes=%zu\n",
+                            p.host,(unsigned int)p.port,p.payload_len);
+            }
         }
     }
 }

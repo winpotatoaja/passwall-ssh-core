@@ -2243,6 +2243,7 @@ int udpc_hysteria_udp_session_send(
                 rt->datagrams_tx_congestion_dropped +=
                     (uint64_t)(fragment_count - i - 1u);
                 rv = 0;
+                if (frames_queued != NULL) *frames_queued = 0;
                 if (error != NULL && error_cap > 0) error[0] = '\0';
                 goto done;
             }
@@ -2412,6 +2413,7 @@ static int tcp_consume_rx(struct udpc_hysteria_tcp_stream *stream, size_t len,
                           char *error, size_t error_cap)
 {
     struct quic_runtime *rt = stream->rt;
+    int rv;
     if (len > stream->rx_len) {
         set_error(error, error_cap, "Hysteria TCP receive consume exceeds buffered data");
         return -1;
