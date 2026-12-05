@@ -72,13 +72,13 @@ jobs:
 
           (
             cd CORE
-            find openwrt -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+            find openwrt \\( -type f -o -type l \\) -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
             test "$(wc -l < SHA256SUMS)" -eq 182
             sha256sum -c SHA256SUMS
           )
 
           EXPECTED_BINARIES=18
-          ACTUAL_BINARIES="$(find CORE/openwrt -mindepth 6 -maxdepth 6 -type f -path '*/usr/bin/badvpn-tun2socks' | wc -l)"
+          ACTUAL_BINARIES="$(find CORE/openwrt -mindepth 5 -maxdepth 5 -type f -path '*/usr/bin/badvpn-tun2socks' | wc -l)"
           test "$ACTUAL_BINARIES" -eq "$EXPECTED_BINARIES"
 
           git config user.name "github-actions[bot]"
