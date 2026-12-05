@@ -1,0 +1,114 @@
+name: Assemble UDP Custom artifacts into CORE
+
+on:
+  push:
+    branches:
+      - build/udp-custom-openwrt-matrix
+    paths:
+      - ".github/workflows/assemble-udp-custom-core.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: udp-custom-core-assembly
+  cancel-in-progress: true
+
+jobs:
+  assemble:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout isolated build branch
+        uses: actions/checkout@v4
+        with:
+          ref: build/udp-custom-openwrt-matrix
+          fetch-depth: 0
+
+      - name: Download the 16 successful build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: udpcore-*
+          path: collected
+          merge-multiple: true
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: 47423040833
+
+      - name: Verify architecture outputs and install into CORE
+        shell: bash
+        run: |
+          set -euo pipefail
+          versions=("24.10.8" "25.12.5")
+          arches=(
+            aarch64_cortex-a53 aarch64_generic arm_cortex-a7
+            arm_cortex-a7_neon-vfpv4 arm_cortex-a9 i386_pentium4
+            mips_24kc mipsel_24kc x86_64
+          )
+
+          echo "Downloaded artifact tree:"
+          find collected -maxdepth 6 -type f -print | sort | head -100
+
+          for version in "${versions[@]}"; do
+            for arch in "${arches[@]}"; do
+              root="collected/$version/$arch/usr"
+              binary="$root/bin/udp-custom"
+              ngtcp2="$root/lib/libngtcp2.so.16"
+              crypto="$root/lib/libngtcp2_crypto_gnutls.so.8"
+
+              for file in "$binary" "$ngtcp2" "$crypto"; do
+                if [ ! -s "$file" ]; then
+                  echo "::error::Missing or empty runtime file: $file"
+                  echo "Nearby files:"
+                  find "collected/$version/$arch" -maxdepth 5 -type f -print 2>/dev/null || true
+                  false
+                fi
+              done
+
+              # GitHub artifact extraction may not restore executable mode.
+              chmod 0755 "$binary"
+              echo "PASS: $version / $arch"
+            done
+          done
+
+          cp -a collected/. CORE/openwrt/
+
+          for version in "${versions[@]}"; do
+            for arch in "${arches[@]}"; do
+              root="CORE/openwrt/$version/$arch/usr"
+              test -s "$root/bin/udp-custom"
+              chmod 0755 "$root/bin/udp-custom"
+              test -x "$root/bin/udp-custom"
+              test -s "$root/lib/libngtcp2.so.16"
+              test -s "$root/lib/libngtcp2_crypto_gnutls.so.8"
+            done
+          done
+
+          cd CORE
+          awk '$2 !~ /^openwrt\/(24[.]10[.]8|25[.]12[.]5)\/[^/]+\/usr\/(bin\/udp-custom|lib\/libngtcp2.*)$/ { print }' SHA256SUMS > SHA256SUMS.tmp
+          mv SHA256SUMS.tmp SHA256SUMS
+
+          find openwrt \( -type f -o -type l \) -print | \
+            grep -E '^openwrt/(24[.]10[.]8|25[.]12[.]5)/[^/]+/usr/(bin/udp-custom|lib/libngtcp2.*)$' | \
+            sort | xargs -r sha256sum >> SHA256SUMS
+
+          sha256sum -c SHA256SUMS
+          cd ..
+
+          echo "PASS: 18 architecture directories installed and CORE checksums verified."
+
+      - name: Commit UDP Custom runtimes to the build branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add CORE/SHA256SUMS CORE/openwrt
+          if git diff --cached --quiet; then
+            echo "No CORE runtime changes to commit."
+            exit 0
+          fi
+          git commit -m "Add UDP Custom runtimes for OpenWrt 24/25 architectures"
+          git push origin HEAD:build/udp-custom-openwrt-matrix
