@@ -2,16 +2,14 @@
 
 TUN_DEV="tun0"
 TUN_IP="172.25.0.1/30"
-TUN_HOST_IP="172.25.0.1"
 TUN_NET="172.25.0.0/30"
 LOG="/tmp/etc/passwall-ssh.log"
 NFT_TABLE="tunfw"
 ROUTE_TABLE="100"
 BYPASS_PREF="11520"
 ROUTE_PREF="11530"
-HEV_BIN="/usr/bin/hev-socks5-tunnel"
-HEV_CONF="/var/run/passwall-ssh-udpcustom/hev-socks5-tunnel.yml"
-HEV_LOG="/var/run/passwall-ssh-udpcustom/hev.log"
+BADVPN_BIN="/usr/bin/badvpn-tun2socks"
+BADVPN_LOG="/var/run/passwall-ssh-udpcustom/badvpn.log"
 UDPCUSTOM_IPS_FILE="/var/run/passwall-ssh-udpcustom/server.ips"
 UDPCUSTOM_CORE_LOG="/var/run/passwall-ssh-udpcustom/udp-custom.log"
 TUN2SOCKS_PID="/var/run/passwall-ssh-tun2socks.pid"
@@ -183,10 +181,6 @@ resolve_server() {
 
 create_tun() {
     ip link show "$TUN_DEV" >/dev/null 2>&1 && ip link del "$TUN_DEV"
-    if [ "$MODE" = "udpcustom" ]; then
-        # hev-socks5-tunnel creates and brings up tun0 itself (exits 254 if tun0 already exists).
-        return 0
-    fi
     ip tuntap add mode tun dev "$TUN_DEV" || { fatal "Failed to create TUN interface $TUN_DEV"; return 1; }
     ip addr add "$TUN_IP" dev "$TUN_DEV" || { fatal "Failed to assign an IP address to $TUN_DEV"; return 1; }
     ip link set "$TUN_DEV" up || { fatal "Failed to bring interface $TUN_DEV up"; return 1; }
@@ -195,95 +189,66 @@ create_tun() {
 
 start_tun2socks() {
     rm -f "$TUN2SOCKS_PID"
+
+    if [ ! -x "$BADVPN_BIN" ]; then
+        fatal "badvpn-tun2socks not found at $BADVPN_BIN."
+        return 1
+    fi
+
     if [ "$MODE" = "udpcustom" ]; then
-        if [ ! -x "$HEV_BIN" ]; then
-            fatal "hev-socks5-tunnel not found! Install it first: apk add hev-socks5-tunnel (or opkg install hev-socks5-tunnel)"
+        # Check the actual installed binary, not only the package version.
+        if ! "$BADVPN_BIN" --socks5-udp --help 2>&1 | grep -Fq -- "[--socks5-udp]"; then
+            fatal "Installed badvpn-tun2socks does not support --socks5-udp. Replace the binary with the updated CORE build."
             return 1
         fi
-		
-        UDP_IDLE_SEC="$(uci -q get passwall-ssh-udpcustom.udp_custom.udp_idle_timeout_sec 2>/dev/null)"
-        case "$UDP_IDLE_SEC" in
-            ""|*[!0-9]*) UDP_IDLE_SEC="30" ;;
-        esac
-        # Normalize leading zeroes and bound the value before shell arithmetic.
-        UDP_IDLE_SEC="$(printf '%s\n' "$UDP_IDLE_SEC" | sed 's/^0*//')"
-        [ -n "$UDP_IDLE_SEC" ] || UDP_IDLE_SEC="0"
-        case "${#UDP_IDLE_SEC}" in
-            1|2)
-                [ "$UDP_IDLE_SEC" -ge 30 ] 2>/dev/null || UDP_IDLE_SEC="30"
-                ;;
-            3)
-                [ "$UDP_IDLE_SEC" -le 300 ] 2>/dev/null || UDP_IDLE_SEC="300"
-                ;;
-            *)
-                UDP_IDLE_SEC="300"
-                ;;
-        esac
-        HEV_UDP_TIMEOUT_MS=$((UDP_IDLE_SEC * 1000))
-		
+
         mkdir -p /var/run/passwall-ssh-udpcustom
-        : > "$HEV_LOG"
-        cat > "$HEV_CONF" <<EOF
-tunnel:
-  name: $TUN_DEV
-  mtu: 1500
-  multi-queue: false
-  ipv4: $TUN_HOST_IP
-socks5:
-  port: 1080
-  address: 127.0.0.1
-  udp: 'udp'
-misc:
-  connect-timeout: 15000
-  tcp-read-write-timeout: 300000
-  udp-read-write-timeout: $HEV_UDP_TIMEOUT_MS
-  log-file: $HEV_LOG
-  log-level: warn
-EOF
-        "$HEV_BIN" "$HEV_CONF" >/dev/null 2>&1 &
-        echo $! > "$TUN2SOCKS_PID"
+        : > "$BADVPN_LOG"
 
-        PID=$(cat "$TUN2SOCKS_PID" 2>/dev/null)
-        local _wait=0
-        while [ "$_wait" -lt 6 ]; do
-            if [ -z "$PID" ] || ! pid_is_running "$PID"; then
-                [ -s "$HEV_LOG" ] && tail -n 5 "$HEV_LOG" >> "$LOG"
-                fatal "hev-socks5-tunnel exited during startup!"
-                return 1
-            fi
-            if ip link show "$TUN_DEV" 2>/dev/null | grep -q "UP"; then
-                relax_rp_filter
-                return 0
-            fi
-            sleep 1
-            _wait=$((_wait + 1))
-        done
-
-        fatal "hev-socks5-tunnel did not bring $TUN_DEV UP in time!"
-        return 1
+        "$BADVPN_BIN" \
+            --tundev "$TUN_DEV" \
+            --netif-ipaddr 172.25.0.2 \
+            --netif-netmask 255.255.255.252 \
+            --socks-server-addr 127.0.0.1:1080 \
+            --socks5-udp \
+            --logger stdout \
+            --loglevel warning \
+            >> "$BADVPN_LOG" 2>&1 &
     else
-        /usr/bin/badvpn-tun2socks \
+        "$BADVPN_BIN" \
             --tundev "$TUN_DEV" \
             --netif-ipaddr 172.25.0.2 \
             --netif-netmask 255.255.255.252 \
             --socks-server-addr 127.0.0.1:1080 \
             --udpgw-remote-server-addr "127.0.0.1:$UDPGW_PORT" \
             >/dev/null 2>&1 &
+    fi
 
-        echo $! > "$TUN2SOCKS_PID"
+    echo $! > "$TUN2SOCKS_PID"
 
-        sleep 1
+    local _wait=0
+    while [ "$_wait" -lt 5 ]; do
         PID=$(cat "$TUN2SOCKS_PID" 2>/dev/null)
         if [ -z "$PID" ] || ! pid_is_running "$PID"; then
+            if [ "$MODE" = "udpcustom" ] && [ -s "$BADVPN_LOG" ]; then
+                tail -n 8 "$BADVPN_LOG" >> "$LOG"
+            fi
             fatal "badvpn-tun2socks crashed or failed to start!"
             return 1
         fi
-        sleep 2
-        if ! pid_is_running "$PID"; then
-            fatal "badvpn-tun2socks exited during startup!"
-            return 1
+
+        if ip link show "$TUN_DEV" 2>/dev/null | grep -q "UP"; then
+            return 0
         fi
+        sleep 1
+        _wait=$((_wait + 1))
+    done
+
+    if [ "$MODE" = "udpcustom" ] && [ -s "$BADVPN_LOG" ]; then
+        tail -n 8 "$BADVPN_LOG" >> "$LOG"
     fi
+    fatal "badvpn-tun2socks did not keep $TUN_DEV UP during startup!"
+    return 1
 }
 
 setup_nft() {
@@ -532,7 +497,7 @@ start_dnsproxy() {
                 echo "<font color=\"#00FFFF\">[$(date '+%Y-%m-%d %H:%M:%S')] NICE! HTTPS &amp; TCP Tunnel OK</font>" >> "$LOG"
             else
                 log "WARNING: HTTPS test failed; check DNS or tun0."
-                [ -s "$HEV_LOG" ] && tail -n 5 "$HEV_LOG" >> "$LOG" || true
+                [ -s "$BADVPN_LOG" ] && tail -n 8 "$BADVPN_LOG" >> "$LOG" || true
             fi
         fi
         return 0
@@ -591,7 +556,7 @@ stop() {
         fi
         rm -f "$TUN2SOCKS_PID"
     fi
-    rm -f "$HEV_CONF" "$HEV_LOG"
+    rm -f "$BADVPN_LOG"
 
     ip link del "$TUN_DEV" 2>/dev/null
     ip route flush table "$ROUTE_TABLE" 2>/dev/null

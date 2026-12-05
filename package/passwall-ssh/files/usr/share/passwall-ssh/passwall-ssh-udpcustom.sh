@@ -496,7 +496,7 @@ supervise_loop() {
 
                 _tun_pid=$(cat "$TUN2SOCKS_PID" 2>/dev/null || true)
                 if ! pid_running "$_tun_pid" || ! ip link show tun0 >/dev/null 2>&1; then
-                    log_error "hev-socks5-tunnel or tun0 stopped unexpectedly!"
+                    log_error "badvpn-tun2socks or tun0 stopped unexpectedly!"
                     break
                 fi
 
