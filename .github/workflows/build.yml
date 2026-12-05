@@ -55,7 +55,8 @@ jobs:
           find CORE/openwrt -type f \( \
           -name passwall-ssh-core -o \
           -name dnstt-client -o \
-          -name badvpn-tun2socks \
+          -name badvpn-tun2socks -o \
+          -name udp-custom \
           \) -exec chmod 0755 {} +
           
           BUILD_COUNT="$(find CORE/openwrt -mindepth 3 -maxdepth 3 -type d | wc -l)"
@@ -74,6 +75,10 @@ jobs:
               done
               test -s "$RUNTIME_DIR/usr/lib/passwall-ssh/libssh2.so.1"
               test -s "$RUNTIME_DIR/usr/lib/passwall-ssh/libssh2.so.1.0.1"
+              test -s "$RUNTIME_DIR/usr/bin/udp-custom"
+              test -x "$RUNTIME_DIR/usr/bin/udp-custom"
+              test -s "$RUNTIME_DIR/usr/lib/libngtcp2.so.16"
+              test -s "$RUNTIME_DIR/usr/lib/libngtcp2_crypto_gnutls.so.8"
             done
           done
 
@@ -166,9 +171,10 @@ jobs:
           chmod 0755 \
             "$RUNTIME_DIR/usr/bin/passwall-ssh-core" \
             "$RUNTIME_DIR/usr/bin/dnstt-client" \
-            "$RUNTIME_DIR/usr/bin/badvpn-tun2socks"
+            "$RUNTIME_DIR/usr/bin/badvpn-tun2socks" \
+            "$RUNTIME_DIR/usr/bin/udp-custom"
 
-          for binary in passwall-ssh-core dnstt-client badvpn-tun2socks; do
+          for binary in passwall-ssh-core dnstt-client badvpn-tun2socks udp-custom; do
             test -s "$RUNTIME_DIR/usr/bin/$binary"
             test -x "$RUNTIME_DIR/usr/bin/$binary"
           done
@@ -179,14 +185,9 @@ jobs:
           mkdir -p package/passwall-ssh/files/usr/bin package/passwall-ssh/files/usr/lib/passwall-ssh
           cp -a "$RUNTIME_DIR/usr/." package/passwall-ssh/files/usr/
 
-          if [[ "$OPENWRT_VERSION" == "25.12.5" && "$RUNTIME_ARCH" == "x86_64" ]]; then
-            test -x "$RUNTIME_DIR/usr/bin/udp-custom"
-            test -s "$RUNTIME_DIR/usr/lib/libngtcp2.so.16"
-            test -s "$RUNTIME_DIR/usr/lib/libngtcp2_crypto_gnutls.so.8"
-            test -x package/passwall-ssh/files/usr/bin/udp-custom
-          else
-            test ! -e package/passwall-ssh/files/usr/bin/udp-custom
-          fi
+          test -x package/passwall-ssh/files/usr/bin/udp-custom
+          test -s package/passwall-ssh/files/usr/lib/libngtcp2.so.16
+          test -s package/passwall-ssh/files/usr/lib/libngtcp2_crypto_gnutls.so.8
 
           printf '%s\n' "$APP_VERSION" > package/passwall-ssh/files/usr/share/passwall-ssh/version
 
@@ -194,12 +195,12 @@ jobs:
           printf '%s\n' "$CORE_DYNAMIC" | grep -Fq 'libssh2.so.1'
           printf '%s\n' "$CORE_DYNAMIC" | grep -Fq '/usr/lib/passwall-ssh'
 
-          for binary in passwall-ssh-core dnstt-client badvpn-tun2socks; do
+          for binary in passwall-ssh-core dnstt-client badvpn-tun2socks udp-custom; do
             test -x "package/passwall-ssh/files/usr/bin/$binary"
             file "package/passwall-ssh/files/usr/bin/$binary"
           done
 
-          echo "PASS: core, SlowDNS, BadVPN, and patched libssh2 copied from CORE/."
+          echo "PASS: core, SlowDNS, BadVPN, UDP Custom, and runtime libraries copied from CORE/."
 
       - name: Download and verify matching OpenWrt SDK
         shell: bash
@@ -280,7 +281,10 @@ jobs:
               'usr/bin/dnstt-client' \
               'usr/bin/badvpn-tun2socks' \
               'usr/lib/passwall-ssh/libssh2.so.1' \
-              'usr/lib/passwall-ssh/libssh2.so.1.0.1'; do
+              'usr/lib/passwall-ssh/libssh2.so.1.0.1' \
+              'usr/bin/udp-custom' \
+              'usr/lib/libngtcp2.so.16' \
+              'usr/lib/libngtcp2_crypto_gnutls.so.8'; do
               grep -Fqx "$member" verify/files.txt
             done
             cp "$PACKAGE" "release/passwall-ssh_${OPENWRT_MAJOR}_${APP_VERSION}_${OUTPUT_ARCH}.ipk"
@@ -299,20 +303,12 @@ jobs:
               verify/usr/bin/dnstt-client \
               verify/usr/bin/badvpn-tun2socks \
               verify/usr/lib/passwall-ssh/libssh2.so.1 \
-              verify/usr/lib/passwall-ssh/libssh2.so.1.0.1; do
+              verify/usr/lib/passwall-ssh/libssh2.so.1.0.1 \
+              verify/usr/bin/udp-custom \
+              verify/usr/lib/libngtcp2.so.16 \
+              verify/usr/lib/libngtcp2_crypto_gnutls.so.8; do
               test -e "$member" || test -L "$member"
             done
-
-            if [[ "$OPENWRT_VERSION" == "25.12.5" && "$RUNTIME_ARCH" == "x86_64" ]]; then
-              for member in \
-                verify/usr/bin/udp-custom \
-                verify/usr/lib/libngtcp2.so.16 \
-                verify/usr/lib/libngtcp2_crypto_gnutls.so.8; do
-                test -e "$member" || test -L "$member"
-              done
-            else
-              test ! -e verify/usr/bin/udp-custom
-            fi
 
             cp "$PACKAGE" "release/passwall-ssh_${OPENWRT_MAJOR}_${APP_VERSION}_${OUTPUT_ARCH}.apk"
             if [[ "$PACKAGE_ARCH" == "arm_cortex-a7_neon-vfpv4" ]]; then
