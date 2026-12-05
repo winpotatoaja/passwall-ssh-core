@@ -80,6 +80,7 @@ jobs:
                 test -s "$RUNTIME_DIR/usr/bin/$binary"
                 test -x "$RUNTIME_DIR/usr/bin/$binary"
               done
+              grep -aFq -- '--socks5-udp' "$RUNTIME_DIR/usr/bin/badvpn-tun2socks"
               test -s "$RUNTIME_DIR/usr/lib/passwall-ssh/libssh2.so.1"
               test -s "$RUNTIME_DIR/usr/lib/passwall-ssh/libssh2.so.1.0.1"
               test -s "$RUNTIME_DIR/usr/bin/udp-custom"
@@ -187,6 +188,7 @@ jobs:
             test -s "$RUNTIME_DIR/usr/bin/$binary"
             test -x "$RUNTIME_DIR/usr/bin/$binary"
           done
+          grep -aFq -- '--socks5-udp' "$RUNTIME_DIR/usr/bin/badvpn-tun2socks"
 
           test -s "$RUNTIME_DIR/usr/lib/passwall-ssh/libssh2.so.1"
           test -s "$RUNTIME_DIR/usr/lib/passwall-ssh/libssh2.so.1.0.1"
@@ -290,6 +292,9 @@ jobs:
             # List data archive directly; do not decompress it to a pipe
             # and then ask tar to gzip-decompress the already plain tar stream.
             tar -tzf verify/ipk/data.tar.gz | sed 's#^\./##' > verify/files.txt
+            mkdir -p verify/ipk/root
+            tar -xzf verify/ipk/data.tar.gz -C verify/ipk/root
+            grep -aFq -- '--socks5-udp' verify/ipk/root/usr/bin/badvpn-tun2socks
             for member in \
               'usr/bin/passwall-ssh-core' \
               'usr/bin/dnstt-client' \
@@ -314,6 +319,7 @@ jobs:
             APK_TOOL="$GITHUB_WORKSPACE/sdk/staging_dir/host/bin/apk"
             test -x "$APK_TOOL"
             "$APK_TOOL" extract --allow-untrusted --destination verify "$PACKAGE"
+            grep -aFq -- '--socks5-udp' verify/usr/bin/badvpn-tun2socks
             for member in \
               verify/usr/bin/passwall-ssh-core \
               verify/usr/bin/dnstt-client \
