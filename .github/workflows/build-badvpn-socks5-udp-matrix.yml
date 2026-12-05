@@ -220,7 +220,7 @@ jobs:
 
           (
             cd CORE
-            find openwrt \\( -type f -o -type l \\) -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+            find openwrt \( -type f -o -type l \) -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
             test "$(wc -l < SHA256SUMS)" -eq 182
             sha256sum -c SHA256SUMS
           )
