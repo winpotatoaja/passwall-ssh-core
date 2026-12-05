@@ -2,6 +2,11 @@ name: Build Passwall-SSH Packages From Local CORE
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/build.yml"
 
 permissions:
   contents: write
@@ -12,6 +17,7 @@ concurrency:
 
 jobs:
   setup:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Release Passwall-SSH v7.1.0' }}
     runs-on: ubuntu-24.04
     outputs:
       app_version: ${{ steps.versions.outputs.app_version }}
@@ -78,7 +84,9 @@ jobs:
               test -s "$RUNTIME_DIR/usr/bin/udp-custom"
               test -x "$RUNTIME_DIR/usr/bin/udp-custom"
               test -s "$RUNTIME_DIR/usr/lib/libngtcp2.so.16"
+              test -s "$RUNTIME_DIR/usr/lib/libngtcp2.so.16.2.3"
               test -s "$RUNTIME_DIR/usr/lib/libngtcp2_crypto_gnutls.so.8"
+              test -s "$RUNTIME_DIR/usr/lib/libngtcp2_crypto_gnutls.so.8.1.1"
             done
           done
 
@@ -187,7 +195,9 @@ jobs:
 
           test -x package/passwall-ssh/files/usr/bin/udp-custom
           test -s package/passwall-ssh/files/usr/lib/libngtcp2.so.16
+          test -s package/passwall-ssh/files/usr/lib/libngtcp2.so.16.2.3
           test -s package/passwall-ssh/files/usr/lib/libngtcp2_crypto_gnutls.so.8
+          test -s package/passwall-ssh/files/usr/lib/libngtcp2_crypto_gnutls.so.8.1.1
 
           printf '%s\n' "$APP_VERSION" > package/passwall-ssh/files/usr/share/passwall-ssh/version
 
@@ -284,7 +294,9 @@ jobs:
               'usr/lib/passwall-ssh/libssh2.so.1.0.1' \
               'usr/bin/udp-custom' \
               'usr/lib/libngtcp2.so.16' \
-              'usr/lib/libngtcp2_crypto_gnutls.so.8'; do
+              'usr/lib/libngtcp2.so.16.2.3' \
+              'usr/lib/libngtcp2_crypto_gnutls.so.8' \
+              'usr/lib/libngtcp2_crypto_gnutls.so.8.1.1'; do
               grep -Fqx "$member" verify/files.txt
             done
             cp "$PACKAGE" "release/passwall-ssh_${OPENWRT_MAJOR}_${APP_VERSION}_${OUTPUT_ARCH}.ipk"
@@ -306,7 +318,9 @@ jobs:
               verify/usr/lib/passwall-ssh/libssh2.so.1.0.1 \
               verify/usr/bin/udp-custom \
               verify/usr/lib/libngtcp2.so.16 \
-              verify/usr/lib/libngtcp2_crypto_gnutls.so.8; do
+              verify/usr/lib/libngtcp2.so.16.2.3 \
+              verify/usr/lib/libngtcp2_crypto_gnutls.so.8 \
+              verify/usr/lib/libngtcp2_crypto_gnutls.so.8.1.1; do
               test -e "$member" || test -L "$member"
             done
 
