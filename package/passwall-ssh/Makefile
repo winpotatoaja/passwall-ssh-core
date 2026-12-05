@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=passwall-ssh
-PKG_VERSION:=7.0.1
+PKG_VERSION:=7.1.0
 PKG_MAINTAINER:=avidemx
 PKG_LICENSE:=MIT
 
@@ -15,10 +15,10 @@ define Package/passwall-ssh
 endef
 
 define Package/passwall-ssh/description
- LuCI application with SSH, SlowDNS and an experimental UDP Custom transport.
- UDP Custom uses the OpenWrt 25 x86_64 core and bundled ngtcp2 libraries;
- GnuTLS and OpenSSL remain normal OpenWrt runtime dependencies.
- Other UDP Custom architectures will be added after LuCI validation.
+ LuCI application with SSH, SlowDNS and UDP Custom transport.
+ UDP Custom binaries and ngtcp2 GnuTLS libraries are bundled for supported
+ OpenWrt 24.10 and 25.12 architectures. GnuTLS and OpenSSL remain normal
+ OpenWrt runtime dependencies.
 endef
 
 define Package/passwall-ssh/conffiles
